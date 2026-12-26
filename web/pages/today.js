@@ -3,7 +3,7 @@ import { nextGym } from '../gym-home.js';
 import { shown, tidy, minutes, endMin as end, openModal, fmtNum } from '../ui.js';
 import { doneKey, detail } from '../calendar.js';
 import { goLinks } from '../golinks.js';
-import { every, live, onLeave } from '../app.js';
+import { every, foldButton, live, onLeave } from '../app.js';
 import { ymd, load, post, keep, last, drop, doneSet, kit } from '../plan.js';
 import { BAD, PARTS, bare, slim, valid } from '../home-data.js';
 import { coverLayout, domainShort, findTop, itemCopy, usableAvatar } from '../radar.js';
@@ -114,14 +114,8 @@ export async function render(root, alive) {
   };
 
   // ===== 顶栏和外框 =====
-  // 导航收不收：宽屏记住上次的；窄屏（不到 1200）卡片要地方，进来先收着，点开只管这一次
-  const SHUT = 'nav_shut', narrow = matchMedia('(max-width: 1199px)'), shut = on => document.body.classList.toggle('nav-shut', on);
-  const fold = () => { const on = shut(); if (!narrow.matches) try { localStorage.setItem(SHUT, on ? '1' : ''); } catch { /* 不记就下次再收 */ } };
-  const fitNav = () => { let on = narrow.matches; try { on ||= !!localStorage.getItem(SHUT); } catch { /* 读不了就展开 */ } shut(on); };
-  fitNav();
-  narrow.addEventListener('change', fitNav);
   const status = h('div', { class: 'hm-status' }); // 右上角：可选本机页写的状态或警报
-  const top = k.topBar({ lead: k.iconButton({ icon: 'panel', label: '收起或展开导航', onClick: fold }), title: '', status });
+  const top = k.topBar({ lead: foldButton(), title: '', status });
   const views = k.segmented({ label: '看哪一块', value: 'today', options: [['today', '今天'], ['body', '身体'], ['train', '训练'], ['read', '资讯'], ['more', '进展']].map(([id, text]) => ({ id, label: text })), onChange: v => { home.dataset.tab = v; } });
   views.classList.add('hm-views');
   const grid = h('div', { class: 'hm-grid' }), home = h('div', { class: 'hm k-app', 'data-tab': 'today', 'aria-busy': 'true' }, top, views, grid);
@@ -402,7 +396,7 @@ export async function render(root, alive) {
   every(() => { if (today && band) band.set(bandData()); }, 60000);
   const back = () => { if (!document.hidden) tick(); }; // 手机从后台回来先对一次钟，日期变了马上换天
   document.addEventListener('visibilitychange', back);
-  onLeave(() => { document.removeEventListener('visibilitychange', back); narrow.removeEventListener('change', fitNav); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
+  onLeave(() => { document.removeEventListener('visibilitychange', back); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
   await Promise.all(firsts.map(p => Promise.resolve(p).catch(err => console.error(err))));
   if (alive()) home.removeAttribute('aria-busy');
 }

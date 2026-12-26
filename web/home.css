@@ -1,11 +1,9 @@
-/* 主页（12-25 用户定的第 4 版样页）：这里只管谁放在哪、多大，外加把外壳摆成左侧导航；零件长什么样都在 kit.css。
+/* 主页（12-25 用户定的第 4 版样页）：这里只管谁放在哪、多大，零件长什么样都在 kit.css。
    每一页都会载入这个文件：每条都要从 .hm 或 body[data-m=today] 起头，漏了就会改到别的页（tests/home_css_scope.test.mjs 查）。 */
 
 /* ===== 外框和九张卡的位置 ===== */
-body[data-m=today] { background: color-mix(in oklab, #B83A2D 1.5%, #F1F2F2); }
-body[data-m=today]::before, body[data-m=today]::after { display: none; }
 body[data-m=today] .top { display: none; }
-body[data-m=today] .main { max-width: none; margin: 0; padding: 0; }
+body[data-m=today] .main { padding: 0; }
 body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全透明开始，会推迟第一眼 */
 .hm { min-width: 0; height: calc(100dvh - var(--alert-h, 0px)); display: grid; grid-template: 64px minmax(0, 1fr) / minmax(0, 1fr); padding: 0 20px 20px; }
 .hm .hm-views { display: none; }
@@ -245,53 +243,6 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm .k-items { --rows: var(--all) !important; }
 }
 
-/* ===== 外壳在主页上的样子：同一套入口（index.html、chat.js、本机可选页自己插的按钮），电脑摆成左边一栏，手机是贴底的五格 ===== */
-@media (min-width: 821px) {
-  body[data-m=today] { padding-left: 200px; }
-  body[data-m=today].nav-shut { padding-left: 64px; }
-  body[data-m=today] .shell { position: fixed; inset: var(--alert-h, 0px) auto 0 0; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 2px; width: 200px; margin: 0; padding: 0 12px 16px; background: var(--surface); border-right: 1px solid var(--line); overflow: hidden; font: 400 14px/1.45 var(--font); reading-flow: flex-visual; }
-  body[data-m=today] .shell :is(.tools, .rail) { display: contents; }
-  body[data-m=today] .shell :is(.page-head, .rail .sp) { display: none; }
-  body[data-m=today] .side-nav { order: 1; flex-direction: column; gap: 2px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  body[data-m=today] .shell :is(.side-nav a, .rl-btn, .rail > .sync, .rail > .chat-fab) { position: relative; inset: auto; display: flex; flex: none; align-items: center; justify-content: flex-start; gap: 12px; width: auto; height: 36px; margin: 0; padding: 0 11px; border-radius: var(--r-in); font: inherit; color: var(--ink-2); background: none; box-shadow: none; white-space: nowrap; }
-  body[data-m=today] .shell :is(.side-nav .m-only, .rl-btn[hidden], .chat-fab[hidden]) { display: none; }
-  body[data-m=today] .shell .side-nav a.on { color: var(--on-accent); }
-  body[data-m=today] .shell .nav-ind { border-radius: var(--r-in); background: var(--accent); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 18%, transparent), 0 6px 14px -8px var(--accent); }
-  body[data-m=today] .shell :is(.side-nav a, .rl-btn, .chat-fab):not(.on):hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 4%, transparent); }
-  body[data-m=today] .shell :is(.side-nav .ic, .rl-btn svg, .chat-fab svg, .side-nav .ic svg) { display: block; flex: none; width: 18px; height: 18px; border-radius: 0; color: inherit; background: none; stroke-width: 2; }
-  body[data-m=today] .shell .side-nav .lb { display: none; }
-  body[data-m=today] .shell .side-nav .lb-s, body[data-m=today] .shell .rl-l { display: inline; }
-  body[data-m=today] .shell .rl-home { order: 0; display: flex; flex: none; align-items: center; gap: 12px; width: auto; height: 64px; margin: 0; padding: 0 7px; border-radius: var(--r-in); background: none; font-size: 15px; font-weight: 500; }
-  body[data-m=today] .shell .rl-home b { width: 26px; height: 26px; border-radius: 8px; background: radial-gradient(circle, var(--on-accent) 0 4.5px, transparent 5px) var(--accent); }
-  body[data-m=today] .shell .rl-home::before { content: "工作台"; order: 1; }
-  body[data-m=today] .shell .rl-fr { order: 2; }
-  body[data-m=today] .shell .rl-code { order: 3; }
-  body[data-m=today] .shell .rl-radar { order: 4; }
-  body[data-m=today] .shell .rl-quant { order: 5; }
-  body[data-m=today] .shell .rail > .sync { order: 7; }
-  body[data-m=today] .shell .rail > .chat-fab { order: 8; }
-  /* 三组之间一条细线 */
-  body[data-m=today] .shell :is(.rl-radar, .rail > .sync) { margin-top: 16px; }
-  body[data-m=today] .shell :is(.rl-radar, .rail > .sync)::before { content: ""; position: absolute; inset: -9px 4px auto; height: 1px; background: var(--line); }
-  body[data-m=today] .shell .sync i { flex: none; width: 8px; height: 8px; margin: 0 5px; }
-  body[data-m=today] .shell .rail > .sync > b { all: unset; font: inherit; color: inherit; }
-  body[data-m=today] .shell .rail > .sync > b::before { content: "同步："; }
-  body[data-m=today] .shell .rail > .sync.bad > b { color: var(--down); }
-  body[data-m=today] .shell .cs-badge { position: static; margin-left: auto; font-size: 11px; font-weight: 600; }
-  body[data-m=today] .shell .rail > [aria-label]:is(:hover, :focus-visible)::after { content: none; }
-  body[data-m=today] .shell :is(a, button):focus-visible { box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
-  /* 收起：只剩图标，名字悬停时浮在旁边 */
-  body[data-m=today].nav-shut .shell { width: 64px; overflow: visible; }
-  body[data-m=today].nav-shut .shell .rl-home::before { content: none; }
-  body[data-m=today].nav-shut .shell :is(.side-nav .lb-s, .side-nav a > span:not(.ic), .rl-l, .chat-fab > span, .rail > .sync > b) { position: absolute; left: calc(100% + 10px); z-index: 1; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 16px; color: var(--surface); background: var(--ink); opacity: 0; pointer-events: none; }
-  body[data-m=today].nav-shut .shell :is(a, button, .sync):is(:hover, :focus-visible) > :is(span:not(.ic), b:not(.cs-badge)) { opacity: 1; }
-  /* 收起时断了：字一直写在红点下面，留在栏里，不浮到正文上 */
-  body[data-m=today].nav-shut .shell .rail > .sync.bad { flex-direction: column; justify-content: flex-start; gap: 6px; width: 40px; height: auto; padding: 14px 0 4px; }
-  body[data-m=today].nav-shut .shell .rail > .sync.bad > b { position: static; padding: 0; font-size: 11px; line-height: 14px; color: var(--down); background: none; opacity: 1; }
-  body[data-m=today].nav-shut .shell .rail > .sync.bad > b::before { content: none; }
-  body[data-m=today].nav-shut .shell .cs-badge { position: absolute; top: 0; right: 0; }
-}
-
 @media (max-width: 820px) {
   .hm { height: calc(100dvh - 64px - var(--alert-h, 0px) - env(safe-area-inset-top) - env(safe-area-inset-bottom)); grid-template: auto 48px minmax(0, 1fr) / minmax(0, 1fr); padding: 0 16px 8px; }
   .hm .k-top { height: auto; flex-wrap: wrap; gap: 0; padding: 4px 0 8px; }
@@ -364,14 +315,5 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
     .hm .k-feed .k-lead { margin-bottom: calc((var(--pad) + 8px) * -1); border-radius: 0 0 calc(var(--r) - 1px) calc(var(--r) - 1px); }
   }
   @container grid (max-height: 430px) { .hm .k-feed .k-lead:not(.tall) .k-art { min-height: 72px; } }
-  /* 底栏：贴着屏幕底边，当前那格图标后面一块浅色 */
-  body[data-m=today] { padding: env(safe-area-inset-top) 0 0; }
-  body[data-m=today] .side-nav { left: 0; right: 0; bottom: 0; height: calc(64px + env(safe-area-inset-bottom)); gap: 0; padding: 0 0 env(safe-area-inset-bottom); border-radius: 0; background: var(--surface); border-top: 1px solid var(--line); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  body[data-m=today] .side-nav :is(a, button) { gap: 6px; min-height: 63px; padding: 8px 0 0; justify-content: flex-start; border-radius: 0; font: 400 11px/16px var(--font); letter-spacing: 0; color: var(--ink-3); background: none; }
-  body[data-m=today] .side-nav :is(a, button).on { font-weight: 400; color: var(--accent-ink); background: none; }
-  body[data-m=today] .side-nav .ic { width: 52px; height: 28px; border-radius: 999px; color: inherit; background: none; box-shadow: none; }
-  body[data-m=today] .side-nav .on .ic { background: var(--tint); }
-  body[data-m=today] .side-nav .ic svg { width: 18px; height: 18px; stroke-width: 2; }
-  body[data-m=today] .side-nav .nav-ind { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .hm .now-next { transition: none; } }

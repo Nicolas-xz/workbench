@@ -36,8 +36,8 @@ const send = el('button', null, { type: 'submit', className: 'btn primary send',
 send.innerHTML = UP;
 form.append(input, mic, send);
 panel.append(head, list, form);
-// 按钮放进窄轨（编码课下面、同步点上面）：≥1024 在左边窄轨里，768–1023 回到顶栏右边；手机上不露，从底栏「更多」里打开
-document.querySelector('#rail .sp').before(fab);
+// 按钮放进左栏最下面一组（同步点旁边）；手机上不露，从底栏「更多」里打开
+document.getElementById('sync').before(fab);
 document.body.append(panel);
 
 const ACT = {

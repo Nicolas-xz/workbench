@@ -1,21 +1,27 @@
 import { closeModal, el, holdModal, failNote, onLive, liveState, openModal, showVersion } from './ui.js';
 import { extra } from './extra.js';
 import './chat.js';
+import { iconButton } from './kit.js';
 
 // 以后加页面：往这里加一行，再放一个 pages/名字.js
-const routes = { '/': 'today', '/week': 'week', '/calendar': 'week', '/review': 'review', '/course': 'review', '/gym': 'gym', '/gym/train': 'train', '/learn': 'learn', '/lesson': 'lesson', '/code': 'code', '/project': 'project', '/note': 'note', '/french': 'french', '/radar': 'radar', ...extra.routes };
-// 主页放今天的计划和今天做了什么，整周在「本周计划」；别的功能从顶上导航（手机是底栏）进，第二层（训练、某一门课）顶上有「← 返回」
-// 雷达页和本机可选页不在侧栏主列表里（只有窄栏按钮），标题图标从按钮的 svg 拼一个
-function railIc(sel) { const i = document.createElement('span'); i.className = 'ic'; i.append(document.querySelector(sel).querySelector('svg').cloneNode(true)); return i; }
-export const TITLES = { today: '今天', week: '本周计划', review: '课程', gym: '健身记录', train: '今天的训练', learn: '学习', lesson: '上课', code: '编码课', project: '项目', note: '复习笔记', french: '法语', radar: '前沿', ...extra.titles };
+const routes = { '/': 'today', '/week': 'week', '/calendar': 'week', '/review': 'review', '/course': 'review', '/gym': 'gym', '/gym/train': 'train', '/learn': 'learn', '/lesson': 'lesson', '/project': 'project', '/note': 'note', '/french': 'french', '/radar': 'radar', ...extra.routes };
+// 主页放今天的计划和今天做了什么，整周在「本周计划」；别的功能从左栏（手机是底栏）进，第二层（训练、某一门课）页头有「← 返回」
+export const TITLES = { today: '今天', week: '本周计划', review: '课程', gym: '健身记录', train: '今天的训练', learn: '学习', lesson: '上课', project: '项目', note: '复习笔记', french: '法语', radar: '前沿', ...extra.titles };
 const root = document.getElementById('app'), nav = document.getElementById('nav'), side = document.getElementById('side');
-// 导航里当前项下面的深色胶囊：量出当前项的位置和大小，用 transform 滑过去。
+// 左栏收放只有这一份，切页不动它。宽屏记住上次的；不到 1200 内容要地方，进来先收着，点开只管到下次换宽窄
+const SHUT = 'nav_shut', SLIM = matchMedia('(max-width: 1199px)');
+const shut = on => { document.body.classList.toggle('nav-shut', on); dispatchEvent(new Event('resize')); }; // 内容宽了或窄了，按窗口大小排版的页要重算
+const fold = () => { shut(); if (!SLIM.matches) try { localStorage.setItem(SHUT, document.body.classList.contains('nav-shut') ? '1' : ''); } catch { /* 不记就下次再收 */ } };
+SLIM.addEventListener('change', () => { let on = SLIM.matches; try { on ||= !!localStorage.getItem(SHUT); } catch { /* 读不了就展开 */ } shut(on); });
+export const foldButton = () => iconButton({ icon: 'panel', label: '收起或展开导航', onClick: fold }); // 自带页头的页也用这个
+nav.prepend(foldButton());
+// 导航里当前项下面的实心底：量出当前项的位置和大小，用 transform 滑过去。
 // 只有切页（slide）才滑；第一次放、字体到了、电脑和手机切换时直接放好，不从左边滑进来
 const ind = side.querySelector('.nav-ind');
 let routed = false;
 function placeInd(slide = false) {
   const a = side.querySelector('a.on');
-  if (!a || !a.offsetWidth) return; // 地图页这种藏起导航的量不出来，回来时 ResizeObserver 会再放
+  if (!a || !a.offsetWidth) return; // 手机上没有这块底，量不出来；变宽时 ResizeObserver 会再放
   side.classList.toggle('ready', slide); // 和新位置同一帧换：没有 ready 时没有过渡
   ind.style.width = a.offsetWidth + 'px';
   ind.style.height = a.offsetHeight + 'px';
@@ -23,25 +29,25 @@ function placeInd(slide = false) {
 }
 const ro = new ResizeObserver(() => placeInd());
 side.querySelectorAll('a').forEach(a => ro.observe(a));
-// 导航里哪一格亮着。手机底栏（≤820）只有主页、周计划、健身、法语，别的都算在「更多」里；更宽时法语算在「学习」下面
+// 导航里哪一格亮着。手机底栏（≤820）只有主页、周计划、健身、法语，别的都算在「更多」里
 const PHONE = matchMedia('(max-width:820px)'), more = side.querySelector('[data-r=more]');
 let here = ['', '']; // [页, 所属板块]
 function mark(slide) {
-  const [name, sec] = here, tab = name === 'french' ? name : ['today', 'week', 'gym'].includes(sec) ? sec : 'more', on = PHONE.matches ? tab : sec;
+  const sec = here[1], tab = ['today', 'week', 'gym', 'french'].includes(sec) ? sec : 'more', on = PHONE.matches ? tab : sec;
   side.querySelectorAll('[data-r]').forEach(a => { const hit = a.dataset.r === on; a.classList.toggle('on', hit); a.ariaCurrent = hit ? 'page' : null; });
+  document.querySelectorAll('.rl-btn').forEach(a => { const hit = a.getAttribute('href') === '#/' + sec; a.classList.toggle('on', hit); a.ariaCurrent = hit ? 'page' : null; });
   placeInd(slide);
 }
 PHONE.addEventListener('change', () => mark());
 // 「更多」：从现成的入口抄一份，本机页的按钮带 data-local，没配的（藏着、标了 data-off）不列。压一条历史，手机后退先关它
 let openedMore = false;
 more.onclick = () => {
-  const [name, sec] = here, now = '#/' + (name === 'code' ? name : sec), fab = document.querySelector('.chat-fab');
+  const now = '#/' + here[1], fab = document.querySelector('.chat-fab');
   let talk = false;
-  const list = ['#side a[data-r=review]', '#side a[data-r=learn]', '.rail [data-local]:not([data-off],[hidden])', '.rl-code', '.rl-radar', '.chat-fab'].flatMap(s => [...document.querySelectorAll(s)]).map(from => {
+  const list = ['#side a[data-r=review]', '#side a[data-r=learn]', '.rail [data-local]:not([data-off],[hidden])', '.rl-radar', '.chat-fab'].flatMap(s => [...document.querySelectorAll(s)]).map(from => {
     const href = from.getAttribute('href'), ic = el('span', null, { className: 'ic' }), to = el(href ? 'a' : 'button');
     ic.append(from.querySelector('svg').cloneNode(true));
     to.append(ic, el('span', [...from.querySelectorAll('span:not(.ic)')].at(-1).textContent));
-    to.style.setProperty('--c', from.style.getPropertyValue('--c') || (href === '#/code' ? 'var(--m-code)' : 'var(--m-ai)'));
     if (!href) { to.type = 'button'; to.onclick = () => { talk = true; closeModal(); }; return to; }
     to.href = href;
     if (href === now) to.ariaCurrent = 'page';
@@ -63,7 +69,7 @@ more.onclick = () => {
   }, { once: true });
 };
 addEventListener('popstate', () => { if (openedMore && !history.state?.more) closeModal(); });
-// 顶栏左边标题下面的日期；窄的电脑窗口（≤1180px）只显示短的「30/11」，CSS 挑一个
+// 页头标题旁边的日期；手机只显示短的「30/11」，CSS 挑一个
 let sideDay; // 画着的是哪天：没换天不重画，不打断选中和读屏
 const sideDate = () => { const D = new Date(), span = (className, textContent) => Object.assign(document.createElement('span'), { className, textContent });
   if (sideDay === (sideDay = D.toDateString())) return;
@@ -106,8 +112,8 @@ export const retryLater = () => every(() => document.getElementById('scrim')?.cl
 async function route() {
   sideDate();
   const to = location.hash;
-  // 训练地图、网状图、练习页合进了学习页：旧链接（带什么参数都一样）直接换过去，不多留一条历史
-  if (/^#\/(map|practice)(\?|$)/.test(to)) return location.replace('#/learn');
+  // 训练地图、网状图、练习页合进了学习页，编码课不要了：旧链接（带什么参数都一样）直接换过去，不多留一条历史
+  if (/^#\/(map|practice|code)(\?|$)/.test(to)) return location.replace('#/learn');
   // 走回被拦下前那条记录时还会来一次 hashchange，忽略它
   if (skip && to === shownHash) { skip = false; return; }
   skip = false;
@@ -133,28 +139,22 @@ async function route() {
   const q = new URLSearchParams(qs);
   // 课程的学习地图 12-02 并进复习清单拿掉了：旧的 #/course 链接都到课程页
   const name = routes[path];
-  // AI 课和编码课都算在「学习」下面
-  const sec = name === 'train' ? 'gym' : name === 'lesson' || name === 'code' || name === 'project' || name === 'french' ? 'learn' : name === 'note' ? 'review' : name;
+  // AI 课和项目都算在「学习」下面
+  const sec = name === 'train' ? 'gym' : name === 'lesson' || name === 'project' ? 'learn' : name === 'note' ? 'review' : name;
   here = [name, sec];
   mark(routed);
   routed = true;
-  // 第二层才有「返回」：上课页、编码课的一课和路线图回学习页，编码课的一级回路线图
-  const up = name === 'train' ? 'gym' : name === 'note' ? 'review' : name === 'code' && q.get('lv') && !q.get('id') ? 'code' : name === 'lesson' || name === 'code' || name === 'project' ? 'learn' : null;
+  // 第二层才有「返回」：上课页、项目回学习页
+  const up = name === 'train' ? 'gym' : name === 'note' ? 'review' : name === 'lesson' || name === 'project' ? 'learn' : null;
   nav.classList.toggle('sub', !!up);
   nav.querySelector('a').href = '#/' + (up || '');
   nav.querySelector('a').textContent = '← ' + (up ? TITLES[up] : '主页');
   const title = TITLES[name] || ''; // 课程页的 ?c= 只是选中哪门，还是一级页（12-02）
-  // 电脑顶栏左边：一级页写自己的标题；第二层下面已经有「← 返回」和大标题，这里写它属于哪一块
-  document.getElementById('ph-title').textContent = up ? TITLES[sec] : title;
-  // 按功能板块：标题前放和侧栏一样的彩色图标块，页面主色跟着板块走（style.css 里 body[data-m]）
-  document.body.dataset.m = name === 'code' ? 'code' : name === 'french' ? 'fr' : sec; // 编码课页留着自己的橙色主色
-  const a = side.querySelector(`a[data-r="${sec}"]`), ic = a ? a.querySelector('.ic').cloneNode(true) : document.querySelector('.rl-' + name) ? railIc('.rl-' + name) : null;
-  // 颜色写在侧栏的 <a> 上，克隆的图标要自己带上；编码课、法语有自己的主色，标题图标跟页面走（12-01 审核：紫图标配橙页面）
-  if (ic) ic.style.setProperty('--c', name === 'code' ? 'var(--m-code)' : name === 'french' ? 'var(--m-fr)' : name === 'radar' ? 'var(--m-ai)' : a ? a.style.getPropertyValue('--c') : `var(--m-${name})`);
+  document.body.dataset.m = name === 'french' ? 'fr' : sec; // 各页的样式按它限定
   // 手机标题只有一行：导航里有短名字（本周计划 → 周计划）的一级页，标题两个都放，CSS 按宽度挑一个
-  const short = !up && a && a.querySelector('.lb-s');
+  const short = !up && side.querySelector(`a[data-r="${sec}"] .lb-s`);
   const t = short ? [Object.assign(document.createElement('span'), { className: 'lb', textContent: title }), short.cloneNode(true)] : [title];
-  document.getElementById('ptitle').replaceChildren(...(ic ? [ic] : []), ...t);
+  document.getElementById('ptitle').replaceChildren(...t);
   document.title = (title ? title + ' · ' : '') + '工作台';
   root.replaceChildren();
   try {

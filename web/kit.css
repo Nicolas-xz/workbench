@@ -2,7 +2,7 @@
    绿、红只给涨跌和警报。实心＝做到了，斜纹＝还没做到，浅底＝满格的位置；斜纹不当装饰用。
    间距都是 4 的倍数；圆角外 16、内 10；字重 400，只有卡片标题和主卡标题到 500；层级靠字号和灰度。字：正文 14、辅助 12、最小 11。 */
 @property --accent { syntax: "<color>"; inherits: true; initial-value: #B83A2D; }
-.k-app, .k-tip, .k-toast, .k-sheet, body[data-m=today] .shell {
+:root, .k-app, .k-tip, .k-toast, .k-sheet {
   --accent: #B83A2D;
   --canvas: color-mix(in oklab, var(--accent) 1.5%, #F1F2F2);
   --surface: color-mix(in oklab, var(--accent) .6%, #FFFFFF);
@@ -58,7 +58,7 @@
 .k-app .k-btn.secondary, .k-toast .k-btn.secondary, .k-sheet .k-btn.secondary { color: var(--ink); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-2); }
 .k-app .k-btn.small, .k-toast .k-btn.small, .k-sheet .k-btn.small { height: 28px; padding: 0 12px; font-size: 12px; }
 .k-app .solid .k-btn { color: var(--accent-ink); background: var(--on-accent); box-shadow: 0 6px 16px -8px color-mix(in srgb, var(--ink) 60%, transparent); }
-.k-app .k-ib, .k-sheet .k-ib { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2); transition: transform .16s var(--out); }
+:is(.k-app, body) .k-ib, .k-sheet .k-ib { border: 0; padding: 0; cursor: pointer; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2); transition: transform .16s var(--out); }
 .k-app .k-ib.plain, .k-sheet .k-ib.plain { background: none; box-shadow: none; }
 :is(.k-btn, .k-ib, .k-tabs button, .k-toggle):active { transform: scale(.96); }
 .k-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
@@ -105,7 +105,7 @@
 .k-app .k-tabs button[aria-pressed="true"] { color: var(--accent-ink); }
 .k-top { display: flex; align-items: center; gap: 12px; height: 64px; }
 .k-top-t { display: flex; align-items: baseline; gap: 12px; white-space: nowrap; }
-.k-app .k-top h1 { font-weight: 400; font-size: 22px; line-height: 32px; letter-spacing: .01em; }
+:is(.k-app, body) .k-top h1 { font-weight: 400; font-size: 22px; line-height: 32px; letter-spacing: .01em; }
 .k-top p { color: var(--ink-3); }
 .k-top-s { flex: 1; min-width: 0; display: flex; justify-content: flex-end; }
 .k-top-a { display: flex; align-items: center; gap: 12px; }
@@ -384,7 +384,7 @@
   .k-app .k-nav-item:not([aria-current]):hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 4%, transparent); }
   .k-link:hover .k-icon { transform: translateX(2px); }
   .k-app .k-btn.primary:hover { background: var(--accent-ink); }
-  .k-app .k-btn.secondary:hover, .k-app .k-ib:hover { background: var(--well); }
+  .k-app .k-btn.secondary:hover, :is(.k-app, body) .k-ib:hover { background: var(--well); }
   .k-check:hover i { box-shadow: inset 0 0 0 1.500px var(--accent); }
   .k-row-t:hover > span { color: var(--accent-ink); }
   .k-bar:hover .k-bar-s { --track: var(--tint-2); }

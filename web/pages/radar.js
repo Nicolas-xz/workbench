@@ -2,7 +2,7 @@
 // 只调 /api/radar/domains、/api/radar/days、/api/radar/items/<id>、/api/radar/items/<id>/state（只发 is_read / saved_to_topic / queued_for_deep_dive）
 // 安全：所有后端文字经 escHtml 转义后再插；图片只认 /api/radar/media/；
 // 深拆解 Markdown 使用纯 DOM 构造的 notemd.js（wiki:false，零 innerHTML）。
-import { live, onLeave } from '../app.js';
+import { foldButton, live, onLeave } from '../app.js';
 import { render as renderNoteMd } from '../notemd.js';
 import {
   CHEV,
@@ -304,7 +304,7 @@ export async function render(root, alive, q, embed = null) {
 
   const host = document.createElement('div');
   host.className = 'rx';
-  host.innerHTML = `<header class="r-mast">
+  host.innerHTML = `<header class="k-top r-mast">
       <div class="r-mast-l">
         <a class="r-home" id="rHome" href="${escHtml(radarHash({ day }))}" hidden>${CHEV(-1)}<span>总览</span></a>
         <h1>AI 前沿雷达</h1>
@@ -350,7 +350,10 @@ export async function render(root, alive, q, embed = null) {
     host.querySelector('.r-mast').remove();
     host.querySelector('#rView').remove();
     root.append(host);
-  } else root.replaceChildren(host);
+  } else {
+    host.querySelector('.r-mast').prepend(foldButton());
+    root.replaceChildren(host);
+  }
 
   const $ = s => host.querySelector(s);
   const dlg = $('#rReader');

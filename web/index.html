@@ -6,10 +6,6 @@
 <meta name="color-scheme" content="light only">
 <meta name="google" content="notranslate"><!-- 别让浏览器浮一个「翻译」钮压在内容上 -->
 <title>工作台</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Inter:wght@200..900&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-<noscript><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Inter:wght@200..900&display=swap" rel="stylesheet"></noscript>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/lesson.css">
 <link rel="stylesheet" href="/fonts/kit.css">
@@ -40,31 +36,29 @@
 <link rel="icon" href="data:,">
 </head>
 <body>
-<script>if (/^(#\/?)?$/.test(location.hash)) document.body.dataset.m = 'today';</script><!-- 主页的外壳是左边一栏，第一眼就摆好，不等 app.js -->
+<script>if (/^(#\/?)?$/.test(location.hash)) document.body.dataset.m = 'today'; try { if (matchMedia('(max-width: 1199px)').matches || localStorage.getItem('nav_shut')) document.body.classList.add('nav-shut'); } catch { /* 读不了就展开 */ }</script><!-- 左栏收着还是展开，第一眼就摆好，不等 app.js；之后归 app.js 管 -->
 <div class="main">
-  <!-- 外壳：电脑上是顶上一行（左当前页标题和日期、中间胶囊导航），≥1024 左边再有一条玻璃窄轨放次要入口；手机上导航是底部标签栏 -->
+  <!-- 外壳：全站只有这一份，切页不重建。电脑上是左边一栏，手机上是底部五格；样式在 style.css「外壳」 -->
   <header class="shell" aria-label="功能">
-    <div class="page-head"><b id="ph-title"></b><small id="today-date"></small></div>
-    <nav class="side-nav glass-nav" id="side"><i class="nav-ind" aria-hidden="true"></i>
-      <a href="#/" data-r="today" style="--c:var(--m-today)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></span><span>主页</span></a>
-      <a href="#/week" data-r="week" style="--c:var(--m-week)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M8 14h2M14 14h2M8 17h2"/></svg></span><span class="lb">本周计划</span><span class="lb-s">周计划</span></a>
-      <a href="#/review" data-r="review" style="--c:var(--m-course)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4zM20 4h-3a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h4z"/></svg></span><span>课程</span></a>
-      <a href="#/gym" data-r="gym" style="--c:var(--m-gym)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg></span><span>健身</span></a>
-      <a href="#/learn" data-r="learn" style="--c:var(--m-ai)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8zM19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg></span><span>学习</span></a>
-      <a class="m-only" href="#/french" data-r="french" style="--c:var(--m-fr)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><span>法语</span></a>
+    <nav class="side-nav" id="side"><i class="nav-ind" aria-hidden="true"></i>
+      <a href="#/" data-r="today"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></span><span>主页</span></a>
+      <a href="#/week" data-r="week"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M8 14h2M14 14h2M8 17h2"/></svg></span><span class="lb">本周计划</span><span class="lb-s">周计划</span></a>
+      <a href="#/review" data-r="review"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4zM20 4h-3a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h4z"/></svg></span><span>课程</span></a>
+      <a href="#/gym" data-r="gym"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg></span><span>健身</span></a>
+      <a href="#/learn" data-r="learn"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8zM19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg></span><span>学习</span></a>
+      <a class="m-only" href="#/french" data-r="french"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><span>法语</span></a>
       <button class="m-only" type="button" data-r="more" aria-haspopup="dialog" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></span><span>更多</span></button>
     </nav>
-    <!-- 窄轨放在 #tools 里：≥1024 它固定在左边；更窄时 display:contents，里面的入口回到顶栏右边（问 Claude 由 chat.js 放进来）。手机上都收进「更多」 -->
-    <div class="tools" id="tools"><aside class="rail glass" id="rail" aria-label="工具">
+    <!-- 次要入口：电脑上接在主入口下面（问 Claude 由 chat.js 放进来），手机上都收进「更多」 -->
+    <div class="tools" id="tools"><aside class="rail" id="rail" aria-label="工具">
       <a class="rl-home" href="#/" aria-label="主页"><b></b></a>
-      <a class="rl-btn rl-code" href="#/code" aria-label="编码课"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5"/></svg><span class="rl-l">编码课</span></a>
       <a class="rl-btn rl-fr" href="#/french" aria-label="法语"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span class="rl-l">法语</span></a>
       <a class="rl-btn rl-radar" href="#/radar" aria-label="前沿"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 12l5-5"/></svg><span class="rl-l">前沿</span></a>
-      <i class="sp"></i>
       <span class="sync" id="sync" role="status"><i></i><span>OBSIDIAN</span><b>读取中</b></span>
     </aside></div>
   </header>
-  <header class="top" id="nav"><a class="back" href="#/">← 主页</a><h1 id="ptitle"></h1></header>
+  <!-- 页头：收起钮由 app.js 放在最前，页面自己的操作往后加 -->
+  <header class="top k-top" id="nav"><a class="back" href="#/">← 主页</a><h1 id="ptitle"></h1><small id="today-date"></small></header>
   <main id="app"></main>
 </div>
 <div class="env-tag" id="env-tag" role="status" hidden></div>
