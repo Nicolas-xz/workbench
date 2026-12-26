@@ -17,7 +17,7 @@ if (rest.length > 1 || rest.some(a => a.startsWith("--")) || only === undefined 
   console.error("用法：node tools/a11y_check.mjs [http://127.0.0.1:8791] [--only gym,learn]"); process.exit(2);
 }
 const { base, expectedOrigin } = parseTestUrl(rest[0]);
-const ROUTES = ["", "week", "review", "gym", "gym/train", "learn", "code", "french", ...(localExtra.ROUTES ?? []), "radar"];
+const ROUTES = ["", "week", "review", "gym", "gym/train", "learn", "french", ...(localExtra.ROUTES ?? []), "radar"];
 const routes = (only === null ? ROUTES : only.split(",")).map(r => "#/" + r);
 const DOMAIN = "#/radar?d=（第一个有内容的）"; // 先占一行，敲过门再换成真的 id；换不成就报没查到
 if (routes.includes("#/radar")) routes.push(DOMAIN);

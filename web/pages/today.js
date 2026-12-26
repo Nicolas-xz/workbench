@@ -2,7 +2,7 @@ import { extra } from '../extra.js';
 import { nextGym } from '../gym-home.js';
 import { shown, tidy, minutes, endMin as end, openModal, fmtNum } from '../ui.js';
 import { doneKey, detail } from '../calendar.js';
-import { goLinks } from '../golinks.js';
+import { goLinks, noCode } from '../golinks.js';
 import { every, foldButton, live, onLeave } from '../app.js';
 import { ymd, load, post, keep, last, drop, doneSet, kit } from '../plan.js';
 import { BAD, PARTS, bare, slim, valid } from '../home-data.js';
@@ -17,7 +17,7 @@ const WAIT = 15000; // 手机刚醒网络卡住时，请求不能一直挂着
 const BAND = { from: 420, to: 1380 }; // 时间带画 7 点到 23 点，更早更晚的安排会把它撑开
 const SHOWN_WEIGHT = 14; // 体重超过这么多天没记，就不把旧数当成现在的
 const WD = '一二三四五六日';
-const ICON = { '#/gym': 'gym', '#/french': 'french', '#/learn': 'learn', '#/lesson': 'learn', '#/project': 'learn', '#/code': 'code', '#/course': 'course', '#/review': 'course', '#/note': 'course' };
+const ICON = { '#/gym': 'gym', '#/french': 'french', '#/learn': 'learn', '#/lesson': 'learn', '#/project': 'learn', '#/course': 'course', '#/review': 'course', '#/note': 'course' };
 
 // 真标题常有五六十个字：开头那段【分类】不写，过了 40 个字就在断句的地方收住；点开详情是全文
 const label = t => {
@@ -321,7 +321,7 @@ export async function render(root, alive) {
     const core = rt.weeks.filter(w => !w.optional), n = rt.next, w = rt.weeks.find(x => x.n === rt.week);
     aiP.put(h('p', { class: 'ro-h' }, 'AI 路线', h('small', null, w ? `第 ${w.n} 周，共 ${rt.weeks.length} 周` : `共 ${rt.weeks.length} 周`)),
       k.cells({ done: core.filter(x => x.total && x.done >= x.total).length, total: core.length, label: 'AI 路线学完几周' }),
-      h('p', { class: 'k-note ro-n' }, n ? h('a', { href: n.href || '#/learn' }, `下一步：${n.title}`) : rt.stuck ? '后面的课还没写好' : '整条路线走完了'));
+      h('p', { class: 'k-note ro-n' }, n ? h('a', { href: noCode(n.href) }, `下一步：${n.title}`) : rt.stuck ? '后面的课还没写好' : '整条路线走完了'));
   });
   const drawCourses = guard(line(courseP, '课程进度'), (list, ws) => {
     if (Array.isArray(ws)) weights.splice(0, weights.length, ...ws);

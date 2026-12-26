@@ -265,7 +265,7 @@ test('窄电脑（900、860 宽）：可选的入口在不在，哪一页的顶�
       await open([w, 800]);
       await done();
       if (local.BTN) assert.equal(await ev(`document.querySelector('${local.BTN}').checkVisibility()`), on, '可选的入口');
-      for (const to of ['', 'week', 'review', 'gym', 'gym/train', 'learn', 'code', 'french', 'radar', ...(localExtra.ROUTES ?? [])]) {
+      for (const to of ['', 'week', 'review', 'gym', 'gym/train', 'learn', 'french', 'radar', ...(localExtra.ROUTES ?? [])]) {
         const says = PAGES.find(x => x[0] === `#/${to}`)?.[1];
         assert.ok(says, `#/${to} 在 PAGES 里没写画好了看得到什么`);
         await ev(`location.hash='#/${to}'`);

@@ -18,7 +18,7 @@ export function homeApi() {
     '/api/gym/next': { day: day(1), kind: 'J2', title: '背', days: [{ kind: 'J2', name: '背' }], week: { done: 1, n: 4 } },
     '/api/french/stats': { stats: { rate7: 3.2, rate7_prev: 4, rules: [{ regle: 'x', fr: 'Exemple', zh: '例子', en: 'Example', total: 3 }] }, daily: [-6, -5, -4, -3, -2, -1, 0].map(k => ({ date: day(k), fautes: 4 + k % 3 })) },
     '/api/french/today': { cards: [1, 2, 3], minutes: 5, done: 0, spoke: 12 },
-    '/api/radar/domains': { top: null, domains: ['ai_product', 'creator', 'learning', 'pkm', 'workbench', 'ui_design', 'quant'].map((id, n) => ({ id, items: [1, 2, 3].slice(n % 3).map(k => item(id, k)) })) },
+    '/api/radar/domains': { top: null, date: day(0), as_of: `${day(0)}T08:00:00`, stale: false, domains: Object.entries({ ai_product: 'AI 产品', creator: '自媒体短视频', learning: '学习方法', pkm: '知识管理', workbench: '个人工作台与工程', ui_design: 'UI 设计', quant: '量化交易' }).map(([id, name], n) => ({ id, name, items: [1, 2, 3].slice(n % 3).map(k => item(id, k)) })) },
   };
 }
 
@@ -33,6 +33,7 @@ export function pagesApi() {
     '/api/review': home['/api/review'].map(x => ({ ...x, exam: '', exam_note: '', status: '', next_step: '', line: '', notes: [], next: null, path: x.name, items: [{ line_no: 1, done: false, text: '编的一条复习', link: '' }] })),
     '/api/review/weights': [{ name: '课程甲', code: 'XX1', weight: 1, where: '', project: false }], '/api/lessons/catalog': [],
     '/api/route': { weeks: [{ n: 1, title: '编的一周', start: week[0].date, goal: '编的目标', short: '编', optional: false, steps: [step], done: 0, total: 1, min_plan: 20, min_done: 0, by_kind: { code: [0, 1] } }], steps: [step], stray: [], done: 0, total: 1, next: step, core_done: 0, core_total: 1, week: 1, stuck: false, missing: [], dup: [], today: [step], budget: 60, code: { passed: 0, total: 1, labs: 0, levels: [] } },
+    '/api/radar/days': { today: week[0].date, latest: week[0].date, days: [{ day: week[0].date, total: 14, unread: 3 }] },
     '/api/learn/due': { due_total: 0, cards: [] },
     '/api/code/levels': [{ id: 'l1', n: 1, title: '编的一级', about: '编的说明', goal: '编', project: '', planned: [], lessons: [lesson], n_passed: 0 }],
     '/api/code/1-01': { ...lesson, video: null, teach: '编的讲解', trace: '编的步骤', errors: ['编的错'], words: ['变量（une variable）'], exps: [], quiz: [], show: '', code: '' },
@@ -46,6 +47,6 @@ export function pagesApi() {
 // 地址 → 只有这一页画好了才看得到的中文（不拿导航、标题里的字）、一定还在的法语
 export const PAGES = [
   ['#/', '做完 0 / 4', ''], ['#/week', '阅读', ''], ['#/review', '编的一条复习', ''], ['#/gym', '下一次训练', ''], ['#/gym/train', '高位下拉', 'Tirage'], ['#/learn', '编的第一课', ''], ['#/radar', '编的头条', ''],
-  ['#/french', '在健身房', 'Tu fais encore beaucoup de séries ?'], ['#/code', '编的第一课', ''], ['#/code?id=1-01', '编的讲解', 'une variable'],
+  ['#/french', '在健身房', 'Tu fais encore beaucoup de séries ?'],
   ...local.PAGES,
 ];

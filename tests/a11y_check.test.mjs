@@ -20,7 +20,7 @@ function run(args, stub = DOWN) {
     { encoding: 'utf8', timeout: 60000, env: { ...process.env, AXE_JS: SCRIPT } });
   return { code: r.status, out: r.stdout + r.stderr };
 }
-const PAGES = ['', 'week', 'review', 'gym', 'gym/train', 'learn', 'code', 'french', ...(localExtra.ROUTES ?? []), 'radar'];
+const PAGES = ['', 'week', 'review', 'gym', 'gym/train', 'learn', 'french', ...(localExtra.ROUTES ?? []), 'radar'];
 // 本机可选页自己的假页面，没有就是空的
 const CASES = new URL('local_a11y_cases.mjs', import.meta.url);
 const { MISSED = {}, GOOD = {}, WORDS = [] } = fs.existsSync(CASES) ? await import(CASES) : {};

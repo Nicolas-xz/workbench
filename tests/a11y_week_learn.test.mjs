@@ -35,6 +35,8 @@ const dayAt = offset => {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 };
 
+// 颜色可能是 oklab() 写法：画一个像素换成 rgb()
+const GO_COLORS = `(() => { const cs = getComputedStyle(document.querySelector('.ln-btn.go')), px = document.createElement('canvas').getContext('2d'), rgb = c => { px.clearRect(0, 0, 1, 1); px.fillStyle = c; px.fillRect(0, 0, 1, 1); return 'rgb(' + [...px.getImageData(0, 0, 1, 1).data].slice(0, 3).join(', ') + ')'; }; return { bg: rgb(cs.backgroundColor), fg: rgb(cs.color) }; })()`;
 // WCAG 2.1 相对亮度与对比度计算（用于不依赖 axe 的悬停对比度断言）
 function parseRgb(str) {
   const m = String(str || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
@@ -119,7 +121,7 @@ function makeRouteData(noCurrent = false) {
     done,
     total,
     weeks,
-    next: noCurrent ? null : weeks[2].steps[0],
+    next: noCurrent ? null : weeks[2].steps[1], // 编码步骤没有页面可去，也就没有主按钮；取一节普通课
     today: noCurrent ? [] : weeks[2].steps.slice(0, 2),
     code: {
       passed: 12,
@@ -224,10 +226,13 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
   }
 
   test('本周页：过去/完成选中环与拖动阴影、详情按钮高度 <= 48px、去整块 opacity（不依赖 axe）', async () => {
-    // 1440 桌面端
+    // 1440 桌面端。主色要等于主页实际画出来的砖红
+    const colorOf = name => evalJs(`(() => { const e = document.body.appendChild(document.createElement('i')); e.style.color = 'var(${name}, transparent)'; const c = getComputedStyle(e).color; e.remove(); return c; })()`);
+    await openRoute('#/', { width: 1440, height: 900, mobile: false }, "!!document.querySelector('.hm')");
+    const home = await colorOf('--accent');
+    assert.notEqual(home, 'rgba(0, 0, 0, 0)');
     await openRoute('#/week', { width: 1440, height: 900, mobile: false }, "document.body.classList.contains('settled') && !!document.querySelector('.wks-root')");
-    const acc = await evalJs("getComputedStyle(document.body).getPropertyValue('--wks-accent').trim().toUpperCase()");
-    assert.equal(acc, '#FF4D2D');
+    assert.equal(await colorOf('--wks-accent'), home);
 
     // 点选一个过去且未完成的非三餐日程（09:45 AI 块），检查选中环 + 详情「Marquer fait」按钮
     const selCheck = await evalJs(`(() => {
@@ -361,7 +366,7 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
     }
   });
 
-  test('学习页：读屏名（390 含标题与课数、1440 不重复、可见字连续在前）与 .ln-btn.go 悬停深紫（不依赖 axe）', async () => {
+  test('学习页：读屏名（390 含标题与课数、1440 不重复、可见字连续在前）与 .ln-btn.go 悬停深砖红（不依赖 axe）', async () => {
     const weekTitles = ['起点与基础机制', '语义空间与检索', '工作流与评测', '收官与公开验证'];
     for (const noCur of [false, true]) {
       noCurrentWeek = noCur;
@@ -369,7 +374,7 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
         await openRoute('#/learn', vp, "document.body.classList.contains('settled') && !!document.querySelector('.ln')");
 
         const { root } = await cdp.send('DOM.getDocument', { depth: -1 });
-        const sels = noCur ? ['.ln-st', '.ln-cd-main'] : ['.ln-st', '.ln-mini', '.ln-cd-main'];
+        const sels = noCur ? ['.ln-st'] : ['.ln-st', '.ln-mini'];
         for (const sel of sels) {
           const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: sel });
           assert.ok(nodeIds.length > 0, `缺少 ${sel}`);
@@ -401,9 +406,6 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
               const count = name.split(title).length - 1;
               assert.equal(count, 1, `${sel}[${idx}] (${vp.width}) 读屏名「${name}」中周标题「${title}」出现 ${count} 次，应恰好 1 次`);
             }
-            if (sel === '.ln-cd-main' && vp.mobile) {
-              assert.ok(name.includes('12 / 40 课'), `390 编码能力卡读屏名「${name}」缺少已过课数`);
-            }
           }
         }
 
@@ -411,15 +413,15 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
         if (!vp.mobile && !noCur) {
           const box = await evalJs("(() => { const r = document.querySelector('.ln-btn.go')?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
           assert.ok(box, '找不到 .ln-btn.go');
-          const normal = await evalJs("(() => { const cs = getComputedStyle(document.querySelector('.ln-btn.go')); return { bg: cs.backgroundColor, fg: cs.color }; })()");
+          const normal = await evalJs(GO_COLORS);
           assert.ok(contrastRatio(parseRgb(normal.fg), parseRgb(normal.bg)) >= 4.5, `.ln-btn.go 正常态对比度不足：${JSON.stringify(normal)}`);
           await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
           await sleep(120);
-          const hovered = await evalJs("(() => { const cs = getComputedStyle(document.querySelector('.ln-btn.go')); return { bg: cs.backgroundColor, fg: cs.color }; })()");
+          const hovered = await evalJs(GO_COLORS);
           await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
           const [r, g, b] = parseRgb(hovered.bg);
           assert.notEqual(hovered.bg, 'rgb(232, 67, 42)', `.ln-btn.go 悬停变成了错误的橙红 #E8432A`);
-          assert.ok(b > r && b > g, `.ln-btn.go 悬停不是紫色：${hovered.bg}`);
+          assert.ok(r > g && r > b, `.ln-btn.go 悬停不是砖红：${hovered.bg}`);
           const hoverCr = contrastRatio(parseRgb(hovered.fg), [r, g, b]);
           assert.ok(hoverCr >= 4.5, `.ln-btn.go 悬停对比度 ${hoverCr.toFixed(2)} < 4.5（${hovered.bg}）`);
         }

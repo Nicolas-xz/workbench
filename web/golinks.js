@@ -2,16 +2,18 @@
 const fold = t => t.toLowerCase().replace(/[’']/g, "'").normalize('NFD').replace(/[̀-ͯ]/g, '');
 const enc = encodeURIComponent;
 
+// 编码课的页面拿掉了，后端的路线里还给着它的地址：碰到就去学习页
+export const noCode = href => /^#\/code\b/.test(href || '') ? '#/learn' : href || '#/learn';
+
 // weights：/api/review/weights（写到某门课的中文名或法文原名 → 去这门课复习）
 export function goLinks(row, { weights = [] } = {}) {
   if (row[3] === 'life') return [];
   const out = [], raw = row[2], t = raw.replace(/（.*?）/g, ''); // 括号里多是备注，比如「今天不健身」
   if (t.includes('健身')) out.push({ href: '#/gym/train', text: '开始训练 →' });
-  if (t.includes('编码课')) out.push({ href: '#/code', text: '去上编码课 →' });
   if (t.includes('学习路线')) { // 课号写在括号里（「学习路线：找最大值（py12）」），所以从没去括号的原标题里找
-    const code = raw.match(/\b(py\d+)\b/), ai = raw.match(/\b(p\d+|w\d+d\d+|[bms]\d+)\b/); // AI 课号：原理 p、周课 wNdN、工作台实战 b、搭工作台 m、数据项目 s
+    const ai = raw.match(/\b(p\d+|w\d+d\d+|[bms]\d+)\b/); // AI 课号：原理 p、周课 wNdN、工作台实战 b、搭工作台 m、数据项目 s
     const pj = raw.match(/\b(pj\d+-\d+)\b/);
-    out.push(pj ? { href: '#/project?id=' + pj[1], text: '去做这个项目 →' } : code ? { href: '#/code?id=' + code[1], text: '去上这一课 →' } : ai ? { href: '#/lesson?id=' + ai[1], text: '去上这一课 →' } : { href: '#/code', text: '去上编码课 →' });
+    out.push(pj ? { href: '#/project?id=' + pj[1], text: '去做这个项目 →' } : ai ? { href: '#/lesson?id=' + ai[1], text: '去上这一课 →' } : { href: '#/learn', text: '去学习 →' });
   }
   if (/学习地图|训练地图|AI ?学习/.test(t)) out.push({ href: '#/learn', text: '去学习 →' });
   // 括号里写的库内路径（「做往年真题（02-课程/某门课/真题讲义/）」）：打开那个文件夹的笔记，并算作提到了这门课（12-02）

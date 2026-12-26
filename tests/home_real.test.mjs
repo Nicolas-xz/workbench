@@ -386,7 +386,7 @@ for (const [name, size, more] of [['平常', PHONE, {}], ['有警报', PHONE, AL
 }, more.alerts ? OWN : {});
 T('电脑导航：每个页面、同步、问 Claude 都在', async () => {
   await home();
-  for (const s of ['week', 'review', 'gym', 'learn', 'french', 'code', 'radar']) assert.ok(await r.ev(`[...document.querySelectorAll('.shell a[href="#/${s}"]')].some(e=>e.checkVisibility())`), s);
+  for (const s of ['week', 'review', 'gym', 'learn', 'french', 'radar']) assert.ok(await r.ev(`[...document.querySelectorAll('.shell a[href="#/${s}"]')].some(e=>e.checkVisibility())`), s);
   assert.ok(await seen('#sync'), '同步');
   assert.ok(await seen('.chat-fab'), '问 Claude');
 });

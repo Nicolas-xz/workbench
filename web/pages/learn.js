@@ -1,5 +1,5 @@
 import { el, getJson, postJson, openModal, closeModal, failNote, fmtNum } from '../ui.js';
-import { live, retryLater } from '../app.js';
+import { live, onLeave, retryLater } from '../app.js';
 import { mountSphere, spiral } from '../knowsphere.js';
 import { openBtn } from '../practice-card.js';
 
@@ -89,19 +89,23 @@ function concentric({ rings, size = 116, w = 11, gap = 3, big = '', sub = '' }) 
   return box;
 }
 
+// 编码课的页面拿掉了：接口里指向它的地址去掉，那一步还在、只是不能点（只有这一页，别处用 golinks.js 的 noCode）
+const load = async url => JSON.parse(JSON.stringify(await getJson(url)), (k, v) => k === 'href' && /^#\/code\b/.test(v) ? '' : v);
+
 export async function render(root, alive) {
   let r, dueData = { due_total: 0, cards: [] };
   try {
     [r, dueData] = await Promise.all([
-      getJson('/api/route'),
-      getJson('/api/learn/due?limit=6').catch(() => ({ due_total: 0, cards: [] })),
+      load('/api/route'),
+      load('/api/learn/due?limit=6').catch(() => ({ due_total: 0, cards: [] })),
     ]);
   } catch { if (alive()) { root.append(failNote('学习路线')); retryLater(); } return; }
   if (!alive()) return;
-  // 法语页挂在「学习」下面却没有入口（12-01 审核）：标题行右边放一个，换页时标题整行重画就跟着没了
+  // 法语页挂在「学习」下面却没有入口（12-01 审核）：页头右边放一个，离开这页时摘掉
   const frA = el('a', null, { href: '#/french', className: 'ln-fr' });
   frA.append(el('span', '法语'), ' →');
-  document.getElementById('ptitle')?.append(frA);
+  document.getElementById('nav').append(frA);
+  onLeave(() => frA.remove());
 
   const page = el('div', null, { className: 'ln fit' });
   root.append(page);
@@ -120,8 +124,8 @@ export async function render(root, alive) {
   const reload = async () => {
     try {
       [r, dueData] = await Promise.all([
-        getJson('/api/route'),
-        getJson('/api/learn/due?limit=6').catch(() => dueData),
+        load('/api/route'),
+        load('/api/learn/due?limit=6').catch(() => dueData),
       ]);
     } catch { return; }
     if (!alive()) return;
@@ -135,7 +139,7 @@ export async function render(root, alive) {
   // 每日 10 分钟跨章间隔回测弹窗（Rohrer 跨章混考：答完才揭晓出处，按 D+1/3/7/14 排期）
   async function openDueModal() {
     openWeekNo = null;
-    try { dueData = await getJson('/api/learn/due?limit=6'); } catch { /* 沿用现有 */ }
+    try { dueData = await load('/api/learn/due?limit=6'); } catch { /* 沿用现有 */ }
     if (!alive()) return;
     const wrap = el('div', null, { className: 'ln-dr ln-sr' });
     const cards = (dueData.cards || []).slice();
@@ -172,7 +176,7 @@ export async function render(root, alive) {
           if (g && g.ok) msg = ok ? `稳过 ✓ · 下次回测：${g.days} 天后（${g.next_due}）` : `已重置 · 明天（${g.next_due}）再测一次`;
         } catch { /* ignore */ }
         const src = el('div', null, { className: 'ln-sr-src' });
-        src.append(el('span', `出处揭晓：${c.source_title}`), el('a', '回原课 →', { href: c.href, onclick: closeModal }));
+        src.append(el('span', `出处揭晓：${c.source_title}`), ...(c.href ? [el('a', '回原课 →', { href: c.href, onclick: closeModal })] : []));
         const nextBtn = el('button', idx + 1 < cards.length ? '下一题 →' : '完成本轮', { type: 'button', className: 'ln-btn go' });
         nextBtn.onclick = () => { idx++; showCard(); };
         fb.append(el('p', msg, { className: 'ln-sr-res ' + (ok ? 'ok' : 'bad') }), src, nextBtn);
@@ -205,7 +209,7 @@ export async function render(root, alive) {
           if (c.mode === 'lab') {  // 实验题：答案就是「去重写」，得真给出去的路和文件
             const res = el('div', null, { className: 'px-res', role: 'status' });
             const go = el('div', null, { className: 'ln-sr-lab' });
-            go.append(el('a', '去空白重写 →', { href: c.href, className: 'ln-btn ghost', onclick: closeModal }), ...(c.files || []).map(f => openBtn(c.lab, f, res)));
+            go.append(...(c.href ? [el('a', '去空白重写 →', { href: c.href, className: 'ln-btn ghost', onclick: closeModal })] : []), ...(c.files || []).map(f => openBtn(c.lab, f, res)));
             ansBox.append(go, el('small', '文件里还是你上次照答案写的版本：到实验页先点「恢复原样」，再不看答案写一遍，检查跑绿就算过。', { className: 'ln-sr-hint' }), res);
           }
           const acts = el('div', null, { className: 'ln-sr-gacts' });
@@ -619,7 +623,7 @@ export async function render(root, alive) {
       const b = el('button', '看完打勾 ✓', { type: 'button', className: 'ln-btn ghost' });
       b.onclick = () => check(n);
       acts.append(b);
-    } else {
+    } else if (n.kind !== 'code') { // 编码步骤靠实验过关，不能手动勾
       const b = el('button', '做完了 ✓', { type: 'button', className: 'ln-btn go' });
       b.onclick = () => check(n);
       acts.append(b);
@@ -716,7 +720,7 @@ export async function render(root, alive) {
     const clPct = CL ? pctInt(CL.passed, CL.total) : 100;
     const doneLevels = levels.filter(l => l.total > 0 && l.passed >= l.total).length;
 
-    const left = el('a', null, { href: '#/code', className: 'ln-cd-main' });
+    const left = el('div', null, { className: 'ln-cd-main' });
     const hd = el('div', null, { className: 'ln-hd' });
     const dot = el('i', null, { className: 'hdot' }); dot.style.background = 'var(--k-code)';
     hd.append(dot, el('b', '编码能力'), el('i', 'niveau en code', { className: 'fr', lang: 'fr' }));
@@ -751,7 +755,6 @@ export async function render(root, alive) {
     left.append(
       cring,
       el('span', `，已过 ${C.passed} / ${C.total} 课`, { className: 'sr ln-sr-m' }),
-      el('span', '，点进编码课路线图', { className: 'sr' }),
     );
 
     const rv = el('div', null, { className: 'ln-rv' });
@@ -763,7 +766,7 @@ export async function render(root, alive) {
       const ul = el('ul');
       for (const x of hard) {
         const li = el('li');
-        const a = el('a', null, { href: '#/code?id=' + encodeURIComponent(x.id), title: x.title });
+        const a = el('a', null, { title: x.title });
         a.append(el('span', x.title), el('em', `错 ${x.wrong} 题`));
         li.append(a);
         ul.append(li);

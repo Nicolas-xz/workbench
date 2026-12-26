@@ -30,7 +30,7 @@ const opt = name => { const i = args.indexOf(name); return i < 0 ? null : args[i
 const positionalUrl = args.find((a, i) => !a.startsWith("--") && !(args[i - 1]?.startsWith("--")));
 const { base, expectedOrigin } = parseTestUrl(positionalUrl ?? "http://127.0.0.1:8791");
 
-const ROUTES = ["", "week", "review", "gym", "gym/train", "learn", "code", "french", "radar", ...(localExtra.ROUTES ?? [])];
+const ROUTES = ["", "week", "review", "gym", "gym/train", "learn", "french", "radar", ...(localExtra.ROUTES ?? [])];
 // 学习页只在电脑上用、不做手机版（PRODUCT.md 2026-12-12），手机尺寸不量
 const DESKTOP_ONLY = /^#\/learn(\?|$)/;
 // 前沿雷达页是资讯页，允许整页往下滑（仅免第 1 条整页不滚；第 2–6 条照查，并加首屏领域卡完整性检查）

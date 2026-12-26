@@ -55,12 +55,12 @@ def test_unknown_gets_nothing():
 
 
 def test_coding_course():
-    assert hrefs(["07:50", "08:30", "编码课：c1 变量", "proj"]) == ["#/code"]
-    assert hrefs(["07:50", "08:50", "编码课 40 分钟 + AI 学习 20 分钟", "proj"]) == ["#/code", "#/learn"]
+    assert hrefs(["07:50", "08:30", "编码课：c1 变量", "proj"]) == []
+    assert hrefs(["07:50", "08:50", "编码课 40 分钟 + AI 学习 20 分钟", "proj"]) == ["#/learn"]
 
 
-def test_route_code_lesson():
-    assert "#/code?id=py12" in hrefs(["08:00", "09:00", "学习路线：找最大值（py12）", "must"])
+def test_route_code_lesson_goes_to_learn():
+    assert "#/learn" in hrefs(["08:00", "09:00", "学习路线：找最大值（py12）", "must"])
 
 
 def test_route_ai_lesson():
@@ -68,8 +68,8 @@ def test_route_ai_lesson():
     assert "#/lesson?id=w17d3" in hrefs(["08:00", "09:00", "学习路线：先建评测集（w17d3）（1 小时）", "must"])
 
 
-def test_route_without_id_goes_to_code():
-    assert hrefs(["08:00", "09:00", "学习路线（1 小时）", "must"]) == ["#/code"]
+def test_route_without_id_goes_to_learn():
+    assert hrefs(["08:00", "09:00", "学习路线（1 小时）", "must"]) == ["#/learn"]
 
 
 def test_route_other_ai_lines():
@@ -79,7 +79,7 @@ def test_route_other_ai_lines():
 
 def test_route_project_id():
     assert hrefs(["16:30", "18:30", "学习路线：照工作台的 AI 老师，自己写一次调 Claude（pj01-1）（2 小时）", "must"]) == ["#/project?id=pj01-1"]
-    assert hrefs(["08:00", "09:00", "学习路线：找最大值（py12）", "must"]) == ["#/code?id=py12"]
+    assert hrefs(["08:00", "09:00", "学习路线：找最大值（py12）", "must"]) == ["#/learn"]
 
 
 def test_course_path_in_parentheses():

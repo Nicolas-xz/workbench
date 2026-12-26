@@ -207,8 +207,7 @@ async function runHomeChecks(cdp) {
   await checkVisible("首页入口 4：顶部导航「健身」", '#side a[href="#/gym"][data-r="gym"]');
   await checkVisible("首页入口 5：顶部导航「学习」", '#side a[href="#/learn"][data-r="learn"]');
 
-  // B. 左侧窄轨工具栏 的入口（编码课 / 法语 / 前沿 / 问 Claude）
-  await checkVisible("首页入口 6：左侧窄轨「编码课」", '#rail a.rl-code[href="#/code"]');
+  // B. 左侧窄轨工具栏 的入口（法语 / 前沿 / 问 Claude）
   await checkVisible("首页入口 7：左侧窄轨「法语」", '#rail a.rl-fr[href="#/french"]');
   await local?.homeNav(checkVisible);
   await checkVisible("首页入口 8b：左侧窄轨「前沿」", '#rail a.rl-radar[href="#/radar"]');

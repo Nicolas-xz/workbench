@@ -3,6 +3,7 @@ import { parseSteps } from '../steps.js';
 import { card } from '../practice-card.js';
 import { createFrenchRecognizer } from '../french-voice.js';
 import { flowSteps } from '../flowsteps.js';
+import { noCode } from '../golinks.js';
 
 // #/lesson?id=w2d3：一课 = 讲给十岁的你 → 流程图 → AI 替你做了什么 / 常在哪跑偏 / 你要做的判断 → 有空再看视频 → 点选过关
 // 「跟着 Claude 搭工作台」的课多一块「跟着做」：必看视频在上，动手步骤在下，换掉「有空再看视频」
@@ -642,7 +643,7 @@ async function labs(l, upgraded = false) {
 export async function routeNext(selfId) {
   try {
     const n = (await getJson('/api/route')).next;
-    if (n && n.id !== selfId) return [`下一步：${n.title} →`, n.href || '#/learn'];
+    if (n && n.id !== selfId) return [`下一步：${n.title} →`, noCode(n.href)];
   } catch { /* 回学习页 */ }
   return ['← 学习', '#/learn'];
 }
