@@ -291,7 +291,7 @@ export async function render(root, alive) {
     if (chart?.isConnected) return putLoad();
     chart = null;
     putLoad();
-    if (!loadP.box.querySelector('.k-seg')) loadP.box.querySelector('header').append(k.segmented({ label: '看什么', value: unit, options: [{ id: 'h', label: '时长' }, { id: 'n', label: '次数' }], onChange: v => { unit = v; if (chart.isConnected) putLoad(); } }));
+    if (!loadP.box.querySelector('.k-seg')) loadP.box.querySelector('header').append(k.segmented({ label: '看什么', value: unit, options: [{ id: 'h', label: '时长' }, { id: 'n', label: '次数' }], onChange: v => { unit = v; if (chart?.isConnected) putLoad(); } }));
     loadP.put(chart);
   });
   const soon = (day, at) => { const n = Math.round((new Date(day) - new Date(dateKey)) / 864e5); return [n === 0 ? '今天' : n === 1 ? '明天' : n < 7 ? `周${WD[weekday(new Date(`${day}T00:00`))]}` : md(day), at].filter(Boolean).join(' '); };

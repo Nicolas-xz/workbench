@@ -114,6 +114,7 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 
 /* 圆环窄时大数字按环宽收；到三位百分比或带千分位的千卡再收一档、千卡换行（全亮刻度＝到了 98% 以上） */
 .hm .k-dial > div { container: dial / inline-size; }
+@container dial (max-width: 140px) { .hm .k-dial > div > span { display: block; max-width: 56px; margin: 0 auto; font-size: 11px; text-wrap: balance; } }
 @container dial (max-width: 175px) {
   .hm .k-dial .k-num:not(.none) { font-size: min(32px, 25cqw); }
   .hm .k-dial:is([aria-label*=","], :not(:has(line.off))) {
@@ -125,10 +126,14 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 .hm .k-bar-s { overflow: visible clip; }
 .hm .k-bar b:not(:empty) { display: flex; justify-content: center; white-space: nowrap; border-radius: 6px 6px 0 0; }
 /* 这一档柱子窄，相邻两周都到 10.0 时数会碰到（today.js 加 .wide-num）：图向两边各借 8px、数字收紧。平时图和标题、切换钮对齐 */
-@media (min-width: 1150px) and (max-width: 1400px) {
-  .hm-load .wide-num :is(.k-plot, .k-xs) { margin-inline: -8px; }
+@media (min-width: 1150px) and (max-width: 1439px) {
   .hm-load .k-bar b { letter-spacing: -.04em; }
   .hm-load .wide-num .k-bar b { letter-spacing: -.06em; }
+}
+@media (min-width: 1150px) and (max-width: 1400px) { .hm-load .wide-num :is(.k-plot, .k-xs) { margin-inline: -8px; } }
+@media (min-width: 1200px) and (max-width: 1250px) { /* 左栏刚展开，柱子最窄 */
+  .hm-load .k-bar b { letter-spacing: -.075em; }
+  .hm-load .wide-num .k-bar b { letter-spacing: -.1em; }
 }
 
 /* 主卡窄于 560：只列两条各占一半，第三条下面的时间条上还有（查的是去掉内边距和边框的宽） */

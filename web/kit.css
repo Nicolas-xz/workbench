@@ -282,7 +282,7 @@
 .k-mtile small { font-size: 11px; }
 .k-mtile-f { grid-column: 1 / -1; font-size: 11px; line-height: 16px; color: var(--ink-2); }
 .k-mtile-f .k-tag { height: 16px; padding: 0 6px; vertical-align: top; }
-@container (min-width: 150px) {
+@container (min-width: 144px) {
   .k-mtile > div { grid-template-columns: 80px 1fr auto; column-gap: 12px; }
   .k-mtile .k-thumb { grid-area: 1 / 1 / 4 / 2; height: 60px; margin: 0; align-self: center; }
   .k-mtile div > span:not(.k-thumb) { grid-column: 2 / -1; align-self: end; }
