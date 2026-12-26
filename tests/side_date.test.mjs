@@ -51,10 +51,20 @@ test('开着过夜：顶栏日期自己换成当天', { timeout: 120_000 }, asyn
   };
   await installReadOnlyFetchGuard(cdp, { expectedOrigin: base, allowedFontOrigins: getAllowedFontOrigins(), onBlocked() {} });
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: CLOCK });
+  // 页面切换那一瞬间旧的执行上下文会没掉：接着等，不算失败
+  const until = async (expression, end, what) => {
+    while (!await ev(expression).catch(err => { if (/context was destroyed|Cannot find (default execution )?context/i.test(err.message)) return false; throw err; })) {
+      assert.ok(Date.now() < end, what);
+      await sleep(50);
+    }
+  };
   const open = async () => {
+    const end = Date.now() + 20_000;
+    // 空白页真落地了才去真页面，免得读到上一个子测试留下的旧页面
     await cdp.send('Page.navigate', { url: 'about:blank' });
+    await until(`location.href === 'about:blank'`, end, '空白页没切过去');
     await cdp.send('Page.navigate', { url: `${base}/#/` });
-    for (const end = Date.now() + 20_000; !await ev(`!!document.querySelector('#today-date .dt-l') && !!document.querySelector('.dp-day .dl-r')`); await sleep(50)) assert.ok(Date.now() < end, '主页没画出来');
+    await until(`!!document.querySelector('#today-date .dt-l') && !!document.querySelector('.dp-day .dl-r')`, end, '主页没画出来');
     assert.deepEqual(await ev(READ), OLD);
   };
 
