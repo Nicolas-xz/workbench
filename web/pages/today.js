@@ -42,8 +42,8 @@ export async function render(root, alive) {
   const { setDone, actions } = kit({ getWeek: () => week || { days: [{ date: ymd(new Date()) }] }, weights, write: job => dayP.write(job),
     marked: (day, row, on) => { done[on ? 'add' : 'delete'](doneKey(day.date, row)); drawPlan(); } });
   const shut = () => { const x = el('button', '×', { type: 'button', className: 'x', ariaLabel: '关闭' }); x.onclick = closeModal; return x; };
-  // 取不到就当没有，不挂全站「同步失败」
-  const qGet = url => fetch(url, { signal: AbortSignal.timeout(WAIT) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  // 取不到就当没有，不挂全站「同步失败」。no-store：不加的话，前一次卡住时浏览器会让同一网址的后几次排队等它
+  const qGet = url => fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(WAIT) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
   // 出错和没数据的那句；手机半宽的卡只放得下短句（完整的原因点开看）
   const dim = (text, short = /^读不到.+，/.test(text) && '读不到') => names(el('span', null, { className: 'dw-dim' }), [text, short]);
 
