@@ -5,7 +5,7 @@
 body[data-m=today] .top { display: none; }
 body[data-m=today] .main { padding: 0; }
 body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全透明开始，会推迟第一眼 */
-.hm { min-width: 0; height: calc(100dvh - var(--alert-h, 0px)); display: grid; grid-template: 64px minmax(0, 1fr) / minmax(0, 1fr); padding: 0 20px 20px; }
+.hm { min-width: 0; height: calc(100dvh - var(--alert-h, 0px)); display: grid; grid-template: 64px minmax(0, 1fr) / minmax(0, 1fr); padding: 0 var(--pad-r) 20px 20px; }
 .hm .hm-views { display: none; }
 .hm-grid { display: grid; min-height: 0; gap: var(--gap); grid-template-columns: repeat(60, minmax(0, 1fr)); grid-template-rows: minmax(0, 264fr) minmax(0, 216fr) minmax(0, 312fr); column-gap: 0; margin-right: calc(var(--gap) * -1); }
 .hm-grid > * { margin-right: var(--gap); }

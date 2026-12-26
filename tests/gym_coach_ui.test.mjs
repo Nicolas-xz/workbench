@@ -241,8 +241,8 @@ it('矮手机、休息和有氧日：每周几组和「恢复练这块」都点�
   const real = s.use;
   s.use = x => { real.call(s, x); s.next.stopped_muscles = ['chest']; };
   try {
-    // 667 高人形还在，点身体卡的空白；560 高人形收掉，换成按钮
-    for (const name of ['rest', 'cardio']) for (const h of [667, 560]) {
+    // 667 高人形还在，点身体卡的空白；514 高人形收掉，换成按钮
+    for (const name of ['rest', 'cardio']) for (const h of [667, 514]) {
       await page(name, { w: 375, h });
       await br.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 1 }); // 无头浏览器偶尔不出帧，逼它画一帧，ResizeObserver 才跑
       await ev(buildSettleExpr(1000, 60));
@@ -398,13 +398,31 @@ it('睡得少、今天聊过但计划没变：圆钮有圆点，抽屉里看得�
 });
 
 it('急性伤、卡上按钮放不下：「今天」抽屉里点得到每周几组', async () => {
-  await page('acute', { w: 375, h: 560 });
+  await page('acute', { w: 375, h: 514 });
   await painted();
   assert.equal(await ev(ENTRY), false, '卡上本来就没有按钮，才需要抽屉里这个');
   await ev(`document.querySelector('.gy-g').click()`);
   await until(`${SEEN}(document.querySelector('#modal .gy-vial-hero'))`);
   await ev(`[...document.querySelectorAll('#modal button.btn')].find(b=>b.textContent.includes('每块肌肉每周几组')).click()`);
   await until(`${SEEN}(document.querySelector('#modal .gy-vol'))`);
+});
+
+it('375×560 放得下：休息和有氧日露人形，急性伤露按钮，都整个露出、互不压着', async () => {
+  const bad = [];
+  for (const [name, sel] of [['rest', '.gy-figs>svg'], ['cardio', '.gy-figs>svg'], ['acute', '.gy-vbtn']]) {
+    await page(name, { w: 375, h: 560 });
+    await painted();
+    const r = await ev(`(()=>{const seen=e=>e.checkVisibility({visibilityProperty:true})&&e.getClientRects().length,box=e=>e.getBoundingClientRect(),bar=[...document.querySelectorAll('#side')].filter(seen).map(e=>box(e).top)[0]??innerHeight;
+      const must=[...document.querySelectorAll('${sel}')].filter(seen),all=[...new Set([...must,...document.querySelectorAll('.main button,.main a,.gy-figs>svg')])].filter(e=>seen(e)&&!e.closest('dialog,.shell'));
+      const n=e=>e.innerText?.trim()||e.getAttribute('aria-label')||e.getAttribute('class'),out=[];
+      if(!must.length)out.push('没有 ${sel}');
+      for(const e of all){const b=box(e),c=e.closest('.gy-card'),k=c?box(c):{top:0,bottom:bar,left:0,right:innerWidth};
+        if(b.top<k.top-1||b.bottom>Math.min(k.bottom,bar)+1||b.left<k.left-1||b.right>k.right+1)out.push(n(e)+' 没露全 '+[b.top,b.bottom,k.top,k.bottom,bar].map(Math.round));
+        for(const o of all)if(e!==o&&!e.contains(o)&&!o.contains(e)&&all.indexOf(e)<all.indexOf(o)){const q=box(o);if(Math.min(b.right,q.right)-Math.max(b.left,q.left)>1&&Math.min(b.bottom,q.bottom)-Math.max(b.top,q.top)>1)out.push(n(e)+' 压着 '+n(o))}}
+      return out})()`);
+    bad.push(...r.map(x => `${name}：${x}`));
+  }
+  assert.deepEqual(bad, []);
 });
 
 it('睡得少、今天自动减一组：矮手机圆钮有小圆点，读屏听得出来', async () => {

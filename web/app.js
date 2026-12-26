@@ -6,7 +6,7 @@ import { iconButton } from './kit.js';
 // 以后加页面：往这里加一行，再放一个 pages/名字.js
 const routes = { '/': 'today', '/week': 'week', '/calendar': 'week', '/review': 'review', '/course': 'review', '/gym': 'gym', '/gym/train': 'train', '/learn': 'learn', '/lesson': 'lesson', '/project': 'project', '/note': 'note', '/french': 'french', '/radar': 'radar', ...extra.routes };
 // 主页放今天的计划和今天做了什么，整周在「本周计划」；别的功能从左栏（手机是底栏）进，第二层（训练、某一门课）页头有「← 返回」
-export const TITLES = { today: '今天', week: '本周计划', review: '课程', gym: '健身记录', train: '今天的训练', learn: '学习', lesson: '上课', project: '项目', note: '复习笔记', french: '法语', radar: '前沿', ...extra.titles };
+export const TITLES = { today: '今天', week: '周计划', review: '课程', gym: '健身', train: '今天的训练', learn: '学习', lesson: '上课', project: '项目', note: '复习笔记', french: '法语', radar: '前沿', ...extra.titles };
 const root = document.getElementById('app'), nav = document.getElementById('nav'), side = document.getElementById('side');
 // 左栏收放只有这一份，切页不动它。宽屏记住上次的；不到 1200 内容要地方，进来先收着，点开只管到下次换宽窄
 const SHUT = 'nav_shut', SLIM = matchMedia('(max-width: 1199px)');
@@ -151,10 +151,7 @@ async function route() {
   nav.querySelector('a').textContent = '← ' + (up ? TITLES[up] : '主页');
   const title = TITLES[name] || ''; // 课程页的 ?c= 只是选中哪门，还是一级页（12-02）
   document.body.dataset.m = name === 'french' ? 'fr' : sec; // 各页的样式按它限定
-  // 手机标题只有一行：导航里有短名字（本周计划 → 周计划）的一级页，标题两个都放，CSS 按宽度挑一个
-  const short = !up && side.querySelector(`a[data-r="${sec}"] .lb-s`);
-  const t = short ? [Object.assign(document.createElement('span'), { className: 'lb', textContent: title }), short.cloneNode(true)] : [title];
-  document.getElementById('ptitle').replaceChildren(...t);
+  document.getElementById('ptitle').textContent = title;
   document.title = (title ? title + ' · ' : '') + '工作台';
   root.replaceChildren();
   try {

@@ -189,7 +189,8 @@ def test_home_page_html_points_nowhere_outside(home, proxy, monkeypatch):
     """看返回的页面内容，不只看响应头：浏览器缓存过平时的首页（带 If-None-Match 来问）也要给去掉外链的这一份。"""
     page = ROOT / "web" / "index.html"
     raw = page.read_bytes()
-    assert len(outside_links(raw.decode("utf-8"))) >= 3  # 对照：认得出原来那几条
+    assert outside_links('<link rel="preconnect" href="https://a.example"><link href="//b.example/x.css">') == ["https://a.example", "//b.example/x.css"]  # 对照：认得出
+    assert outside_links(raw.decode("utf-8")) == []  # 字体在本机，平时的首页也不连外站
     monkeypatch.setattr(extras, "local", None)
     normal = TestClient(api.app).get("/")
     assert normal.content == raw  # 正常模式一个字节不变

@@ -307,16 +307,17 @@ export async function render(root, alive, q, embed = null) {
   host.innerHTML = `<header class="k-top r-mast">
       <div class="r-mast-l">
         <a class="r-home" id="rHome" href="${escHtml(radarHash({ day }))}" hidden>${CHEV(-1)}<span>总览</span></a>
-        <h1>AI 前沿雷达</h1>
+        <h1>前沿</h1>
         <span class="r-updated" id="rUpdated" role="status"></span>
       </div>
       <div class="r-datebar" id="rDateBar" hidden>
         <nav class="r-days" id="rDays" aria-label="日期"></nav>
         <button type="button" class="r-unread-only" id="rUnread" data-act="unread" aria-pressed="false">只看没看的</button>
       </div>
-      <span class="r-sum" id="rSum" hidden></span>
     </header>
+    <p class="r-trouble" id="rTrouble" role="alert" hidden></p>
     <div id="rView"></div>
+    <p class="r-sum" id="rSum" hidden></p>
     <dialog class="r-reader" id="rReader" aria-label="条目详情">
       <div class="r-rd-stage" id="rRdStage">
         <button type="button" class="r-nav-side r-nav-prev" id="rPrevDesk">
@@ -371,10 +372,8 @@ export async function render(root, alive, q, embed = null) {
 
   function paintDays() {
     const nav = $('#rDays');
-    const html = daysErr
-      ? `<span class="r-days-err" role="alert">日期列表没读到：${escHtml(daysErr)}</span>`
-      : days?.days.length ? daysHtml(days, day, view) : '';
-    $('#rDateBar').hidden = !html;
+    const html = !daysErr && days?.days.length ? daysHtml(days, day, view) : '';
+    $('#rDateBar').hidden = !html && !daysErr;
     if (nav.dataset.html === html) return;
     const held = nav.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
     nav.innerHTML = html;
@@ -386,7 +385,7 @@ export async function render(root, alive, q, embed = null) {
 
   async function loadDays() {
     if (embed) return;
-    const res = await fetchRadarJson('/api/radar/days');
+    const res = await fetchRadarJson('/api/radar/days'), was = daysErr;
     if (!alive()) return;
     if (res.ok && Array.isArray(res.data?.days)) {
       days = res.data;
@@ -395,22 +394,36 @@ export async function render(root, alive, q, embed = null) {
       daysErr = res.error || '接口返回的内容不对';
     }
     paintDays();
+    if (daysErr !== was) paintPage();
+  }
+
+  // 页头只写一句最要紧的；出了什么事、报错原文写在正文最上面
+  function paintTrouble() {
+    const say = [];
+    if (loadErr && data) say.push(`<span>刚才没刷新成功，下面还是上次读到的内容，稍后会再试。<small>${escHtml(loadErr)}</small></span>`);
+    if (daysErr) say.push(`<span class="r-days-err">以前的日期没读到，暂时翻不了旧的，今天的照常能看。<small>${escHtml(daysErr)}</small></span>`);
+    const label = data && !day && !loadErr ? updatedLabel(data) : null;
+    if (label?.stale) say.push(`<span>${data.as_of ? `前沿有一阵没更新了，下面是旧的内容（${escHtml(label.text)}）。` : '前沿还从没更新过，等第一次抓取跑完才有内容。'}</span>`);
+    const box = $('#rTrouble'), html = say.join('');
+    box.hidden = !html;
+    if (box.innerHTML !== html) box.innerHTML = html;
   }
 
   function paintPage() {
     if (embed) return embed.changed();
+    paintTrouble();
     const upd = $('#rUpdated');
     const label = data && !day ? updatedLabel(data) : null; // 以前的日子没有「过期」可说
     const text = loadErr
       ? (data ? '刷新失败，显示的是上次的内容' : '读取失败')
-      : data ? [data.date, label?.text].filter(Boolean).join(' · ') : '读取中…';
-    upd.className = `r-updated${loadErr ? ' is-err' : day ? ' is-past' : label?.stale ? ' is-stale' : ''}`;
+      : !data ? '读取中…' : daysErr && !label?.stale ? '以前的日期没读到' : [data.date, label?.text].filter(Boolean).join(' · ');
+    upd.className = `r-updated${loadErr || (daysErr && !label?.stale) ? ' is-err' : day ? ' is-past' : label?.stale ? ' is-stale' : ''}`;
     upd.innerHTML = `<i aria-hidden="true"></i><span>${escHtml(text)}</span>`;
 
     const box = $('#rView');
     if (!data) {
       box.innerHTML = loadErr
-        ? `<div class="r-err-box" role="alert"><p>${escHtml(loadErr)}</p><button type="button" class="r-retry" data-act="retry">重试</button></div>`
+        ? `<div class="r-err-box" role="alert"><p>前沿的内容没读到，等一会儿再试，或者点「重试」。<small>${escHtml(loadErr)}</small></p><button type="button" class="r-retry" data-act="retry">重试</button></div>`
         : '<p class="r-loading">读取中…</p>';
       $('#rSum').hidden = true;
       $('#rHome').hidden = !view;
