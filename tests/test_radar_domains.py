@@ -970,8 +970,10 @@ def test_x_down_does_not_empty_the_page_because_of_dedup(mixed_setup, monkeypatc
     assert fetch(data, search(9000), now=NOW + timedelta(days=5)) == 1  # 补的帖子也按 7 天算
     q = domains(c)[0]["quant"]
     assert ids(q)[2:] == [xid(1), xid(2)] and "X 这次没抓全，用上次的补了" in q["note"]
-    fetch(data, search(15000), now=NOW + timedelta(days=8))
-    assert all(i.startswith("gh:") for i in ids(domains(c)[0]["quant"]))
+    # 第 8 天：X 帖过期撤下，GitHub 条目还在页上。喂没上过页的新仓库，旧的会被去重成空列表
+    fresh = Search(**{"topic:q": found(*[repo(f"m/n{i}", 90000 - i * 1000) for i in range(3)])})
+    fetch(data, fresh, now=NOW + timedelta(days=8))
+    assert ids(domains(c)[0]["quant"]) == ["gh:m/n0", "gh:m/n1", "gh:m/n2"]
 
 
 def test_short_note_counts_only_sources_the_domain_has(tmp_path, monkeypatch):
