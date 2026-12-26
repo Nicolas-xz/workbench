@@ -279,18 +279,25 @@ export async function render(root, alive) {
     return { label: long ? '每周健身时长' : '每周健身次数', goal: long ? null : goal, goalLabel: '每周目标', unit: long ? '小时' : '次', digits: long ? 1 : 0,
       data: gymWeeks.map((w, i) => { const at = w.week ? `${+w.week.slice(5, 7)}/${+w.week.slice(8)}` : ''; return { label: i === gymWeeks.length - 1 ? '本周' : at, title: i === gymWeeks.length - 1 ? '本周' : `${at} 那周`, value: long ? (w.min == null ? null : w.min / 60) : w.n }; }) };
   };
+  // 相邻两周都到 10.0（按显示的那一位）数才会挤到一起：这时才让图向两边借地方，见 home.css 的 .wide-num
+  const putLoad = () => {
+    const o = loadOf(), two = o.data.map(d => o.digits > 0 && parseFloat(k.num(d.value, o.digits)) >= 10);
+    if (chart) chart.set(o); else chart = k.barChart(o);
+    chart.classList.toggle('wide-num', two.some((x, i) => x && two[i - 1]));
+  };
   const drawLoad = guard(unread(loadP, '每周健身'), d => {
     gymWeeks = d.gym;
     unit ??= gymWeeks.some(w => w.min) ? 'h' : 'n';
-    if (chart?.isConnected) return chart.set(loadOf());
-    chart = k.barChart(loadOf());
-    if (!loadP.box.querySelector('.k-seg')) loadP.box.querySelector('header').append(k.segmented({ label: '看什么', value: unit, options: [{ id: 'h', label: '时长' }, { id: 'n', label: '次数' }], onChange: v => { unit = v; if (chart.isConnected) chart.set(loadOf()); } }));
+    if (chart?.isConnected) return putLoad();
+    chart = null;
+    putLoad();
+    if (!loadP.box.querySelector('.k-seg')) loadP.box.querySelector('header').append(k.segmented({ label: '看什么', value: unit, options: [{ id: 'h', label: '时长' }, { id: 'n', label: '次数' }], onChange: v => { unit = v; if (chart.isConnected) putLoad(); } }));
     loadP.put(chart);
   });
   const soon = (day, at) => { const n = Math.round((new Date(day) - new Date(dateKey)) / 864e5); return [n === 0 ? '今天' : n === 1 ? '明天' : n < 7 ? `周${WD[weekday(new Date(`${day}T00:00`))]}` : md(day), at].filter(Boolean).join(' '); };
   const drawGym = guard(unread(gymP, '下一次练什么'), (nx, vol) => {
     if (!nx || nx === BAD) throw new Error('下一次练什么没读到');
-    if (goal !== (nx.week?.n || null)) { goal = nx.week?.n || null; if (chart?.isConnected) chart.set(loadOf()); }
+    if (goal !== (nx.week?.n || null)) { goal = nx.week?.n || null; if (chart?.isConnected) putLoad(); }
     const it = nextGym(nx, week?.days, dateKey), train = it?.j, moves = (nx.pairs || []).flatMap(p => [p.a, p.b]).filter(Boolean), v = vol && vol !== BAD && vol.chest != null ? vol : null; // 回来的是空的也算没读到，不写 0 组
     gymP.head.textContent = it?.what || '还没排下一次';
     gymP.note.textContent = !it ? '' : nx.open ? '今天在练' : train && nx.day === dateKey ? '今天练' : train ? soon(nx.day, it.when.split(' ')[1]) : soon(nx.day);

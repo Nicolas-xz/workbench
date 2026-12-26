@@ -502,3 +502,77 @@ for (const [when, hour] of [['标题两行、「接下来」有折行', 12], ['�
     }
     assert.deepEqual(bad, []);
   }, { timeout: 60_000 });
+
+// ===== 长数字不压字、不切字：量每个字的墨迹（左右取字框，上下按字形的升部降部），对每根刻度线和柱子的边 =====
+const GLYPHS = `const glyphs=el=>{const out=[],w=document.createTreeWalker(el,4),c=document.createElement('canvas').getContext('2d');while(w.nextNode()){const n=w.currentNode,s=getComputedStyle(n.parentElement);if(!n.parentElement.checkVisibility())continue;c.font=s.fontWeight+' '+s.fontSize+' '+s.fontFamily;[...n.data].forEach((ch,i)=>{if(!ch.trim())return;const g=document.createRange();g.setStart(n,i);g.setEnd(n,i+1);const r=g.getBoundingClientRect(),m=c.measureText(ch),base=r.top+(r.height-m.fontBoundingBoxAscent-m.fontBoundingBoxDescent)/2+m.fontBoundingBoxAscent;out.push({l:r.left,r:r.right,t:base-m.actualBoundingBoxAscent,b:base+m.actualBoundingBoxDescent,size:parseFloat(s.fontSize)})})}return out};`;
+// 圆环：字到每根刻度线（圆头，算上线宽）最近还有几像素
+const DIAL = `(()=>{${GLYPHS}const d=document.querySelector('.hm-act .k-dial');if(!d?.checkVisibility())return null;const gs=glyphs(d.querySelector(':scope>div'));let gap=1e9;
+  const toSeg=(x,y,[ax,ay],[bx,by])=>{const k=Math.max(0,Math.min(1,((x-ax)*(bx-ax)+(y-ay)*(by-ay))/((bx-ax)**2+(by-ay)**2)));return Math.hypot(x-ax-k*(bx-ax),y-ay-k*(by-ay))};
+  for(const e of d.querySelectorAll('line')){const M=e.getScreenCTM(),p=i=>{const q=new DOMPoint(e['x'+i].baseVal.value,e['y'+i].baseVal.value).matrixTransform(M);return [q.x,q.y]},a=p(1),b=p(2),half=parseFloat(getComputedStyle(e).strokeWidth)*M.a/2;
+    for(const g of gs){const box=(x,y)=>Math.hypot(Math.max(g.l-x,0,x-g.r),Math.max(g.t-y,0,y-g.b));let min=Math.min(box(...a),box(...b),...[[g.l,g.t],[g.r,g.t],[g.l,g.b],[g.r,g.b]].map(([x,y])=>toSeg(x,y,a,b)));
+      for(let k=0;k<=40;k++)min=Math.min(min,box(a[0]+(b[0]-a[0])*k/40,a[1]+(b[1]-a[1])*k/40));gap=Math.min(gap,min-half)}}
+  const n=d.querySelector('.k-num');return {gap:+gap.toFixed(2),size:Math.min(...gs.map(g=>g.size)),glyphs:gs.length,font:getComputedStyle(n).fontSize,text:[n.textContent,d.querySelector(':scope>div>span').textContent]}})()`;
+// 柱子：数的墨迹离自己那根柱子的可见范围（横向没裁就算到卡边）还有几像素；相邻两个数之间隔多远；数和柱子中心差多少；图的左右边和标题、切换钮差多少
+const BARS = `(()=>{${GLYPHS}const card=document.querySelector('.hm-load');if(!card?.checkVisibility())return null;const R=e=>e.getBoundingClientRect(),c=R(card);let cut=1e9,apart=1e9,size=1e9,off=0,last=null;const texts=[],clip=new Set();
+  for(const bar of card.querySelectorAll('.k-bar-s')){const b=bar.querySelector('b'),gs=glyphs(b),s=getComputedStyle(bar),r=R(bar);texts.push(gs.length?b.textContent:'');clip.add(s.overflowY);if(!gs.length){last=null;continue}
+    const more=s.overflowX==='visible'?1e3:0,l=Math.min(...gs.map(g=>g.l)),to=Math.max(...gs.map(g=>g.r));
+    cut=Math.min(cut,l-Math.max(r.left-more,c.left),Math.min(r.right+more,c.right)-to);off=Math.max(off,Math.abs((l+to)/2-(r.left+r.right)/2));if(last!=null)apart=Math.min(apart,l-last);last=to;size=Math.min(size,...gs.map(g=>g.size))}
+  const de=document.documentElement,plot=R(card.querySelector('.k-plot'));
+  return {cut:+cut.toFixed(2),apart:+apart.toFixed(2),size,off:+off.toFixed(2),texts,clip:[...clip].join(),wide:card.querySelector('.k-chart').classList.contains('wide-num'),
+    left:+(plot.left-R(card.querySelector('h2')).left).toFixed(2),right:+(plot.right-R(card.querySelector('.k-seg')).right).toFixed(2),spill:Math.max(de.scrollHeight-innerHeight,innerWidth-de.clientWidth)}})()`;
+const DIAL_SIZES = [[1920, 1080], [1536, 864], PC, [1280, 800], [1280, 720], [1024, 768], [821, 900], PHONE, [375, 667], [360, 640], [320, 568]];
+const fmt = (v, d = 0) => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const tabTo = async (size, i) => { if (size[0] < 1150) { await click(`.hm-views button:nth-of-type(${i})`); await r.ev('new Promise(k=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(k)),250))'); } };
+for (const size of DIAL_SIZES)
+  T(`活动圆环两位数到 999%、9,999 千卡：字不压刻度线（${size.join('×')}）`, async () => {
+    const bad = [];
+    for (const [value, target] of [[1002, 550], [9999, 1001], [9999, 9999], [8888, 8888], [1002, 2000], [480, 600], [484, 550], [880, 999], [500, 500], [null, 1001]]) {
+      r.api['/api/body'].rings.activity = { value, target };
+      await home({}, size);
+      await tabTo(size, size[0] < 821 ? 2 : 1);
+      const d = await r.ev(DIAL), at = `${size.join('×')} ${value}/${target}`;
+      const want = value == null ? ['没有数', '活动'] : [`${Math.round(value / target * 100)}%`, `${fmt(value)} / ${fmt(target)} 千卡`];
+      if (!d) bad.push(`${at}：没有圆环`);
+      else if (!d.glyphs || d.gap < 2 || d.size < 11 || JSON.stringify(d.text) !== JSON.stringify(want) || (value == null && d.font !== '16px')) bad.push(`${at} 圆环 ${JSON.stringify(d)}`);
+    }
+    assert.deepEqual(bad, []);
+  }, { timeout: 60_000 });
+
+// 柱图：平时左边对标题、右边对切换钮；只有相邻两周都到 10.0 才向两边借地方
+const hours = min => ({ gym: min.map(m => ({ n: 3, min: m })) });
+const WEEKS = [
+  ['全是 3.5', Array(8).fill(210), false],
+  ['只有两头到 10', [624, 210, 210, 210, 210, 210, 210, 624], false],
+  ['相邻两周到 10', [210, 210, 210, 597, 600, 210, 210, 210], true],
+  ['全是 88.8', Array(8).fill(5328), true],
+];
+for (const size of [...DIAL_SIZES, [1150, 720], [1200, 800], [1366, 768], [1400, 900]])
+  T(`每周健身的数不叠不裁、居中，平时图和标题、切换钮对齐（${size.join('×')}）`, async () => {
+    const bad = [];
+    for (const [name, min, wide] of WEEKS) {
+      r.api['/api/progress'] = hours(min);
+      await home({}, size);
+      await tabTo(size, 3);
+      const b = await r.ev(BARS), at = `${size.join('×')} ${name}`;
+      if (!b) { bad.push(`${at}：没有每周健身`); continue; }
+      if (b.cut < 0 || b.apart < 1 || b.size < 11 || b.spill > 0 || b.off > 1 || b.clip !== 'clip' || b.wide !== wide
+        || JSON.stringify(b.texts) !== JSON.stringify(min.map(m => fmt(m / 60, 1)))
+        || (!wide && (Math.abs(b.left) > 1 || Math.abs(b.right) > 1))) bad.push(`${at} ${JSON.stringify(b)}`);
+    }
+    assert.deepEqual(bad, []);
+  });
+T('每周健身借地方的开关：切「次数」、切回「时长」、数据刷新都跟着变', async () => {
+  const size = [1280, 720], wide = () => r.ev("document.querySelector('.hm-load .k-chart').classList.contains('wide-num')");
+  const see = name => r.ev(`[...document.querySelectorAll('.hm-load .k-seg button')].find(b=>b.textContent==='${name}').click()`);
+  r.api['/api/progress'] = hours(Array(8).fill(5328));
+  await home({}, size);
+  assert.equal(await wide(), true);
+  await see('次数');
+  assert.equal(await wide(), false, '次数');
+  await see('时长');
+  assert.equal(await wide(), true, '切回时长');
+  r.api['/api/progress'] = hours(Array(8).fill(210));
+  for (const s of r.streams) s.write('data: {"kind":"gym"}\n\n');
+  await r.until("document.querySelector('.hm-load .k-bar b').textContent==='3.5'", '刷新成一位数');
+  assert.equal(await wide(), false, '刷新后');
+});
