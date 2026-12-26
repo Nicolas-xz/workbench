@@ -497,7 +497,7 @@ export async function render(root, here, q, skip = false) { // skip：前几天�
     wakeAudio();
     const panel = el('div', null, { className: 'solid panel' });
     const clock = el('div', null, { className: 'clock' });
-    clock.style.setProperty('--c', 'var(--m-gym)');
+    clock.style.setProperty('--c', 'var(--accent)');
     clock.innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle class="bg" cx="50" cy="50" r="45"/><circle class="fg" cx="50" cy="50" r="45" pathLength="100" stroke-dasharray="100"/></svg><div class="t"><b></b><small>休息</small></div>';
     const shift = sec => {
       restEnd += sec * 1000;

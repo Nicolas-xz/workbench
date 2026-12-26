@@ -30,7 +30,7 @@ const why = x => (FIRST.test(x.reason) ? '' : x.reason);
 const about = t => (t || '').replace(/[，,]?\s*约\s*\d+\s*分钟\s*$/, '');
 const NS = 'http://www.w3.org/2000/svg';
 // 今天三格：活动、喝水、昨晚睡眠（11-30 用户：训练次数不是必须的一项，不再占一个环）；颜色只剩橙、青、靛三种
-const G = [['activity', '活动', 'var(--acc)'], ['water', '喝水', 'var(--gy-cy)'], ['sleep', '昨晚', 'var(--gy-ind)']];
+const G = [['activity', '活动', 'var(--accent)'], ['water', '喝水', 'var(--gy-cy)'], ['sleep', '昨晚', 'var(--gy-ind)']];
 const GI = {
   activity: '<path d="M12 3c1 4 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3-1-3 0-6 1-9z"/>',
   water: '<path d="M12 3.5c3 4 6 7 6 10.5a6 6 0 0 1-12 0c0-3.5 3-6.5 6-10.5z"/>',
@@ -1056,7 +1056,7 @@ export async function render(root, alive) {
     // 手机标题行：副标题「日期 · 本周 x/n」+ 44px 玻璃称重圆钮（电脑上外壳顶栏有日期、体重条里有「+」，这行藏起来）
     const D = new Date(), sub = el('p', null, { className: 'gy-hs' }), goal = b?.goal;
     sub.append(el('span', `${D.getMonth() + 1}月${D.getDate()}日 · 周${'日一二三四五六'[D.getDay()]}`), ...(d.week.n ? [' · ', el('span', `本周 ${d.week.done}/${d.week.n}`)] : []));
-    const hw = goal && el('button', null, { type: 'button', className: 'gy-hw glass' + (due(b) ? ' due' : ''), ariaLabel: due(b) ? '该称体重了' : '记体重' });
+    const hw = goal && el('button', null, { type: 'button', className: 'gy-hw' + (due(b) ? ' due' : ''), ariaLabel: due(b) ? '该称体重了' : '记体重' });
     if (hw) { hw.append(icon('plus')); hw.onclick = () => weighModal(b); }
     hd.replaceChildren(sub, ...(hw ? [hw] : []));
     first = false;
