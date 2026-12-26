@@ -70,7 +70,7 @@ export function onLive(kinds, fn) {
 
 export async function getJson(url, opt) {
   try {
-    const r = await fetch(url, opt);
+    const r = await fetch(url, { ...opt, signal: opt?.signal || AbortSignal.timeout(30000) }); // 没回音按失败算，页面才走得到自己的重试；给 30 秒：课程笔记第一次从 U 盘读，正常也要十几秒。调用方传了 signal 就用它的
     if (!r.ok) throw new Error(url + ' ' + r.status);
     const j = await r.json();
     synced(url, true);

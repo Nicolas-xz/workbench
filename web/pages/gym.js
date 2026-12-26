@@ -104,28 +104,29 @@ export async function render(root, alive) {
     return false;
   }
 
-  let seq = 0;
+  let seq = 0, shown; // shown：现在画着的是哪一天的训练（没选过是 null，还没画出来过是 undefined）
   async function load() {
     if (!alive()) return;
     let d, vol, b, sched, talk;
+    const k = pickedKind(); // 训练页或黑卡 J 圆点选了「换一天练」：这里也列那一天
     const n = ++seq; // 教练改完、实时刷新、按钮会前后脚重读：只认最后一次，旧数不盖新数
     try {
-      const k = pickedKind(); // 训练页或黑卡 J 圆点选了「换一天练」：这里也列那一天
       // 目标那份读不到不挡训练：b 为 null 时今天、体重两格写读不到；日程只拿来写黑卡上「几点练」，读不到就不写时间
       [d, vol, b, sched, talk] = await Promise.all([getJson('/api/gym/next' + (k ? '?kind=' + k : '')), getJson('/api/gym/volume'),
         getJson('/api/body').catch(() => null), getJson('/api/week').catch(() => null), getJson('/api/gym/coach').catch(() => null)]);
     } catch (e) {
       if (!alive() || n !== seq) return;
-      box.replaceChildren(failNote('健身数据'));
-      if (!retrying) every(() => failed && alive() && load(), 60000); // 每分钟重试，读到就不再动
+      if (k !== shown) { box.replaceChildren(failNote('健身数据')); shown = undefined; } // 画好过就留着旧的；换了一天除外，不然看着像已经换过去了
+      if (!retrying) every(() => failed && refresh(), 60000); // 每分钟重试，读到就不再动；走 refresh：弹层开着、正在填、正在存都不重画
       retrying = failed = true;
       return;
     }
     if (!alive() || n !== seq) return;
     failed = !b; // 身体那份读不到：左边写「稍后会自动再试」，这里就真的每分钟再读
-    if (failed && !retrying) { every(() => failed && alive() && load(), 60000); retrying = true; }
+    if (failed && !retrying) { every(() => failed && refresh(), 60000); retrying = true; }
     coach.set(d, talk);
     draw(d, vol, b, sched);
+    shown = k;
     if (/[?&]pesee\b/.test(location.hash)) { // 主页「称重」入口：只开一次，开完把参数去掉
       history.replaceState(null, '', '#/gym');
       if (b) weighModal(b);
