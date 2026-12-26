@@ -526,8 +526,7 @@ def _fetch_domains(db, sources: dict, *, day: str, started_at: str, now: datetim
     """抓 7 个领域的候选。全部领域都有完整来源返回 True；有来源整个失败（或 GitHub 没搜全）返回 False。
 
     失败的来源用上次的候选补（X 只补 7 天内的）；一个领域的来源全失败就不写新的一天，旧的接着显示。
-    以前推荐过的 GitHub 项目和 X 帖不再进候选；来源断了（或 GitHub 没搜全）拿上次的补时不去重，不然页面会被清空，
-    新搜到的照样去重。
+    以前推荐过的 X 帖不再进候选；X 断了拿上次的补时不去重，不然页面上的 X 会被清空，等 X 恢复那次再去掉。
     """
     ok = True
     found: dict[str, list[dict]] = {}
@@ -539,15 +538,14 @@ def _fetch_domains(db, sources: dict, *, day: str, started_at: str, now: datetim
     x = feeds() if any(src["accounts"] for src in sources.values()) else {}
     deadline = min(deadline, time.monotonic() + DOMAIN_GITHUB_SECONDS)  # 读完 X 再开始算，X 慢不占 GitHub 的时间
     cutoff = now - timedelta(hours=radar.X_DOMAIN_WINDOW_HOURS)
-    shown_before = radar.shown_before(db, day)
+    shown_before = radar.x_shown_before(db, day)
     for d, src in sources.items():
         if not radar.has_sources(src):
             continue
         items, failed, got_any = [], {}, False
         if src["github"]:
             items, seen, errs = _search_domain(db, src["github"], day=day, searcher=searcher, deadline=deadline)
-            stars.update(seen)  # 星数记全部搜到的，去重只管候选
-            items = [it for it in items if it["id"] not in shown_before]
+            stars.update(seen)
             got_any = len(errs) < len(src["github"])
             if errs:
                 failed["github"] = "；".join(dict.fromkeys(errs))

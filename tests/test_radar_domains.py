@@ -423,11 +423,11 @@ def test_rsshub_down_only_costs_the_x_part(tmp_path, monkeypatch):
     s = Search(**{"topic:q": found(repo("q/a"))})
     fetch(tmp_path, s, now=NOW)
     _install(monkeypatch, FakeRSSHub(exit_code=1))
-    grown = Search(**{"topic:q": found(repo("q/b", 5300))})
+    grown = Search(**{"topic:q": found(repo("q/a", 5300))})
     assert fetch(tmp_path, grown, now=NOW + timedelta(days=1)) == 1
     by_id, _ = domains(client(tmp_path, monkeypatch))
     # 上次的 X 帖还在 7 天内的接着用
-    assert set(ids(by_id["quant"])) == {"gh:q/b", "x:1990000000000000001"} and "X" in by_id["quant"]["note"]
+    assert set(ids(by_id["quant"])) == {"gh:q/a", "x:1990000000000000001"} and "X" in by_id["quant"]["note"]
     # 只有 X 来源的领域：整个抓取失败，显示上次的
     assert ids(by_id["ui_design"]) == ["x:1990000000000000002"] and "抓取失败" in by_id["ui_design"]["note"]
 
@@ -573,14 +573,13 @@ def test_refetch_same_day_keeps_picks_next_day_starts_over(picked_setup):
 
 
 def test_rank_prev_and_streak_follow_shown_list(tmp_path, monkeypatch):
-    import tools.radar_fetch as rf
-    setup(tmp_path, github={"quant": ["topic:q", "topic:z"]})
-    def day(grown, **more):
-        return Search(**{"topic:q": found(*[repo(f"q/r{i}", 1000 * (i + 1) + grown) for i in range(8)])}, **more)
+    setup(tmp_path, github={"quant": ["topic:q"]})
+    def day(grown):
+        return Search(**{"topic:q": found(*[repo(f"q/r{i}", 1000 * (i + 1) + grown) for i in range(8)])})
     fetch(tmp_path, day(0), now=NOW - timedelta(days=1))
     c = client(tmp_path, monkeypatch)
     c.post("/api/radar/domains/quant/picks", json=picks("q/r7", "q/r6"))
-    fetch(tmp_path, day(100, **{"topic:z": rf.GitHubError("GitHub 限流")}))  # 没搜全，上次的补进来才会连着两天上页
+    fetch(tmp_path, day(100))
     got = {it["id"]: (it["rank_prev"], it["streak_days"]) for it in domains(c)[0]["quant"]["items"]}
     assert got["gh:q/r7"] == (1, 2) and got["gh:q/r6"] == (2, 2) and got["gh:q/r5"] == (None, 1)
 
@@ -868,9 +867,8 @@ def test_rule_list_uses_the_same_quota(mixed_setup):
 
 
 def test_rank_prev_is_the_place_inside_its_own_source(mixed_setup):
-    import tools.radar_fetch as rf
-    data, c, _ = mixed_setup
-    fetch(data, Search(**{"topic:q": rf.GitHubError("GitHub 限流")}), now=NOW + timedelta(days=1))  # 用上次候选补
+    data, c, search = mixed_setup
+    fetch(data, search(3000), now=NOW + timedelta(days=1))
     got = {it["id"]: (it["rank"], it["rank_prev"]) for it in domains(c)[0]["quant"]["items"]}
     assert got == {"gh:m/r0": (1, 1), "gh:m/r1": (2, 2), "gh:m/r2": (3, 3), xid(3): (1, None)}
     body = mixed_picks(1, 0)
@@ -956,11 +954,10 @@ def test_picked_today_survives_even_if_it_was_shown_yesterday(mixed_setup, monke
     monkeypatch.setattr(radar, "read_x_feeds", lambda *a, **k: (_ for _ in ()).throw(radar.XFetchError("X 断了")))
     tomorrow = NOW + timedelta(days=1)
     assert fetch(data, search(3000), now=tomorrow) == 1
-    body = {"picks": [{"id": i, "pick_reason": REASON} for i in ("gh:m/r3", xid(1))]}  # r0 昨天上过页
-    assert c.post("/api/radar/domains/quant/picks", json=body).status_code == 200
+    assert c.post("/api/radar/domains/quant/picks", json=mixed_picks(1, 1)).status_code == 200
     monkeypatch.setattr(radar, "read_x_feeds", ok)
     fetch(data, search(3000), now=tomorrow)
-    assert ids(domains(c)[0]["quant"]) == ["gh:m/r3", xid(1)]
+    assert ids(domains(c)[0]["quant"]) == ["gh:m/r0", xid(1)]
     assert xid(2) not in ids(domains(c, "/api/radar/domains/candidates")[0]["quant"])  # 没挑中的照样去掉
 
 
@@ -969,11 +966,9 @@ def test_x_down_does_not_empty_the_page_because_of_dedup(mixed_setup, monkeypatc
     _install(monkeypatch, FakeRSSHub(exit_code=1))
     assert fetch(data, search(9000), now=NOW + timedelta(days=5)) == 1  # 补的帖子也按 7 天算
     q = domains(c)[0]["quant"]
-    assert ids(q)[2:] == [xid(1), xid(2)] and "X 这次没抓全，用上次的补了" in q["note"]
-    # 第 8 天：X 帖过期撤下，GitHub 条目还在页上。喂没上过页的新仓库，旧的会被去重成空列表
-    fresh = Search(**{"topic:q": found(*[repo(f"m/n{i}", 90000 - i * 1000) for i in range(3)])})
-    fetch(data, fresh, now=NOW + timedelta(days=8))
-    assert ids(domains(c)[0]["quant"]) == ["gh:m/n0", "gh:m/n1", "gh:m/n2"]
+    assert ids(q)[3:] == [xid(1), xid(2)] and "X 这次没抓全，用上次的补了" in q["note"]
+    fetch(data, search(15000), now=NOW + timedelta(days=8))
+    assert all(i.startswith("gh:") for i in ids(domains(c)[0]["quant"]))
 
 
 def test_short_note_counts_only_sources_the_domain_has(tmp_path, monkeypatch):
@@ -981,75 +976,3 @@ def test_short_note_counts_only_sources_the_domain_has(tmp_path, monkeypatch):
     fetch(tmp_path, Search(**{"topic:q": found(*[repo(f"g/r{i}", 90000 - i) for i in range(3)])}))
     q = domains(client(tmp_path, monkeypatch))[0]["quant"]
     assert len(q["items"]) == 3 and q["note"] is None  # 只配了 GitHub，3 条就是满的
-
-
-# ---- GitHub 推荐过的不再推 ----
-
-def ranked_repos(n, grown=0):
-    """o/r0 星数最多；隔天再抓要涨星（grown），不然周涨星是 0、分数掉到门槛下。"""
-    return [repo(f"o/r{i}", 90000 - i * 1000 + grown) for i in range(n)]
-
-
-def candidates(c, domain="quant"):
-    return ids(domains(c, "/api/radar/domains/candidates")[0][domain])
-
-
-def test_github_repo_shown_on_an_earlier_day_is_no_longer_a_candidate_anywhere(tmp_path, monkeypatch):
-    setup(tmp_path, github={"quant": ["topic:q"], "pkm": ["topic:p"]})
-    fetch(tmp_path, Search(**{"topic:q": found(*ranked_repos(3))}))
-    c = client(tmp_path, monkeypatch)
-    assert candidates(c) == ["gh:o/r0", "gh:o/r1", "gh:o/r2"]
-    tomorrow = NOW + timedelta(days=1)
-    fetch(tmp_path, Search(**{"topic:q": found(*ranked_repos(20, 3000))}), now=tomorrow)
-    assert candidates(c) == [f"gh:o/r{i}" for i in range(3, 18)]  # 让出的名额由后面的补满 15 个
-    assert ids(domains(c)[0]["quant"]) == ["gh:o/r3", "gh:o/r4", "gh:o/r5"]
-    fetch(tmp_path, Search(**{"topic:p": found(*ranked_repos(3, 3000))}), now=tomorrow)
-    assert candidates(c, "pkm") == []  # 换个领域搜到也不进
-
-
-def test_github_repo_that_was_only_a_candidate_can_come_back(tmp_path, monkeypatch):
-    setup(tmp_path, github={"quant": ["topic:q"]})
-    fetch(tmp_path, Search(**{"topic:q": found(*ranked_repos(5))}))
-    fetch(tmp_path, Search(**{"topic:q": found(*ranked_repos(5, 3000))}), now=NOW + timedelta(days=1))
-    assert ids(domains(client(tmp_path, monkeypatch))[0]["quant"]) == ["gh:o/r3", "gh:o/r4"]
-
-
-def test_same_day_github_refetch_keeps_picks_and_reasons(tmp_path, monkeypatch):
-    setup(tmp_path, github={"quant": ["topic:q"]})
-    search = Search(**{"topic:q": found(*ranked_repos(5))})
-    fetch(tmp_path, search)
-    c = client(tmp_path, monkeypatch)
-    picks = [{"id": f"gh:o/r{i}", "pick_reason": REASON} for i in (4, 0)]
-    assert c.post("/api/radar/domains/quant/picks", json={"picks": picks}).status_code == 200
-    fetch(tmp_path, search)
-    assert [(it["id"], it["pick_reason"]) for it in domains(c)[0]["quant"]["items"]] == [
-        ("gh:o/r4", REASON), ("gh:o/r0", REASON)]
-
-
-@pytest.mark.parametrize("partial", [False, True])
-def test_github_failure_backfill_is_not_deduped_but_new_results_are(tmp_path, monkeypatch, partial):
-    import tools.radar_fetch as rf
-    setup(tmp_path, github={"quant": ["topic:one", "topic:two"]})
-    first, second = repo("a/day1", 90000), repo("a/day2", 80000)
-    fetch(tmp_path, Search(**{"topic:one": found(first)}))
-    fetch(tmp_path, Search(**{"topic:one": found(first, second)}), now=NOW + timedelta(days=1))
-    down = rf.GitHubError("GitHub 限流（HTTP 403）")
-    ok = found(repo("a/day1", 93000), repo("a/new", 70000)) if partial else down
-    assert fetch(tmp_path, Search(**{"topic:one": ok, "topic:two": down}), now=NOW + timedelta(days=2)) == 1
-    q = domains(client(tmp_path, monkeypatch))[0]["quant"]
-    assert sorted(ids(q)) == (["gh:a/day2", "gh:a/new"] if partial else ["gh:a/day2"])
-    assert "上次" in q["note"]
-
-
-def test_domain_with_only_repeats_is_an_empty_successful_day_and_stars_are_kept(tmp_path, monkeypatch):
-    setup(tmp_path, github={"quant": ["topic:q"]})
-    fetch(tmp_path, Search(**{"topic:q": found(*ranked_repos(3))}))
-    tomorrow = NOW + timedelta(days=1)
-    assert fetch(tmp_path, Search(**{"topic:q": found(*ranked_repos(3, 3000))}), now=tomorrow) == 0
-    by_id, body = domains(client(tmp_path, monkeypatch))
-    assert by_id["quant"]["items"] == [] and by_id["quant"]["note"] == "今天没有够格的"
-    assert body["date"] == tomorrow.date().isoformat()
-    db = radar.connect(tmp_path / "radar.db")
-    got = dict(db.execute("SELECT item_id, stars FROM star_snapshots WHERE day=?", (body["date"],)).fetchall())
-    assert got == {f"gh:o/r{i}": 93000 - i * 1000 for i in range(3)}
-    db.close()

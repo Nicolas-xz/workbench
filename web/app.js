@@ -24,9 +24,14 @@ function placeInd(slide = false) {
 const ro = new ResizeObserver(() => placeInd());
 side.querySelectorAll('a').forEach(a => ro.observe(a));
 // 顶栏左边标题下面的日期；窄的电脑窗口（≤1180px）只显示短的「30/11」，CSS 挑一个
+let sideDay; // 画着的是哪天：没换天不重画，不打断选中和读屏
 const sideDate = () => { const D = new Date(), span = (className, textContent) => Object.assign(document.createElement('span'), { className, textContent });
+  if (sideDay === (sideDay = D.toDateString())) return;
   document.getElementById('today-date').replaceChildren(span('dt-l', `${D.getMonth() + 1}月${D.getDate()}日 · 周${'日一二三四五六'[D.getDay()]}`), span('dt-s', `${D.getDate()}/${D.getMonth() + 1}`)); };
 sideDate();
+// 开着过夜：一直显示着的靠定时器，藏起来又回来的马上换（藏着时定时器会被浏览器放慢）
+setInterval(sideDate, 30000);
+document.addEventListener('visibilitychange', sideDate);
 
 // 每次路由切换 +1；页面 await 之后用 alive() 对一下，对不上就丢弃，避免写进别的页面
 let routeId = 0;
