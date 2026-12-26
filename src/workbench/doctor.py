@@ -7,7 +7,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from workbench import code_course, french, lessons, map_sync, memory, practice, review, route, schedule, weekly
+from workbench import code_course, french, lessons, map_sync, memory, practice, review, route, schedule
 from workbench.config import Config, load_config
 
 
@@ -133,11 +133,6 @@ def _memory(cfg):
     return f"{len(memory.FILES)} 份，开场读 {len(text)} 字，{len(memory.unseen(cfg))} 条改动待看"
 
 
-def _weekly(cfg):
-    s = weekly.state(cfg)
-    return f"本周 {s['week']}：{s['state']}"
-
-
 CHECKS = [
     ("知识库", _vault),
     ("日程", _schedule),
@@ -150,7 +145,6 @@ CHECKS = [
     ("法语纠错本", _french_note),
     ("法语规则表", _french_rules),
     ("AI 记忆", _memory),
-    ("每周 AI 动态", _weekly),
 ]
 
 

@@ -3,7 +3,7 @@
 :root{color-scheme:light only;
 --bg:#FAFAFB;--canvas:#FAFAFB;
 --surface:#FFFFFF;--well:#F4F4F6;--ink:#0A0A0A;--ink2:#4E4F55;--ink3:#6B6C73;--line:rgba(10,10,10,.07);--line-soft:#EEEEF0;
---m-today:#16181D;--m-plan:#2F6BEA;--m-week:#5B5BD6;--m-course:#0F9D8A;--m-gym:#FF4D2D;--m-ai:#8B5CF6;--m-news:#E5484D;--m-gh:#24292F;--m-log:#30A46C;--m-fr:#2563EB;--m-code:#B45309;
+--m-today:#16181D;--m-plan:#2F6BEA;--m-week:#5B5BD6;--m-course:#0F9D8A;--m-gym:#FF4D2D;--m-ai:#8B5CF6;--m-log:#30A46C;--m-fr:#2563EB;--m-code:#B45309;
 --acc:#FF4D2D;
 --primary:#2F6BEA;--primary-hover:color-mix(in srgb,var(--primary) 82%,#000);--primary-soft:color-mix(in srgb,var(--primary) 9%,#fff);--primary-border:color-mix(in srgb,var(--primary) 40%,#fff);
 --success:#137347;--success-soft:#E7F6EE;--success-border:#8CD2B0;
@@ -47,7 +47,8 @@ h1,h2,h3{font-weight:700;letter-spacing:.01em}
 .page-head small{overflow:hidden;text-overflow:ellipsis;font:500 13px/1.2 var(--font);color:var(--ink3)}
 .page-head .dt-s{display:none}
 .side-nav{position:relative;display:flex;gap:2px;padding:4px;border-radius:999px}
-.side-nav a{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:9px 18px;border-radius:999px;font:500 14px/1.2 var(--font);color:var(--ink2);white-space:nowrap;transition:color .3s var(--ease-nav)}
+.side-nav button{border:0;background:none;cursor:pointer}
+.side-nav :is(a,button){position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:9px 18px;border-radius:999px;font:500 14px/1.2 var(--font);color:var(--ink2);white-space:nowrap;transition:color .3s var(--ease-nav)}
 .side-nav a:hover{color:var(--ink)}
 .side-nav a.on{color:color-mix(in srgb,var(--primary) 72%,#000)}
 .side-nav .ic,.side-nav .lb-s{display:none}
@@ -121,9 +122,9 @@ html[data-test-mode]{--font:"Inter 替身","Noto Sans SC","PingFang SC","Microso
  .top h1 .lb{display:none}.top h1 .lb-s{display:inline}
 }
 /* 电脑上一级页面不放大标题行（导航里已经亮着），标题只留给读屏；二级页面照旧「← 返回 + 标题」 */
-/* 底栏（≤820）加一格法语；手机（≤700）只管日常：主页、周计划、健身、法语、Claude，课程和 AI 学习只在 iPad / 电脑上（页面本身还能从链接进） */
+/* 底栏（≤820）五格：主页、周计划、健身、法语、更多；别的入口都在「更多」里（app.js） */
 @media (min-width:821px){.side-nav .m-only{display:none}}
-@media (max-width:700px){.side-nav a:is([data-r=review],[data-r=learn]){display:none}}
+@media (max-width:820px){.side-nav a:is([data-r=review],[data-r=learn]){display:none}}
 @media (min-width:821px){.top:not(.sub){position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%)}}
 /* 小笔记本、半屏：日期缩成「30/11」，导航用短名字，胶囊放在剩下的地方中间 */
 @media (min-width:821px) and (max-width:1180px){
@@ -144,6 +145,7 @@ body:not(.map) .map-stale{display:none}
 /* AI 学习照以前那样：整页铺满、深色、顶上一条返回，没有侧栏。
    地图动画多，套进圆角 + 大阴影的卡片、旁边再放毛玻璃侧栏，每帧都要多合成一遍，会明显卡 */
 body.map{background:#060912}
+html:has(body[data-m=today]){scrollbar-gutter:auto} /* 主页一屏不滚，不给滚动条留空，警报横条才铺得到右边 */
 html:has(body.map){scrollbar-gutter:auto;background:#060912}
 body.map .shell,body.map .chat-fab{display:none}
 body.map .main{max-width:none;margin:0;padding:0}
@@ -393,7 +395,7 @@ body.settled #app :is(.reveal,.ring circle.p,.hc-ring .arc){animation:none}
 .chat-fab:hover{transform:scale(1.06)}
 @media (min-width:821px) and (max-width:1023px){.rail>.chat-fab{position:static;width:40px;height:40px;box-shadow:none}.rail>.chat-fab svg{width:20px;height:20px}} /* 没有窄轨的窄电脑窗口：放在顶栏右边，不浮在内容上 */
 .chat-fab svg,.chat .mic svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.chat-fab[hidden],.chat[hidden],.fab-l{display:none}
+.chat-fab[hidden],.chat[hidden],.rl-l{display:none}
 .chat{overscroll-behavior:contain;position:fixed;z-index:20;right:24px;bottom:24px;width:min(400px,calc(100vw - 32px));height:min(600px,calc(100vh - 48px));display:flex;flex-direction:column;border-radius:var(--radius);background:var(--surface);border:1px solid var(--edge);box-shadow:var(--shadow);overflow:hidden}
 .chat header{display:flex;align-items:center;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line-soft)}
 .chat header b{flex:1;font:700 16px/1.2 var(--font)}
@@ -463,7 +465,6 @@ button.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
 .hc-list{display:flex;flex-direction:column;gap:10px;margin-top:14px}
 .hc-li{display:grid;grid-template-columns:30px minmax(0,1fr);gap:1px 12px;align-items:center}
 .hc-li>i{grid-row:span 2;width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font:800 14px/1 var(--num);font-style:normal;background:var(--well);color:var(--ink2)}
-.hc-li>i.hot{background:color-mix(in srgb,var(--m-news) 12%,#fff);color:#C2363B}
 .hc-li>i.g1{background:#FFF4D6;color:#9A6416}
 .hc-li b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hc-li>b:last-child{grid-row:span 2} /* 没有副标题时标题和左边方块居中对齐 */
@@ -534,33 +535,16 @@ button.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
 .hc-tr.now:after{content:"";position:absolute;left:10px;right:10px;bottom:4px;height:3px;border-radius:3px;background:linear-gradient(90deg,var(--c) var(--p,0%),transparent var(--p,0%))}
 .hc-left{font:700 13px/1 var(--num);color:var(--c);font-variant-numeric:tabular-nums;white-space:nowrap}
 /* 点开后的弹窗：宽一点，里面的卡片去掉外框 */
-.modal:has(.todayplan),.modal:has(.todaylog),.modal:has(.wkview){width:min(680px,calc(100vw - 32px))}
+.modal:has(.todayplan),.modal:has(.todaylog){width:min(680px,calc(100vw - 32px))}
 .modal>.solid.card{border:0;box-shadow:none;background:none;padding:0}
 .modal .plan-h,.modal .todaylog h2{padding-right:44px}
-.wkview h3{margin-top:0}
-.wkview>.btn{margin-top:12px}
 .modal .back{margin:-6px 0 0 -10px}
-.wk-list{list-style:none;padding:0;display:grid}
-.wk-list .empty{padding:10px 2px;color:var(--ink3);font-size:13px}
-.wk-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 10px;width:100%;padding:9px 2px;border:0;border-top:1px solid var(--line-soft);background:none;text-align:left;font:inherit;color:inherit;cursor:pointer}
-.wk-row>*{grid-column:2}
-.wk-row i{grid-column:1;grid-row:1 / span 2;font:700 14px/1.6 var(--num);font-style:normal;color:var(--ink3);min-width:1.4em;text-align:right}
-.wk-row b{display:block;font-weight:500;overflow-wrap:anywhere}
-.wk-row:not(:has(i)){display:block}
-.wk-row small{font-size:12.5px;line-height:1.5;color:var(--ink3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.wk-row:hover b{color:var(--primary)}
-.wk-a{display:block;margin-top:6px;color:var(--primary);font-size:14px;overflow-wrap:anywhere}
 @media (max-width:1180px){.hc-clock,.hc-plan{grid-column:span 12}}
 @media (max-width:720px){.hc,.hc-plan{grid-column:span 12;min-height:0}.hc-plan .hc-body{grid-template-columns:minmax(0,1fr)}.hc-t{font-size:52px}}
 
 /* ===== 窄屏：导航变成底部悬浮玻璃标签栏 ===== */
 @media (max-width:820px){
- /* 聊天按钮（11-29 审查）：不再浮在内容上，收进底部标签栏最右边第六格；强调色圆底、只有图标。训练页、弹层开着时也在（不压内容） */
- .chat-fab{right:17px;bottom:calc(17px + env(safe-area-inset-bottom));width:49px;height:54px;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:19px;background:none;color:var(--ink3);box-shadow:none}
- .chat-fab:hover{transform:none}
- .chat-fab svg{width:21px;height:21px}
- .chat-fab .fab-l{display:block;font:500 11px/1.15 var(--font);color:var(--ink3)}
- body:not(.map) .chat-fab:not([hidden]){display:flex}
+ .chat-fab{display:none} /* 从底栏「更多」里打开 */
  .toast{bottom:calc(96px + env(safe-area-inset-bottom))} /* 别压在底栏上 */
  /* 手机：整屏的聊天页（高度和位置由 chat.js 跟着键盘设），刘海和底部横条让开 */
  .chat{inset:0;width:100%;height:100dvh;border:0;border-radius:0;box-shadow:none}
@@ -572,12 +556,12 @@ button.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
  /* 导航固定在底部（外壳没有 transform，fixed 照样贴着屏幕） */
  .shell{position:absolute;top:16px;right:16px;display:block;min-height:0;margin:0}
  .page-head,.sync,.rl-code,.rl-fr{display:none}
- .side-nav{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));height:64px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;padding:5px 54px 5px 5px;border-radius:24px} /* 右边 49px 是聊天按钮那一格 */
- .side-nav a{flex-direction:column;gap:3px;min-height:54px;padding:6px 1px;letter-spacing:-.01em;border-radius:19px;font-size:11px;line-height:1.15;white-space:normal;text-align:center;color:var(--ink3)}
+ .side-nav{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));height:64px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;padding:5px;border-radius:24px}
+ .side-nav :is(a,button){flex-direction:column;gap:3px;min-height:54px;padding:6px 1px;letter-spacing:-.01em;border-radius:19px;font-size:11px;line-height:1.15;white-space:normal;text-align:center;color:var(--ink3)}
  /* 底栏当前项：图标橙、字墨色加粗，不放深色滑块（11-30 稿子） */
- .side-nav a.on{color:var(--ink);font-weight:650}
- .side-nav a.on .ic{color:var(--primary)}
- .side-nav a>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .side-nav :is(a,button).on{color:var(--ink);font-weight:650}
+ .side-nav .on .ic{color:var(--primary)}
+ .side-nav :is(a,button)>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .side-nav .ic{display:grid;width:22px;height:22px;background:none;color:inherit}
  .side-nav .ic svg{width:21px;height:21px}
  .side-nav .lb{display:none}.side-nav .lb-s{display:inline}
@@ -693,8 +677,8 @@ a.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
 :is(.pill,.chipbtn,.ag-chip,.ag-btn,.ls-btn,.train-li,.ls-opt:not(:disabled)):active{transform:scale(.97)}
 /* 桌面上健身动作卡：组数只占它要的宽度，名字那列宽一点，法语名少折行 */
 
-/* ===== 打磨：中等宽度主页下面三块别挤成三条窄列——大事占一行，GitHub 和今天做了什么并排 ===== */
-@media (min-width:721px) and (max-width:1180px){.hc-news{grid-column:span 12;min-height:0}.hc-gh,.hc-log{grid-column:span 6}.hc-fr{grid-column:span 12;min-height:0}}
+/* ===== 打磨：中等宽度主页下面三块别挤成三条窄列——法语占一行，今天做了什么占半行 ===== */
+@media (min-width:721px) and (max-width:1180px){.hc-log{grid-column:span 6}.hc-fr{grid-column:span 12;min-height:0}}
 /* 手机上二级页：返回按钮不折行，标题小一号，一行能放下大部分课名 */
 .top .back{flex:none;white-space:nowrap}
 @media (max-width:720px){.top.sub h1{font-size:22px;min-width:0}.top.sub h1 .ic{width:30px;height:30px}}
@@ -715,7 +699,7 @@ a.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
 
 
 /* 法语纠错复习（主页最下面一整行）：错句划掉，点开看改法和原因 */
-/* 法语纠错复习：小卡和「本周大事」一样大；错句不划掉，前面一个 ✗ 小方块；弹窗里逐条点开看改法 */
+/* 法语纠错复习：错句不划掉，前面一个 ✗ 小方块；弹窗里逐条点开看改法 */
 .hc-li>i.fr-x,.fr-it summary .fr-x{background:#FFF0EA;color:#C2410C}
 .fr-x svg,.fr-ans b svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
 .hc-fr .hc-stat .hc-dim{margin:0 0 4px;text-align:right}
@@ -897,7 +881,7 @@ a.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
  grid-template-areas:"now plan plan fr" "body plan plan ai" "news news gh gh"}
 .home.one>.hc{min-height:0;overflow:hidden}
 .home.one>.hc-clock{grid-area:now}.home.one>.hc-plan{grid-area:plan}.home.one>.hc-bodyw{grid-area:body}
-.home.one>.hc-fr{grid-area:fr}.home.one>.hc-ai{grid-area:ai}.home.one>.hc-news{grid-area:news}.home.one>.hc-gh{grid-area:gh}
+.home.one>.hc-fr{grid-area:fr}.home.one>.hc-ai{grid-area:ai}
 .hc-next{display:none}
 /* 现在：卡变矮了，数字和表盘收一点 */
 .home.one .hc-now{margin-top:10px}.home.one .hc-t{font-size:48px}.home.one .hc-face{width:72px;height:72px}
@@ -919,15 +903,6 @@ a.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
 .home.one .bd-hero{margin-top:10px}.home.one .bd-rings{width:112px;height:112px}.home.one .bd-stat b{font-size:20px}
 .home.one .bd-week{margin-top:10px}.home.one .bd-foot{padding-top:8px}.home.one .bd-foot b{font-size:16px}
 .home.one .bd-foot small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.home.one .bd-foot>span{min-width:0}
-/* 新闻、GitHub：一行入口，点开弹窗看全部 */
-.home.one>.hc-news .hc-r,.home.one>.hc-gh .hc-r{display:none}
-.home.one>.hc-gh{padding-right:76px} /* 右下角聊天按钮浮在这里，别盖住字 */
-.home.one>.hc-news,.home.one>.hc-gh{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:14px;padding:12px 18px}
-.home.one>.hc-news .hc-body,.home.one>.hc-gh .hc-body{flex-direction:row;align-items:center;gap:10px}
-.home.one>.hc-news .hc-big{margin:0;font-size:20px}.home.one>.hc-news .hc-big small{font-size:12px}
-.hc-prev{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink2)}
-.hc-star{flex:none;padding:3px 8px;border-radius:999px;background:#FFF4D6;color:#9A6416;font:700 12px/1.2 var(--num)}
-.home.one>.hc-news .hc-dim,.home.one>.hc-gh .hc-dim{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .home.one .bd-week button{padding:5px 0 4px}.home.one .bd-mini,.home.one .bd-future{width:28px;height:28px}
 /* 矮屏幕（笔记本浏览器里常只有 750–800 高）：藏掉「现在」的一周条和身体的七个小圆环，主要的数都还在 */
 @media (min-width:1181px) and (max-height:860px){
@@ -946,7 +921,7 @@ a.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
  .home.one .hc-ai .ai-wrap{grid-template-columns:84px minmax(0,1fr)}.home.one .ai-ball canvas{max-width:84px}.home.one .ai-now small,.home.one .ai-know>.ai-cap{display:none}
  .home.one .hc-t{font-size:42px}.home.one .hc-face{width:60px;height:60px}
 }
-/* 手机：现在一条横条 → 计划 → 身体 / 法语 → AI / 新闻、GitHub；锁一屏高（顶栏和底部标签栏让开） */
+/* 手机：现在一条横条 → 计划 → 身体 / 法语 → AI；锁一屏高（顶栏和底部标签栏让开） */
 @media (max-width:820px){
  .home.one{--g:10px;height:calc(100dvh - 190px - env(safe-area-inset-bottom));min-height:540px;
   grid-template-rows:auto minmax(0,1fr) auto auto auto;grid-template-areas:"now now" "plan plan" "body fr" "news ai" "gh ai"} /* AI 放右下：聊天按钮浮在那个角，盖住的是空白 */
@@ -970,17 +945,14 @@ a.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
  .home.one .bd-hero{gap:10px;margin-top:8px}.home.one .bd-rings{width:64px;height:64px}.home.one .bd-rings .rg{--w:7px}.home.one .bd-rings .rg.r2{inset:9px}.home.one .bd-rings .rg.r3{inset:18px}
  .home.one .bd-stat.r2,.home.one .bd-stat.r3,.home.one .bd-week,.home.one .bd-foot,.home.one .bd-when{display:none}.home.one .bd-stat b{font-size:17px}
  .home.one .ai-now{padding:7px 9px}.home.one .ai-know .hc-big{font-size:28px}
- .home.one>.hc-news,.home.one>.hc-gh{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px;gap:6px}
  /* 小格：标题一行，右上角的说明藏掉；AI 格只留百分比和正在学哪组 */
  .home.one .hc-h>span:not(.hc-r){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .home.one>.hc-fr .hc-r,.home.one>.hc-ai .hc-r,.home.one>.hc-bodyw .hc-r{display:none}
  .home.one .hc-big small{font-size:12px}.home.one .hc-fr .fr-due{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
  .home.one .ai-now{margin:0;padding:0;background:none}.home.one .ai-now>.ai-cap{display:none}
  .home.one .ai-now b{padding-right:34px;font-size:13px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
- .home.one .hc-star,.home.one>.hc-news .hc-big small{display:none}.home.one>.hc-gh{padding-right:12px}.home.one>.hc-news .hc-big{font-size:17px}
 
  .hc-next b{font-size:13px}
- .home.one>.hc-news .hc-h>.hc-r,.home.one>.hc-gh .hc-h>.hc-r,.home.one .hc-prev,.home.one>.hc-news .hc-dim,.home.one>.hc-gh .hc-dim{display:none}
 }
 .px-tutor{margin-top:12px;padding:12px 14px;border-radius:12px;background:color-mix(in srgb,var(--m-code) 9%,#fff);border:1px solid color-mix(in srgb,var(--m-code) 25%,transparent)}
 .px-tutor>b{display:block;margin-bottom:6px;color:#A15C07;font-size:13px}
@@ -1029,7 +1001,7 @@ a.hc:focus-visible{outline:2px solid var(--c);outline-offset:3px}
    白卡灰底，和其他页一样；橙色只用在进度和主按钮上：按钮底 #C93C1A 白字 5:1、橙字 #C23A17、浅橙底 #FDECE6、强调 #F2542D。
    只在做完的部分有光在流（次数环、组数环、进度条做完那段、组数条、主按钮一道光），减少动态效果时全部静止 */
 body[data-m=gym]{--gy-btn:#C93C1A;--gy-t:#C23A17;--gy-soft:#FDECE6;--gy-acc:#F2542D}
-/* 聊天浮钮：电脑上训练页和健身弹层里藏起来（免得挡右下角）；手机上已收进底栏第六格，不留空位，只在休息全屏遮罩时藏 */
+/* 聊天浮钮：电脑上训练页和健身弹层里藏起来（免得挡右下角）；手机上收在底栏「更多」里 */
 @media (min-width:821px){body:has(.train) .chat-fab,body[data-m=gym]:has(.scrim.on) .chat-fab{display:none}}
 body:has(.rest.on) .chat-fab{display:none}
 :is(.gy,.train) svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -1123,7 +1095,7 @@ body[data-m=gym] .gy-mw .t2{background:var(--gy-soft);color:var(--gy-t)}
   transform:translateX(110%);transition:transform .55s var(--ease)}
  .scrim.drawer.on #modal{transform:none}
  /* 内容多的抽屉放宽：今天计划/日志/周总览；全部课程和周概览略窄 */
- .scrim.drawer #modal:has(.todayplan,.todaylog,.wkview){width:min(680px,92vw)}
+ .scrim.drawer #modal:has(.todayplan,.todaylog){width:min(680px,92vw)}
  .scrim.drawer #modal:has(.ln-cat,.ws){width:min(560px,92vw)}
 }
 /* 手机：所有弹层都贴底，顶上一条拖动条（往下拖能关，ui.js），接近不透明的白，压在深色卡上不发灰 */
@@ -1134,6 +1106,15 @@ body[data-m=gym] .gy-mw .t2{background:var(--gy-soft);color:var(--gy-t)}
  #modal::before{content:"";position:absolute;left:50%;top:9px;width:40px;height:5px;margin-left:-20px;border-radius:999px;background:rgba(10,10,10,.18)}
  #modal:has(.gy-form){height:90dvh}
 }
+
+/* 底栏「更多」点开的面板 */
+.more-t{margin:0 0 14px;font:700 17px/1.3 var(--font)}
+.more-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.more-list>*{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-height:84px;padding:8px 2px;border:1px solid transparent;border-radius:18px;background:none;cursor:pointer;font:500 13px/1.2 var(--font);color:var(--ink);text-decoration:none}
+.more-list>:active{background:var(--well)}
+.more-list>[aria-current=page]{background:var(--well);border-color:var(--line-soft);font-weight:700}
+.more-list .ic{width:42px;height:42px;border-radius:13px}
+.more-list .ic svg{width:21px;height:21px}
 
 /* 减脂目标（11-29 健身目标工程）：目标卡（图 + 记体重，记体重贴底）和今天四个环，排在训练卡前面 */
 .gy-gnote{margin-top:4px;line-height:1.5}
@@ -1362,4 +1343,4 @@ body[data-m=gym] .modal h3{padding-right:48px}
  :is(.seg,.gy-bars)>i>b{background-image:none}
 }
 /* 375 宽：底栏每格约 57px，字收一点，不出省略号 */
-@media (max-width:380px){.side-nav a{font-size:11px;letter-spacing:-.03em}}
+@media (max-width:380px){.side-nav :is(a,button){font-size:11px;letter-spacing:-.03em}}

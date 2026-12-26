@@ -34,7 +34,9 @@ const ROUTES = ["", "week", "review", "gym", "gym/train", "learn", "code", "fren
 // 学习页只在电脑上用、不做手机版（PRODUCT.md 2026-12-12），手机尺寸不量
 const DESKTOP_ONLY = /^#\/learn(\?|$)/;
 // 前沿雷达页是资讯页，允许整页往下滑（仅免第 1 条整页不滚；第 2–6 条照查，并加首屏领域卡完整性检查）
-const ALLOW_PAGE_SCROLL = /^#\/radar(\?|$)/;
+// 本机私有页里本来就往下滚的，名单在 local_extra.mjs；大屏两个尺寸仍只给前沿
+const RADAR = /^#\/radar(\?|$)/;
+const ALLOW_PAGE_SCROLL = new RegExp(`^#/(${["radar", ...(localExtra.SCROLL_PAGES ?? [])].join("|")})(\\?|$)`);
 const only = opt("--only");
 const routes = [...(only !== null ? only.split(",") : ROUTES).map(r => "#/" + r), ...(opt("--extra") ? [opt("--extra")] : [])];
 if (routes.some(r => /^#\/map/.test(r))) { console.error("不检查 #/map"); process.exit(2); }
@@ -339,7 +341,7 @@ async function measureSizes(sizes) {
     });
 
     for (const s of sizes) {
-      const activeRoutes = routes.filter(r => (!s.radarOnly || ALLOW_PAGE_SCROLL.test(r)) && (!s.quantOnly || /^#\/quant\b/.test(r)));
+      const activeRoutes = routes.filter(r => (!s.radarOnly || RADAR.test(r)) && (!s.quantOnly || /^#\/quant\b/.test(r)));
       if (!activeRoutes.length) continue;
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: s.width, height: s.height, deviceScaleFactor: 1, mobile: s.mobile });
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: s.mobile });

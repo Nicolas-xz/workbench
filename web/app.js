@@ -1,4 +1,4 @@
-import { closeModal, holdModal, failNote, onLive, liveState, showVersion } from './ui.js';
+import { closeModal, el, holdModal, failNote, onLive, liveState, openModal, showVersion } from './ui.js';
 import { extra } from './extra.js';
 import './chat.js';
 
@@ -23,6 +23,46 @@ function placeInd(slide = false) {
 }
 const ro = new ResizeObserver(() => placeInd());
 side.querySelectorAll('a').forEach(a => ro.observe(a));
+// 导航里哪一格亮着。手机底栏（≤820）只有主页、周计划、健身、法语，别的都算在「更多」里；更宽时法语算在「学习」下面
+const PHONE = matchMedia('(max-width:820px)'), more = side.querySelector('[data-r=more]');
+let here = ['', '']; // [页, 所属板块]
+function mark(slide) {
+  const [name, sec] = here, tab = name === 'french' ? name : ['today', 'week', 'gym'].includes(sec) ? sec : 'more', on = PHONE.matches ? tab : sec;
+  side.querySelectorAll('[data-r]').forEach(a => { const hit = a.dataset.r === on; a.classList.toggle('on', hit); a.ariaCurrent = hit ? 'page' : null; });
+  placeInd(slide);
+}
+PHONE.addEventListener('change', () => mark());
+// 「更多」：从现成的入口抄一份，本机页的按钮带 data-local，没配的（藏着、标了 data-off）不列。压一条历史，手机后退先关它
+let openedMore = false;
+more.onclick = () => {
+  const [name, sec] = here, now = '#/' + (name === 'code' ? name : sec), fab = document.querySelector('.chat-fab');
+  let talk = false;
+  const list = ['#side a[data-r=review]', '#side a[data-r=learn]', '.rail [data-local]:not([data-off],[hidden])', '.rl-code', '.rl-radar', '.chat-fab'].flatMap(s => [...document.querySelectorAll(s)]).map(from => {
+    const href = from.getAttribute('href'), ic = el('span', null, { className: 'ic' }), to = el(href ? 'a' : 'button');
+    ic.append(from.querySelector('svg').cloneNode(true));
+    to.append(ic, el('span', [...from.querySelectorAll('span:not(.ic)')].at(-1).textContent));
+    to.style.setProperty('--c', from.style.getPropertyValue('--c') || (href === '#/code' ? 'var(--m-code)' : 'var(--m-ai)'));
+    if (!href) { to.type = 'button'; to.onclick = () => { talk = true; closeModal(); }; return to; }
+    to.href = href;
+    if (href === now) to.ariaCurrent = 'page';
+    to.onclick = e => { e.preventDefault(); if (href === location.hash) closeModal(); else location.replace(href); }; // 顶掉「更多」那条历史：到了那页退一次就回来
+    return to;
+  }), box = el('nav', null, { className: 'more-list', ariaLabel: '更多功能' }), scrim = document.getElementById('scrim');
+  box.append(...list);
+  openModal([el('h2', '更多', { className: 'more-t' }), box]);
+  scrim.ariaLabel = '更多';
+  more.ariaExpanded = 'true';
+  openedMore = true;
+  history.pushState({ ...history.state, more: true }, '');
+  scrim.addEventListener('closed', () => {
+    openedMore = false;
+    scrim.ariaLabel = '详情';
+    more.ariaExpanded = 'false';
+    if (history.state?.more) history.back();
+    if (talk) fab.click(); else more.focus();
+  }, { once: true });
+};
+addEventListener('popstate', () => { if (openedMore && !history.state?.more) closeModal(); });
 // 顶栏左边标题下面的日期；窄的电脑窗口（≤1180px）只显示短的「30/11」，CSS 挑一个
 let sideDay; // 画着的是哪天：没换天不重画，不打断选中和读屏
 const sideDate = () => { const D = new Date(), span = (className, textContent) => Object.assign(document.createElement('span'), { className, textContent });
@@ -95,10 +135,8 @@ async function route() {
   const name = routes[path];
   // AI 课和编码课都算在「学习」下面
   const sec = name === 'train' ? 'gym' : name === 'lesson' || name === 'code' || name === 'project' || name === 'french' ? 'learn' : name === 'note' ? 'review' : name;
-  // 底栏（≤820）有自己的法语格，法语页亮它；更宽时法语算在「学习」下面
-  const on = name === 'french' && matchMedia('(max-width:820px)').matches ? 'french' : sec;
-  side.querySelectorAll('a').forEach(a => a.classList.toggle('on', a.dataset.r === on));
-  placeInd(routed);
+  here = [name, sec];
+  mark(routed);
   routed = true;
   // 第二层才有「返回」：上课页、编码课的一课和路线图回学习页，编码课的一级回路线图
   const up = name === 'train' ? 'gym' : name === 'note' ? 'review' : name === 'code' && q.get('lv') && !q.get('id') ? 'code' : name === 'lesson' || name === 'code' || name === 'project' ? 'learn' : null;
@@ -136,7 +174,7 @@ route();
 // 事件流：后端数据一变就推一个 kind 过来，转成 window 上的 'live' 事件给页面
 // 断了（或 40 秒什么都没收到：服务器 15 秒一次 ping）就关掉、按 1→2→4…30 秒退避重连；
 // 重连上时断开期间可能漏了变化，每种都补发一次（页面走静默刷新）
-const KINDS = ['schedule', 'review', 'gym', 'map', 'log', 'weekly', 'radar'];
+const KINDS = ['schedule', 'review', 'gym', 'map', 'log', 'radar'];
 const fire = k => dispatchEvent(new CustomEvent('live', { detail: k }));
 let es = null, wait = 1000, dropped = false, dog, steady, retry;
 function stop() {

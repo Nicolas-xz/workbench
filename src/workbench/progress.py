@@ -24,13 +24,18 @@ def streak(log_db, today: date, weeks: int = 12) -> dict:
             "this_week": span(mon, today), "last_week": span(mon - timedelta(days=7), today - timedelta(days=7))}
 
 
-def gym_weeks(gym_db, today: date, weeks: int = 8) -> list[dict]:
+def gym_weeks(gym_db, today: date, weeks: int = 8, minutes: list[dict] = ()) -> list[dict]:
+    """最近几周每周练了几次、几分钟。minutes 是 body.gym_minutes 的结果；练了但没记时长的那周是 None，不猜。"""
     mon = today - timedelta(days=today.weekday())
     ws = [mon - timedelta(days=7 * i) for i in range(weeks - 1, -1, -1)]
-    per = {}
+    per, mins = {}, {}
+    for x in minutes:
+        d = date.fromisoformat(x["date"])
+        k = (d - timedelta(days=d.weekday())).isoformat()
+        mins[k] = mins.get(k, 0) + x["min"]
     for d, _, _ in store.done_between(gym_db, ws[0], today, today):  # 今天还没点结束的不算
         d = d.isoformat()
         k = date.fromisoformat(d)
         k = (k - timedelta(days=k.weekday())).isoformat()
         per[k] = per.get(k, 0) + 1
-    return [{"week": w.isoformat(), "n": per.get(w.isoformat(), 0)} for w in ws]
+    return [{"week": k, "n": per.get(k, 0), "min": mins.get(k, None if per.get(k) else 0)} for k in (w.isoformat() for w in ws)]

@@ -142,6 +142,7 @@ def sleep_minutes(db: sqlite3.Connection, day: date) -> int | None:
 
 
 WEEK_METRICS = ("sleep_min", "steps", "active_kcal")
+STRENGTH = ("Traditional Strength Training", "Functional Strength Training")  # 走路、骑车、跑步、乒乓球不算健身
 
 
 def seven_days(db: sqlite3.Connection, today: date) -> list[dict]:
@@ -152,6 +153,15 @@ def seven_days(db: sqlite3.Connection, today: date) -> list[dict]:
         (days[0].isoformat(), today.isoformat(), *WEEK_METRICS))}
     return [{"day": d.isoformat(), **{m: None if (v := got.get((d.isoformat(), m))) is None else round(v) for m in WEEK_METRICS}}
             for d in days]
+
+
+def gym_minutes(db: sqlite3.Connection, today: date, days: int = 7) -> list[dict]:
+    """近 days 天（含今天，旧的在前）哪天练了几分钟力量，来自 Apple 健康的训练记录；没有记录的天不写，没记时长的不猜。"""
+    # start 自带时区，前 10 位就是当地日期
+    rows = db.execute(f"SELECT substr(start,1,10) d, SUM(duration_s) FROM health_workouts WHERE d BETWEEN ? AND ? AND duration_s > 0 "
+                      f"AND name IN ({','.join('?' * len(STRENGTH))}) GROUP BY d ORDER BY d",
+                      ((today - timedelta(days=days - 1)).isoformat(), today.isoformat(), *STRENGTH))
+    return [{"date": d, "min": round(s / 60)} for d, s in rows]
 
 
 def _gym_day(cfg, day: date) -> bool:
@@ -299,7 +309,9 @@ def summary(db: sqlite3.Connection, cfg, today: date) -> dict:
            "plan": None, "status": None, "trend": None, "targets": None, "rings": None,
            "adjusts": [{"week": w, "day": d, "delta": n, "reason": r}
                        for w, d, n, r in db.execute("SELECT week, day, delta, reason FROM body_adjust ORDER BY week")],
-           "lost": None, "progress": None, "week": seven_days(db, today)}
+           "lost": None, "progress": None, "week": seven_days(db, today),
+           # 目标开始前记的也算：只说最近哪天称过，不带数值
+           "last_weight_date": db.execute("SELECT MAX(day) FROM body_weight").fetchone()[0]}
     if not goal:
         return out
     mid, kg = _mid(goal), latest_kg(db, goal)

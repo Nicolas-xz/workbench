@@ -29,13 +29,13 @@ def test_other_posts_still_fail():
 @pytest.mark.browser
 @requires_browser
 def test_home_cards_are_measured_after_they_show():
-    """首页两边的卡等数据齐了才露（.dash.wait，最多 1.2 秒）：藏着时量不出裁切，要等露出来再量。"""
+    """首页各卡数据没到时只有占位（.hm[aria-busy=true]）：占位量不出裁切，要等画完再量。"""
     r = _check(PAGE % """
-      document.head.insertAdjacentHTML('beforeend', '<style>.dash.wait .col-r{visibility:hidden}.dw{height:40px;overflow:hidden}</style>');
-      app.innerHTML = '<div class="dash wait"><div class="col-r"><div class="dw"><p style="height:200px">放不下</p></div></div></div>';
-      setTimeout(() => document.querySelector('.dash').classList.remove('wait'), 1000);""")
+      document.head.insertAdjacentHTML('beforeend', '<style>.hm[aria-busy] .k-card>*{display:none}.k-card{height:40px;overflow:hidden}</style>');
+      app.innerHTML = '<div class="hm" aria-busy="true"><div class="k-card"><p style="height:200px">放不下</p></div></div>';
+      setTimeout(() => document.querySelector('.hm').removeAttribute('aria-busy'), 1000);""")
     assert r.returncode == 1, r.stdout + r.stderr
-    assert "卡片里被裁掉 div.dw" in r.stdout, r.stdout
+    assert "卡片里被裁掉 div.k-card" in r.stdout, r.stdout
 
 
 def test_radar_domains_redirect_is_not_followed(monkeypatch):

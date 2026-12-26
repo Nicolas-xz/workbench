@@ -1,4 +1,4 @@
-// 首页打开：三栏轮廓先同时出来，内容同一帧露；有上次的内容先显示上次的，新的到了原地换、不跳；一个接口慢或坏只影响它自己那格。
+// 首页打开：九张卡的轮廓先同时出来，哪张先读到哪张先露；有上次的内容先同一帧显示上次的，新的到了原地换、不跳；一个接口慢或坏只影响它自己那格。
 // 自带静态服务和编的数据。页面里每一帧记一次各卡的位置、标题和内容看不看得见，只在变了时记
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,10 +14,12 @@ const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web')
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
 // 卡 → 一定要看得见的那块内容
-const CARDS = { '.dp-day': '.dl-r', '.dp-ai': '.st', '.dw-news': '.nw-top', '.dw-gym': '.hg-main', '.dw-fr': '.fr-k', '.dw-course': '.cr', '.dw-radar': '.rd-h-top', ...local.CARDS };
+const CARDS = { '.hm-now': '.now-t', '.hm-today': '.k-row', '.hm-act': '.k-dial', '.hm-gym': '.k-body', '.hm-load': '.k-chart', '.fr': '.k-num', '.ai': '.k-cells', '.cr': '.k-prog', '.hm-radar': '.k-lead', ...local.CARDS };
 const ALL = Object.keys(CARDS), SIZES = [[1440, 900], [390, 844]];
-const OWNER = { '/api/today': '.dp-day', '/api/log': '.dp-day', '/api/route': '.dp-ai', '/api/weekly': '.dw-news', '/api/progress': '.dw-gym', '/api/gym/volume': '.dw-gym', '/api/french/stats': '.dw-fr', '/api/review': '.dw-course', '/api/radar/domains': '.dw-radar', ...local.OWNER, '/api/week': '.dw-gym' };
-const MINE = Object.keys(local.CARDS); // 可选的本机卡：旧数字不显示
+const on = ([w]) => (w < 821 ? ['.hm-now', '.hm-today'] : ALL); // 手机分五格，打开时看得见的是「今天」那格
+const PLAN = ['.hm-now', '.hm-today']; // 现在这件、今天安排是同一份数据
+const OWNER = { '/api/today': PLAN, '/api/log': PLAN, '/api/week': PLAN, '/api/body': ['.hm-act'], '/api/progress': ['.hm-load'], '/api/gym/next': ['.hm-gym'], '/api/gym/volume': ['.hm-gym'], '/api/french/today': ['.fr'], '/api/french/stats': ['.fr'], '/api/route': ['.ai'], '/api/review': ['.cr'], '/api/radar/domains': ['.hm-radar'], ...local.OWNER };
+const MINE = ['.hm-act', ...Object.keys(local.CARDS)]; // 不存本机的：身体数据、可选的本机卡，旧数字不显示
 
 function fake(v = 0) { // v 变了 = 数字变了、行数没变
   const home = homeApi(), day = home['/api/week'].days[0].date;
@@ -26,8 +28,8 @@ function fake(v = 0) { // v 变了 = 数字变了、行数没变
   return {
     ...home, '/api/version': { web: 'test' },
     '/api/route': { weeks, steps, stray: [], done: 9 + v, total: 28, next: steps[9 + v], core_done: 9 + v, core_total: 24, week: 3, stuck: false, code: { passed: 3 + v, total: 9 }, feedback: { passed: 3 + v, peeked: 1, hard: [] } },
-    '/api/body': { goal: { start_kg: 333, target_lo: 323, target_hi: 325 }, lost: 1.5 + v, progress: 0.2, rings: { water: { value: 1500, target: 2500 } } },
-    '/api/review': home['/api/review'].map((x, i) => ({ ...x, done: x.done + (i ? 0 : v) })), '/api/review/weights': [{ name: '课程甲', weight: 2 }],
+    '/api/body': { goal: { start_kg: 333, target_lo: 323, target_hi: 325, bottle_ml: 500 }, lost: 1.5 + v, progress: 0.2, rings: { water: { value: 1500, target: 2500 }, sleep: { value: 432, target: 480 }, activity: { value: 412, target: 560 } }, week: [], weights: [], last_weight_date: null },
+    '/api/review': home['/api/review'].map((x, i) => ({ ...x, done: x.done + (i ? 0 : v) })), '/api/review/weights': [{ name: '课程甲', code: 'X1', weight: 2 }],
     '/api/log': [{ kind: 'done', day, start: '08:00', title: v ? '' : '法语' }],
     ...local.api(),
   };
@@ -75,12 +77,12 @@ const spy = (hour, more) => `(()=>{
   const ce=console.error;console.error=(...a)=>{__errs.push(a.map(String).join(' '));ce(...a)};
   const f=window.fetch;window.fetch=(a,o)=>(o?.method==='POST'?f(a+'?post='+encodeURIComponent(o.body??'null'),{signal:o.signal}):f(a,o)).then(async r=>{await new Promise(k=>setTimeout(k,+r.headers.get('X-Lag')||0));__api.push([new URL(a.url||a,location.href).pathname,performance.now()]);return r});
   const C=${JSON.stringify(CARDS)},vis=e=>!!e&&e.checkVisibility({visibilityProperty:true})&&e.offsetHeight>0;let last='';
-  const step=()=>{const H=document.querySelector('.dash');if(H){
+  const step=()=>{const H=document.querySelector('.hm');if(H){
     const s={title:[],body:[],box:{}};
-    for(const [c,b] of Object.entries(C)){const x=H.querySelector(c);if(!x)continue;const o=c==='.dw-gym'?x.parentNode:x;
-      if(vis(c==='.dp-day'&&innerWidth<821?x:x.querySelector('.dw-t')))s.title.push(c);if([...x.querySelectorAll(b)].some(vis))s.body.push(c);s.box[c]=[o.offsetLeft,o.offsetTop,o.offsetWidth,o.offsetHeight]}
+    for(const [c,b] of Object.entries(C)){const x=H.querySelector(c);if(!x)continue;
+      if(vis(x.querySelector('.k-card-h h2')||x))s.title.push(c);if([...x.querySelectorAll(b)].some(vis))s.body.push(c);s.box[c]=[x.offsetLeft,x.offsetTop,x.offsetWidth,x.offsetHeight]}
     const k=JSON.stringify(s);if(k!==last){last=k;__log.push({t:performance.now(),...s})}
-    for(const a of document.getAnimations()){const t=a.effect.getComputedTiming();if(t.endTime!==Infinity&&a.effect.target?.closest('.dash'))__anim=Math.max(__anim,t.endTime)}
+    for(const a of document.getAnimations()){const t=a.effect.getComputedTiming();if(t.endTime!==Infinity&&a.effect.target?.closest('.hm'))__anim=Math.max(__anim,t.endTime)}
   }requestAnimationFrame(step)};requestAnimationFrame(step)})()`;
 let injected;
 async function open([w, h], { keep = false, more = '', hash = '' } = {}) {
@@ -91,13 +93,13 @@ async function open([w, h], { keep = false, more = '', hash = '' } = {}) {
   await br.cdp.send('Page.navigate', { url: 'about:blank' });
   await until("location.href==='about:blank'", '空白页'); // 没落地就再跳，后一次偶尔会被吞掉，一直等
   await br.cdp.send('Page.navigate', { url: `${base}/${hash}` });
-  await until(`!!document.querySelector('${hash ? '#app>*' : '.dash'}')`, '首页');
+  await until(`!!document.querySelector('${hash ? '#app>*' : '.hm'}')`, '首页');
 }
 const done = async () => { await until("document.body.classList.contains('settled')", '全部画完', 9000); await ev('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))'); }; // 再等两帧，最后那帧也记下
 const read = () => ev('({log:__log,api:__api,errs:__errs,anim:__anim})');
 const ms = x => `${Math.round(x)} 毫秒`;
 // 从露出内容那帧起，各卡（except 除外）最多挪了多少
-const moved = (log, except) => { const from = log.find(x => x.body.length), out = []; for (const x of log.slice(log.indexOf(from) + 1)) for (const c of ALL) if (c !== except && x.box[c]) { const d = Math.max(...x.box[c].map((n, i) => Math.abs(n - (from.box[c]?.[i] ?? -999)))); if (d > 1) out.push(`${c} 挪了 ${d}px`); } return [...new Set(out)]; };
+const moved = (log, except = []) => { const from = log.find(x => x.body.length), out = []; for (const x of log.slice(log.indexOf(from) + 1)) for (const c of ALL) if (!except.includes(c) && x.box[c]) { const d = Math.max(...x.box[c].map((n, i) => Math.abs(n - (from.box[c]?.[i] ?? -999)))); if (d > 1) out.push(`${c} 挪了 ${d}px`); } return [...new Set(out)]; };
 
 test.before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -107,48 +109,48 @@ test.before(async () => {
 }, { timeout: 60_000 });
 test.after(async () => { server.close(); server.closeAllConnections(); await br?.close(); }, { timeout: 15_000 });
 
-for (const size of SIZES) test(`接口全慢 3 秒：轮廓先一起出来，内容同一帧露；再开先看到上次的，新的到了不挪（${size.join('×')}）`, { timeout: 60_000 }, async () => {
+for (const size of SIZES) test(`接口全慢 3 秒：轮廓先一起出来；再开先同一帧看到上次的，新的到了不挪（${size.join('×')}）`, { timeout: 60_000 }, async () => {
   reset();
   lagAll = 3000;
   await open(size);
   await done();
+  const see = on(size);
   let r = await read(), first = Math.min(...r.api.map(x => x[1]));
-  const outline = r.log.find(x => x.title.length === ALL.length), body = r.log.filter(x => x.body.length);
+  const outline = r.log.find(x => x.title.length === see.length);
   assert.ok(outline && outline.t < first, `轮廓该在接口回来（${ms(first)}）前同时出现，实际 ${outline ? ms(outline.t) : '没有'}`);
-  assert.deepEqual(r.log[0].title, ALL, '轮廓一出来就是全的');
-  assert.deepEqual(body[0].body, ALL, '内容同一帧露出');
+  assert.deepEqual(r.log[0].title, see, '轮廓一出来就是全的');
+  assert.deepEqual(r.log.at(-1).body, see, '每张都画出来了');
   assert.deepEqual(r.errs, []);
   api = fake(1); // 数字变了，行数没变
   await open(size, { keep: true });
   if (local.BTN && size[0] > 820) assert.equal(await ev(`document.querySelector('${local.BTN}').checkVisibility()`), true, '可选的入口一开始就在，不等读到了再把别的按钮推开');
   await done();
   r = await read(); first = Math.min(...r.api.map(x => x[1]));
-  const want = ALL.filter(c => !MINE.includes(c)), old = r.log.find(x => want.every(c => x.body.includes(c)));
+  const want = see.filter(c => !MINE.includes(c)), old = r.log.find(x => want.every(c => x.body.includes(c)));
   assert.ok(old && old.t < first, `上次的内容该在接口回来（${ms(first)}）前同时出现，实际 ${old ? ms(old.t) : '没有'}`);
   assert.equal(r.log.find(x => x.body.length), old, '上次的内容同一帧露出');
-  assert.deepEqual(MINE.filter(c => old.body.includes(c)), [], '本机卡的金额不显示旧的');
+  assert.deepEqual(MINE.filter(c => old.body.includes(c)), [], '身体数据、本机卡的金额不显示旧的');
   assert.deepEqual(moved(r.log), []);
-  assert.match(await ev("document.querySelector('.dw-course .dw-m').textContent"), /^7\/19$/, '新数据换上了');
-  assert.equal(await ev("document.querySelector('.dash').hasAttribute('aria-busy')"), false);
+  assert.match(await ev("document.querySelector('.cr b').textContent"), /^50%$/, '新数据换上了');
+  assert.equal(await ev("document.querySelector('.hm').hasAttribute('aria-busy')"), false);
   const all = await ev('JSON.stringify({...localStorage})+JSON.stringify({...sessionStorage})');
   assert.deepEqual(local.SECRET.filter(x => all.includes(x)), [], '金额和户名不进本机存储');
 });
 
-for (const size of SIZES) test(`只有一个接口慢：别的卡同一帧露、不等它也不被它推动（${size.join('×')}）`, { timeout: 90_000 }, async () => {
-  const bad = [];
-  for (const [p, card, at = 10.5] of [...Object.entries(OWNER), ['/api/today', '.dp-day', 14.5]]) { // 14:30 有过期没勾的，手机计划卡多一行
+for (const size of SIZES) test(`只有一个接口慢：别的卡先露、不等它也不被它推动（${size.join('×')}）`, { timeout: 90_000 }, async () => {
+  const bad = [], see = on(size);
+  for (const [p, card, at = 10.5] of [...Object.entries(OWNER), ['/api/today', PLAN, 14.5]]) { // 14:30 有过期没勾的，多一行
     reset();
     clock = at;
     slow = { [p]: 1800 };
     await open(size);
     await done();
-    const { log, api: got, errs } = await read(), back = got.find(x => x[0] === p)[1], body = log.filter(x => x.body.length), rest = ALL.filter(c => c !== card);
-    const f = body[0];
-    if (JSON.stringify(f.body) !== JSON.stringify(rest)) bad.push(`${p}：先露出来的是 ${f.body.join(' ')}`);
-    if (f.t > back - 600) bad.push(`${p}：别的卡等了它，${ms(f.t)} 才露，它 ${ms(back)} 回来`);
-    if (card && !f.title.includes(card)) bad.push(`${p}：${card} 连占位都没有`);
-    if (body.at(-1).body.length !== ALL.length) bad.push(`${p}：${card} 最后没画出来`);
-    bad.push(...moved(log, card).map(x => `${p}：${x}`), ...errs.map(x => `${p}：${x}`));
+    const { log, api: got, errs } = await read(), back = got.find(x => x[0] === p)[1], mine = [card].flat(), rest = see.filter(c => !mine.includes(c));
+    const early = log.filter(x => x.t < back - 600).at(-1);
+    if (rest.some(c => !early?.body.includes(c))) bad.push(`${p}：它回来前露出来的只有 ${early?.body.join(' ')}`);
+    if (mine.some(c => see.includes(c) && !log[0].title.includes(c))) bad.push(`${p}：${mine} 连占位都没有`);
+    if (log.at(-1).body.length !== see.length) bad.push(`${p}：${mine} 最后没画出来`);
+    bad.push(...moved(log, mine).map(x => `${p}：${x}`), ...errs.map(x => `${p}：${x}`));
   }
   assert.deepEqual(bad, []);
 });
@@ -156,14 +158,14 @@ for (const size of SIZES) test(`只有一个接口慢：别的卡同一帧露、
 test('一个接口坏了：只有它那格写没读到，别的卡照常', { timeout: 60_000 }, async () => {
   const bad = [];
   for (const [p, card] of Object.entries(OWNER)) {
-    if (['/api/log', '/api/gym/volume', '/api/week'].includes(p) || p in local.OWNER) continue; // 这几个有别的样子：勾先空着、写「—」、从没配过就不出现、少一个钟点
+    if (['/api/log', '/api/week', '/api/french/stats'].includes(p) || p in local.OWNER) continue; // 这几个有别的样子：勾先空着、少一排周格子、少一行错误率、从没配过就不出现
     reset();
     broken = new Set([p]);
     await open(SIZES[0]);
     await done();
-    const says = await ev(`${JSON.stringify(ALL)}.filter(c=>/读不到/.test(document.querySelector('.dash '+c)?.textContent||''))`), { log } = await read();
-    if (JSON.stringify(says) !== JSON.stringify([card])) bad.push(`${p}：写「读不到」的是 ${says.join(' ') || '没有'}`);
-    if (log.at(-1).body.length !== ALL.length - 1) bad.push(`${p}：露出内容的只有 ${log.at(-1).body.join(' ')}`);
+    const says = await ev(`${JSON.stringify(ALL)}.filter(c=>/读不到/.test(document.querySelector('.hm '+c)?.textContent||''))`), { log } = await read();
+    if (JSON.stringify(says) !== JSON.stringify(card)) bad.push(`${p}：写「读不到」的是 ${says.join(' ') || '没有'}`);
+    if (log.at(-1).body.length !== ALL.length - card.length) bad.push(`${p}：露出内容的只有 ${log.at(-1).body.join(' ')}`);
   }
   assert.deepEqual(bad, []);
 });
@@ -173,14 +175,14 @@ test('隔了一天：计划、打卡、喝水不拿昨天的来显示，别的�
   clock = TUE; // 固定在一周中间，别跨到下一周
   await open(SIZES[0]);
   await done();
-  assert.equal(await ev("document.querySelector('.hg-water').checkVisibility()"), true);
+  assert.equal(await ev(water), '3');
   clock += 24;
   lagAll = 2000;
   await open(SIZES[0], { keep: true });
   await sleep(300);
-  const now = await ev("({day:document.querySelector('.dp-day .dw-b').innerText,done:document.querySelectorAll('.dl-ck[aria-pressed=true]').length,now:document.querySelector('.hd-now').textContent,water:document.querySelector('.hg-water').checkVisibility()})"), { log } = await read();
-  assert.deepEqual(now, { day: '', done: 0, now: '', water: false });
-  assert.deepEqual(log.find(x => x.body.length).body, ALL.filter(c => !['.dp-day', '.dw-radar', ...MINE].includes(c)));
+  const now = await ev(`({day:document.querySelector('.hm-today .k-card-b').innerText,done:document.querySelectorAll('.k-check[aria-checked=true]').length,now:document.querySelector('.hm-now').innerText,water:${water}})`), { log } = await read();
+  assert.deepEqual(now, { day: '', done: 0, now: '', water: '' });
+  assert.deepEqual(log.find(x => x.body.length).body, ['.hm-load', '.ai', '.cr'], '每天都换的那几张先空着');
   await done();
   assert.equal((await read()).log.at(-1).body.length, ALL.length);
 });
@@ -210,7 +212,7 @@ test('存的内容坏了、放不下：当没有，不报错', { timeout: 60_000
   assert.deepEqual(log.at(-1).body, ALL);
 });
 
-test('入场动画不超过 300 毫秒；系统要求减少动效就不放', { timeout: 60_000 }, async () => {
+test('主页没有入场动画；弹窗平时有一下、不超过 300 毫秒，系统要求减少动效就不放', { timeout: 60_000 }, async () => {
   for (const calm of [false, true]) {
     await br.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: calm ? 'reduce' : 'no-preference' }] });
     for (const keep of [false, true]) {
@@ -218,32 +220,34 @@ test('入场动画不超过 300 毫秒；系统要求减少动效就不放', { t
       await open(SIZES[0], { keep });
       await done();
       const { anim } = await read();
-      assert.ok(calm ? anim <= 1 : anim > 100 && anim <= 300, `${calm ? '减少动效' : '平时'}、${keep ? '再开' : '首次'}：最长 ${anim} 毫秒`);
+      assert.equal(anim, 0, `${calm ? '减少动效' : '平时'}、${keep ? '再开' : '首次'}：最长 ${anim} 毫秒`);
     }
+    const pop = await ev(`document.querySelector('.hm-act [aria-label="记一次体重"]').click();new Promise(r=>requestAnimationFrame(()=>r(Math.max(0,...document.getAnimations().filter(a=>a.effect.target?.closest('.k-sheet')).map(a=>a.effect.getComputedTiming().endTime)))))`);
+    assert.ok(calm ? pop === 0 : pop > 100 && pop <= 300, `${calm ? '减少动效' : '平时'}弹窗：${pop} 毫秒`);
   }
   await br.cdp.send('Emulation.setEmulatedMedia', { features: [] });
 });
 
 test('切到别页再回来、断线重连、实时更新都还换得上新的', { timeout: 60_000 }, async () => {
-  const count = "document.querySelector('.dw-course .dw-m').textContent";
+  const count = "document.querySelector('.cr b').textContent";
   reset();
   await open(SIZES[0]);
   await done();
-  assert.equal(await ev(count), '6/19');
+  assert.equal(await ev(count), '38%');
   api = fake(1);
   for (const s of streams) s.write('data: {"kind":"review"}\n\n');
-  await until(`${count}==='7/19'`, '实时更新');
+  await until(`${count}==='50%'`, '实时更新');
   api = fake(2);
   for (const s of streams) s.destroy();
-  await until(`${count}==='8/19'`, '断线重连后补读');
+  await until(`${count}==='63%'`, '断线重连后补读');
   await ev("location.hash='#/radar'");
-  await until("!document.querySelector('.dash')", '离开首页');
+  await until("!document.querySelector('.hm')", '离开首页');
   api = fake(1);
   lagAll = 800;
   await ev("window.__log.length=0;location.hash='#/'");
-  await until("!!document.querySelector('.dash')");
-  await until(`${count}==='8/19'`, '回来先看到上次的', 500);
-  await until(`${count}==='7/19'`, '再换成新的');
+  await until("!!document.querySelector('.hm')");
+  await until(`${count}==='63%'`, '回来先看到上次的', 500);
+  await until(`${count}==='50%'`, '再换成新的');
   assert.deepEqual(moved((await read()).log), []);
   assert.deepEqual((await read()).errs, []);
 });
@@ -275,83 +279,81 @@ test('窄电脑（900、860 宽）：可选的入口在不在，哪一页的顶�
 });
 
 // ===== 点过之后、换了天、一直不回：旧的回答和旧的日子都不能冒充新的 =====
-const later = "document.querySelector('.dl-ck[aria-label$=\"阅读\"]')", water = "document.querySelector('.hg-water').textContent.replace('+','')";
+const later = "document.querySelector('.hm-today .k-check[aria-label^=\"阅读\"]')", CUP = "document.querySelector('.hm-act [aria-label=加一杯]')", water = `(${CUP}?.closest('.k-well').querySelector('.k-num').firstChild.data??'')`; // 一杯 500，目标 5 杯
 // 每一帧记一次喝水的数和「阅读」的勾，中间闪过一下旧的也算
-const watch = () => ev(`(()=>{const S=window.__seq={water:[],read:[]},put=(a,v)=>{if(a.at(-1)!==v)a.push(v)};const f=()=>{put(S.water,${water});put(S.read,${later}?.getAttribute('aria-pressed')??null);requestAnimationFrame(f)};f()})()`);
+const watch = () => ev(`(()=>{const S=window.__seq={water:[],read:[]},put=(a,v)=>{if(a.at(-1)!==v)a.push(v)};const f=()=>{put(S.water,${water});put(S.read,${later}?.getAttribute('aria-checked')??null);requestAnimationFrame(f)};f()})()`);
 const stored = u => ev(`JSON.parse(Object.entries({...localStorage}).find(([k])=>k.startsWith('wb_last:')&&k.endsWith('${u}'))?.[1]??'null')?.data??null`);
 const back = (u, n = 1) => until(`__api.filter(x=>x[0]==='${u}').length>=${n}`, `${u} 第 ${n} 次回来`);
-const text = s => ev(`document.querySelector('.dash ${s}')?.innerText??''`);
+const text = s => ev(`document.querySelector('.hm ${s}')?.innerText??''`);
 
 for (const keep of [true, false]) test(`首批还没回就点喝水、点打勾：回答晚到也不退回去、不存旧的（${keep ? '再开' : '首次打开'}）`, { timeout: 60_000 }, async () => {
   reset();
   if (keep) { await open(SIZES[0]); await done(); }
-  slow = { '/api/week': 2500, '/api/log': 2500 }; // 健身卡、计划卡各有一个最慢的，点之前那份 2.5 秒后才齐
+  slow = { '/api/week': 2500, '/api/log': 2500 }; // 点之前那份 2.5 秒后才齐；喝水的数不存本机，它自己先到
   await open(SIZES[0], { keep });
   if (keep) {
-    await until(`${later}&&!document.querySelector('.hg-water').hidden`, '上次的内容');
+    await until(`${later}&&${water}==='3'`, '上次的内容');
     slow = {}; // 点之后发的很快就回
     await watch();
-    await ev(`document.querySelector('.hg-water').click();${later}.click()`);
-    await until(`${water}==='2 / 2.5 L'&&${later}.getAttribute('aria-pressed')==='true'`, '点了就变', 2000);
+    await ev(`${CUP}.click();${later}.click()`);
+    await until(`${water}==='4'&&${later}.getAttribute('aria-checked')==='true'`, '点了就变', 2000);
   } else { // 没有上次的：第一批到齐才有按钮，点了立刻又来一次实时更新，它比写的先发、比写的晚回
-    await until(`${later}&&!document.querySelector('.hg-water').hidden`, '画出来');
-    slow = { '/api/week': 1500, '/api/log': 1500 };
+    await until(`${later}&&${water}==='3'`, '画出来');
+    slow = { '/api/week': 1500, '/api/log': 1500, '/api/body': 1500 };
     await watch();
     for (const s of streams) s.write('data: {"kind":"log"}\n\n');
     await sleep(200);
     slow = {};
-    await ev(`document.querySelector('.hg-water').click();${later}.click()`);
+    await ev(`${CUP}.click();${later}.click()`);
   }
   await back('/api/week', keep ? 2 : 3);
   await back('/api/log', keep ? 2 : 3);
   await done();
-  assert.deepEqual(await ev('__seq'), { water: ['1.5 / 2.5 L', '2 / 2.5 L'], read: ['false', 'true'] });
-  assert.equal((await stored('/api/body')).rings.water.value, 2000);
+  assert.deepEqual(await ev('__seq'), { water: ['3', '4'], read: ['false', 'true'] });
+  assert.equal(await stored('/api/body'), null, '身体数据不进本机');
   assert.deepEqual((await stored('/api/log')).map(x => x.title), ['法语', '阅读']);
   assert.deepEqual(posts.map(x => x[0]).sort(), ['/api/body/water', '/api/log/done']);
   assert.deepEqual((await read()).errs, []);
 });
 
-test('连点两次喝水记两次，最后是两次后的量；喝水成功后重读一次健身卡', { timeout: 60_000 }, async () => {
+test('连点两次喝水记两次，最后是两次后的量；喝水成功后重读一次', { timeout: 60_000 }, async () => {
   reset();
   await open(SIZES[0]);
   await done();
   slow = { '/api/body/water': 300 };
   const n = await ev("__api.filter(x=>x[0]==='/api/body').length");
   await watch();
-  await ev("const b=document.querySelector('.hg-water');b.click();b.click()");
-  await until(`${water}==='2.5 / 2.5 L'`, '两次后的量');
+  await ev(`{const b=${CUP};b.click();b.click()}`);
+  await until(`${water}==='5'`, '两次后的量');
   await back('/api/body', n + 1);
   await sleep(300);
   assert.equal(posts.length, 2);
-  assert.deepEqual((await ev('__seq')).water.at(-1), '2.5 / 2.5 L');
-  assert.equal((await stored('/api/body')).rings.water.value, 2500);
+  assert.equal((await ev('__seq')).water.at(-1), '5');
 });
 
-test('点喝水只作废身体那份存货，健身卡另外四份还在', { timeout: 60_000 }, async () => {
+test('打勾只作废今天安排那几份存货，别的卡的还在', { timeout: 60_000 }, async () => {
   reset();
   await open(SIZES[0]);
   await done();
-  slow = { '/api/body/water': 1500 };
-  await ev("document.querySelector('.hg-water').click()");
+  slow = { '/api/log/done': 1500 };
+  await ev(`${later}.click()`);
   await sleep(100);
   const has = {};
-  for (const u of ['/api/progress', '/api/gym/next', '/api/gym/volume', '/api/week', '/api/body']) has[u] = await stored(u) != null;
-  assert.deepEqual(has, { '/api/progress': true, '/api/gym/next': true, '/api/gym/volume': true, '/api/week': true, '/api/body': false });
-  await until(`${water}==='2 / 2.5 L'`, '记上了');
+  for (const u of ['/api/today', '/api/log', '/api/week', '/api/progress', '/api/gym/next', '/api/review']) has[u] = await stored(u) != null;
+  assert.deepEqual(has, { '/api/today': false, '/api/log': false, '/api/week': false, '/api/progress': true, '/api/gym/next': true, '/api/review': true });
 });
 
 test('喝水、打勾没记上：说一声，数字和勾回到原样，还能再点', { timeout: 60_000 }, async () => {
   reset();
-  await open(SIZES[0], { more: 'window.__said=[];window.alert=m=>__said.push(m);' });
+  await open(SIZES[0]);
   await done();
   broken = new Set(['/api/body/water', '/api/log/done']);
-  await ev(`document.querySelector('.hg-water').click();${later}.click()`);
-  await until("/没记上/.test(document.querySelector('.hg-water').textContent)&&__said.length===1", '说一声');
-  await until(`${water}==='1.5 / 2.5 L'`, '回到原样');
+  await ev(`${CUP}.click();${later}.click()`);
+  await until("/没记上/.test(document.querySelector('.k-toast.open')?.textContent)", '说一声');
+  await until(`${water}==='3'&&${later}.getAttribute('aria-checked')==='false'`, '回到原样');
   broken = new Set();
-  await ev(`document.querySelector('.hg-water').click();${later}.click()`);
-  await until(`${water}==='2 / 2.5 L'&&${later}.getAttribute('aria-pressed')==='true'`, '再点记上了');
+  await ev(`${CUP}.click();${later}.click()`);
+  await until(`${water}==='4'&&${later}.getAttribute('aria-checked')==='true'`, '再点记上了');
 });
 
 // 定时器快 50 倍、超时短到十分之一，记下要的是多少毫秒；__frozen = 手机在后台，定时器不走
@@ -368,21 +370,21 @@ function morrow() {
   api['/api/french/today'] = { cards: [1, 2], minutes: 4, done: 0, spoke: 0 };
 }
 const nextDay = async () => {
-  await until("/第二天的早课/.test(document.querySelector('.dp-day').innerText)", '第二天的日程');
-  await until(`${water}==='0 / 2.5 L'`, '第二天的喝水');
-  await until("/^2/.test(document.querySelector('.fr-k').innerText)", '第二天的法语');
-  assert.doesNotMatch(await text('.dw-fr'), /今天做完了|练完了/);
+  await until("/第二天的早课/.test(document.querySelector('.hm-today').innerText)", '第二天的日程');
+  await until(`${water}==='0'`, '第二天的喝水');
+  await until("/^2/.test(document.querySelector('.fr .k-num').innerText)", '第二天的法语');
+  assert.doesNotMatch(await text('.fr'), /练完了/);
 };
 for (const how of ['一直开着', '手机从后台回来']) test(`过了零点（${how}）：首页所有卡都重读，换成第二天的`, { timeout: 60_000 }, async () => {
   eve();
   await open(how === '一直开着' ? SIZES[0] : SIZES[1], { more: FAST });
   await done();
-  assert.match(await text('.dw-fr'), /今天做完了/);
+  assert.match(await text('.fr'), /今天练完了/);
   morrow();
   await ev(`window.__frozen=${how !== '一直开着'};window.__n=__api.length;window.__at+=12e5`);
   if (how !== '一直开着') { await sleep(150); await ev("document.dispatchEvent(new Event('visibilitychange'))"); }
   if (how === '一直开着') await nextDay();
-  else await until("/第二天的/.test(document.querySelector('.dp-day').innerText)&&/^2/.test(document.querySelector('.fr-k').innerText)&&/^0/.test(document.querySelector('.hg-water').textContent)", '回来就换，不等定时器', 3000);
+  else await until(`/第二天的/.test(document.querySelector('.hm-today').innerText)&&/^2/.test(document.querySelector('.fr .k-num').textContent)&&${water}==='0'`, '回来就换，不等定时器', 3000);
   const asked = await ev('[...new Set(__api.slice(__n).map(x=>x[0]))]');
   assert.deepEqual(MAIN.filter(p => !asked.includes(p)), [], '这些没重读');
   assert.deepEqual((await read()).errs, []);
@@ -397,22 +399,22 @@ test('手机的钟快几秒：零点那次拿到的还是昨天的，过几秒�
   await back('/api/today', n + 1);
   await sleep(300);
   morrow();
-  await until("/第二天的早课/.test(document.querySelector('.dp-day').innerText)", '第二天的日程', 9000);
+  await until("/第二天的早课/.test(document.querySelector('.hm-today').innerText)", '第二天的日程', 9000);
   await nextDay();
 });
 
-test('零点那次没读到：昨天的日程、喝水、「今天做完了」不挂在今天下面；过一会儿自己读到', { timeout: 60_000 }, async () => {
+test('零点那次没读到：昨天的日程、喝水、「今天练完了」不挂在今天下面；过一会儿自己读到', { timeout: 60_000 }, async () => {
   eve();
   await open(SIZES[0], { more: FAST });
   await done();
   morrow();
   broken = new Set(MAIN);
   await ev('window.__at+=12e5');
-  await until("!/今天做完了|练完了/.test(document.querySelector('.dw-fr').innerText)", '法语不写昨天的「今天做完了」');
-  await until("/读不到今天的日程/.test(document.querySelector('.dp-day').innerText)", '日程写读不到');
-  assert.doesNotMatch(await text('.dp-day'), /阅读|项目/);
-  assert.equal(await ev("document.querySelector('.hg-water').checkVisibility()"), false, '昨天喝的水');
-  assert.doesNotMatch(await text('.hd-now'), /阅读|项目|安排都过了|都做完了/);
+  await until("!/练完了/.test(document.querySelector('.fr').innerText)", '法语不写昨天的「今天练完了」');
+  await until("/读不到今天的安排/.test(document.querySelector('.hm-today').innerText)", '日程写读不到');
+  assert.doesNotMatch(await text('.hm-today'), /阅读|项目/);
+  assert.equal(await ev(water), '', '昨天喝的水');
+  assert.doesNotMatch(await text('.hm-now'), /阅读|项目|过完了|都做完了/);
   assert.equal(await stored('/api/today').then(x => x && x.rows[0][2]), '法语', '存着的还是昨天那份，带着昨天的日期');
   broken = new Set();
   await nextDay();
@@ -420,15 +422,15 @@ test('零点那次没读到：昨天的日程、喝水、「今天做完了」�
 
 test('接口一直不回：15 秒算没读到，写「读不到」、撤掉 aria-busy；有上次的就留着，标一句「没更新到」', { timeout: 60_000 }, async () => {
   reset();
-  hung = new Set(['/api/route', '/api/french/stats']);
+  hung = new Set(['/api/route', '/api/french/today']);
   await open(SIZES[0], { more: FAST });
   await done();
-  assert.match(await text('.dp-ai'), /读不到学习路线/);
-  assert.match(await text('.dw-fr'), /读不到纠错本/);
-  assert.equal(await ev("document.querySelector('.dash').hasAttribute('aria-busy')"), false);
+  assert.match(await text('.ai'), /读不到学习路线/);
+  assert.match(await text('.fr'), /读不到法语/);
+  assert.equal(await ev("document.querySelector('.hm').hasAttribute('aria-busy')"), false);
   assert.deepEqual(await ev('[...new Set(__to)]'), [15000]);
   hung = new Set();
-  await until("!/读不到/.test(document.querySelector('.dash').innerText)", '通了自己好');
+  await until("!/读不到/.test(document.querySelector('.hm').innerText)", '通了自己好');
   for (const size of SIZES) {
     reset();
     await open(size);
@@ -436,32 +438,30 @@ test('接口一直不回：15 秒算没读到，写「读不到」、撤掉 aria
     hung = new Set(MAIN);
     await open(size, { keep: true, more: FAST });
     await done();
-    const stale = `[...document.querySelectorAll('.dash .dw-old')].filter(e=>e.checkVisibility()).map(e=>'.'+[...e.closest('.dp,.dw').classList].find(c=>c.includes('-')))`, want = ALL.filter(c => !MINE.includes(c));
-    assert.deepEqual((await ev(stale)).sort(), want.sort(), `${size}：标着「没更新到」的`);
-    assert.deepEqual((await read()).log.at(-1).body.filter(c => !MINE.includes(c)).sort(), want.sort(), `${size}：上次的内容还在`);
+    const olds = "[...document.querySelectorAll('.hm .hm-old')].filter(e=>e.checkVisibility())", stale = `${olds}.map(e=>'.'+[...e.closest('.k-card').classList].find(c=>c.startsWith('hm-')))`, see = on(size);
+    assert.deepEqual((await ev(stale)).sort(), size[0] < 821 ? ['.hm-today'] : ['.hm-gym', '.hm-load', '.hm-radar', '.hm-study', '.hm-today'], `${size}：标着「没更新到」的`); // 学习三格共一个标题，只标一句
+    assert.deepEqual((await read()).log.at(-1).body.filter(c => !MINE.includes(c)), see.filter(c => !MINE.includes(c)), `${size}：上次的内容还在`);
     assert.deepEqual(moved((await read()).log), [], '多这句不推动别的卡');
-    assert.deepEqual(await ev("[...document.querySelectorAll('.dash .dw-old')].filter(e=>e.checkVisibility()).filter(e=>{const r=e.getBoundingClientRect();return !e.closest('.dp,.dw').contains(document.elementFromPoint(r.right-2,r.top+r.height/2))}).map(e=>e.closest('.dp,.dw').className)"), [], `${size}：这句没被别的压住`);
+    assert.deepEqual(await ev(`${olds}.filter(e=>{const r=e.getBoundingClientRect(),c=e.closest('.k-card'),b=c.getBoundingClientRect();return r.right>b.right||e.parentNode.scrollWidth>e.parentNode.clientWidth||!c.contains(document.elementFromPoint(r.right-2,r.top+r.height/2))}).map(e=>e.closest('.k-card').className)`), [], `${size}：这句没被别的压住`);
     hung = new Set();
     await until(`!${stale}.length`, '读到了就撤掉');
   }
 });
 
-test('手机上标着「没更新到」时喝水的数还看得见，点「+」看得到变，和那句、标题都不叠', { timeout: 60_000 }, async () => {
-  const geo = `(()=>{const q=s=>document.querySelector('.dash .gy '+s),r=q('.hg-water').getBoundingClientRect(),n=q('.hg-water>span'),t=q('.dw-old').getBoundingClientRect(),h=[...q('.dw-t').childNodes].at(-1),R=document.createRange();R.selectNodeContents(q('.dw-t'));const w=document.createRange();w.selectNodeContents(n);return {shown:parseFloat(getComputedStyle(n).fontSize)>=11&&w.getBoundingClientRect().width>4,num:n.textContent,old:q('.dw-old').checkVisibility(),gap:Math.round(r.left-t.right),gap2:Math.round(t.left-R.getBoundingClientRect().right),tall:q('.dw-h').offsetHeight,out:document.documentElement.scrollWidth-innerWidth}})()`;
-  const bad = [];
+test('手机五格都标着「没更新到」：标题那行不变高，和标题、链接都不叠', { timeout: 60_000 }, async () => {
+  const heads = "[...document.querySelectorAll('.hm .k-card-h')].filter(e=>e.checkVisibility()).map(e=>e.offsetHeight)";
+  const cross = "[...document.querySelectorAll('.hm .hm-old')].filter(e=>e.checkVisibility()).filter(e=>{const r=e.getBoundingClientRect();return r.right>innerWidth||[...e.parentNode.children].some(o=>{const q=o.getBoundingClientRect();return o!==e&&o.checkVisibility()&&q.left<r.right-1&&q.right>r.left+1&&q.top<r.bottom-1&&q.bottom>r.top+1})}).map(e=>e.closest('.k-card').className)";
+  const bad = [], tabs = async e => { const out = []; for (let i = 0; i < 5; i++) { await ev(`document.querySelectorAll('.hm-views button')[${i}].click()`); out.push(await ev(e)); } return out; };
   for (const size of [[390, 844], [375, 667], [360, 740], [320, 568]]) {
     reset();
     await open(size);
     await done();
-    const tall = await ev("document.querySelector('.dash .gy .dw-h').offsetHeight");
+    const was = await tabs(heads);
     hung = new Set(MAIN);
     await open(size, { keep: true, more: FAST });
     await done();
-    for (const num of ['1.5', '2']) {
-      const g = await ev(geo);
-      if (!(g.shown && g.old && g.num === num && g.gap >= 0 && g.gap2 >= 0 && g.tall === tall && g.out <= 0)) bad.push(`${size.join('×')} ${JSON.stringify(g)}`);
-      if (num === '1.5') { await ev("document.querySelector('.hg-water').click()"); await until("document.querySelector('.hg-water>span').textContent==='2'", '点了就变'); }
-    }
+    const now = await tabs(heads), over = (await tabs(cross)).flat();
+    if (JSON.stringify(now) !== JSON.stringify(was) || over.length) bad.push(`${size.join('×')} 高 ${JSON.stringify(was)} → ${JSON.stringify(now)}，叠着 ${over}`);
   }
   assert.deepEqual(bad, []);
 });
@@ -471,9 +471,10 @@ test('/api/week 第一次没读到：过一会儿自己再试，几点练补上'
   broken = new Set(['/api/week']);
   await open(SIZES[0], { more: FAST });
   await done();
-  assert.doesNotMatch(await text('.hg-next'), /13:00/);
+  assert.doesNotMatch(await text('.hm-gym'), /13:00/);
   broken = new Set();
-  await until("/13:00/.test(document.querySelector('.hg-next').innerText)", '几点练');
+  slow = { '/api/week': 400 }; // 比下一次练什么晚到，也要补上
+  await until("/13:00/.test(document.querySelector('.hm-gym').innerText)", '几点练');
 });
 
 test('只存首页用到的字段：体重记录、睡眠步数、教练的话、停练部位、备注、练习句子都不进本机；旧格式的存货清掉', { timeout: 60_000 }, async () => {
@@ -493,54 +494,42 @@ test('只存首页用到的字段：体重记录、睡眠步数、教练的话�
   await open(SIZES[0], { keep: true });
   await done();
   const all = await ev("Object.fromEntries(Object.entries({...localStorage}).filter(([k])=>k.startsWith('wb_last:')))"), dump = JSON.stringify(all).replace(/\\*"at\\*":\d+/g, ''); // 去掉存的时刻：那串数字里碰巧会有「333」
-  assert.deepEqual(Object.keys(all).filter(k => !k.startsWith('wb_last:2:')), [], '旧格式的');
+  assert.deepEqual(Object.keys(all).filter(k => !k.startsWith('wb_last:3:')), [], '旧格式的');
   for (const x of [PRIV, '77.7', '444', '5555', '333', '99']) assert.ok(!dump.includes(x), `本机里有 ${x}`);
   const keys = async u => Object.keys(await stored(u)).sort();
-  assert.deepEqual([await keys('/api/body'), Object.keys((await stored('/api/body')).rings), Object.keys((await stored('/api/body')).goal).sort()], [['goal', 'lost', 'progress', 'rings'], ['water'], ['hi', 'lo']]);
-  assert.deepEqual(await keys('/api/gym/next'), ['coach', 'day', 'days', 'kind', 'title', 'week']);
+  assert.equal(await stored('/api/body'), null, '身体数据整份不进本机');
+  assert.deepEqual(await keys('/api/gym/next'), ['coach', 'day', 'days', 'kind', 'pairs', 'title', 'week']);
   assert.deepEqual(Object.keys((await stored('/api/gym/next')).coach).sort(), ['acute', 'cardio_min', 'mode']);
   assert.deepEqual((await stored('/api/log')).map(x => Object.keys(x).sort()), [['day', 'kind', 'start', 'title']]);
   assert.deepEqual(await stored('/api/french/today'), { cards: { length: 2 }, minutes: 5, done: 0, spoke: 12 });
-  assert.match(await text('.hg-goal'), /已减 1\.5 \/ 8–10 kg/, '画出来的和以前一样');
-  await ev("document.querySelector('.dl-r button:not(.dl-ck)').click()");
+  await ev("document.querySelector('.hm-act [aria-label=记一次体重]').click()");
+  assert.match(await ev("document.querySelector('.k-sheet').innerText"), /已经减了\s*1\.5 kg，目标 8 到 10 kg/, '减了多少、目标多少都还看得到');
+  await ev("document.querySelector('.k-sheet').close();document.querySelector('.hm-today .k-row-t').click()");
   const why = await ev('new Promise(r=>setTimeout(()=>r(document.querySelector("#modal").innerText),300))');
   assert.match(why, new RegExp('为什么这样排[^]*' + PRIV), '备注不存，点开照样看得到');
 });
 
-test('隔天再开不显示旧的「还有 N 天考试」和旧头条；跨了周，第 N 周和旧新闻也不显示', { timeout: 60_000 }, async () => {
+test('隔天再开不显示旧的「还有 N 天考试」和旧头条；跨了周，第 N 周也不显示', { timeout: 60_000 }, async () => {
   for (const [from, week] of [[TUE, true], [SUN, false]]) {
     reset();
     clock = from;
     api['/api/review'][0].days_left = 9;
     await open(SIZES[0]);
     await done();
-    assert.match(await text('.cr-foot'), /课程甲 还有 9 天考试/);
-    assert.match(await text('.dp-ai'), /第 3 周/);
+    assert.match(await text('.hm-study .k-card-h'), /课程甲 9 天后考/);
+    assert.match(await text('.ai'), /第 3 周/);
     clock += 24;
     lagAll = 2000;
     await open(SIZES[0], { keep: true });
     await sleep(300);
-    const inDom = s => ev(`document.querySelector('.dash ${s}')?.textContent??''`); // 旧的一半以上不作数时整页先等着，藏着的也不许有旧的
-    assert.doesNotMatch(await inDom('.dw-course'), /天考试|考试日期还没填/);
-    assert.match(await inDom('.dw-course'), /课程甲[\s\S]*先复习/, '做了几项照旧');
-    assert.equal(await inDom('.dw-radar .dw-b'), '');
-    assert.equal(/第 3 周/.test(await inDom('.dp-ai')), week, '第 N 周');
-    assert.equal(/编的新闻一/.test(await inDom('.dw-news')), week, '本周大事');
+    const inDom = s => ev(`document.querySelector('.hm ${s}')?.textContent??''`); // 藏着的也不许有旧的
+    assert.doesNotMatch(await inDom('.hm-study .k-card-h'), /天后考|考试日期还没填/);
+    assert.match(await inDom('.cr'), /课程甲\s*38%/, '做了多少照旧');
+    assert.equal(await inDom('.hm-radar .k-card-b'), '');
+    assert.equal(/第 3 周/.test(await inDom('.ai')), week, '第 N 周');
     await done();
-    assert.match(await text('.cr-foot'), /还有 9 天考试/);
+    assert.match(await text('.hm-study .k-card-h'), /9 天后考/);
   }
-});
-
-test('新闻还没到就点开：写「正在读」，到了自己换上', { timeout: 60_000 }, async () => {
-  reset();
-  slow = { '/api/weekly': 2500 };
-  await open(SIZES[0]);
-  await until("!document.querySelector('.dash').classList.contains('wait')", '先露出来');
-  await ev("document.querySelector('.dw-news').click()");
-  const box = "document.querySelector('#modal').innerText";
-  assert.match(await ev(box), /正在读/);
-  assert.doesNotMatch(await ev(box), /读不到|还没有/);
-  await until(`/编的新闻一/.test(${box})&&!/正在读/.test(${box})`, '到了换上');
 });
 
 test('快速输入：晚上、今晚、中午、凌晨、早上、下午都认得对，晚上 12 点是第二天 0 点', { timeout: 90_000 }, async () => {

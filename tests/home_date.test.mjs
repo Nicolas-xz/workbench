@@ -1,4 +1,4 @@
-// 手机主页顶栏：把「今天」固定成全年最长的那天，日期只占一行，不碰右边小图，也不压到「今天的计划」。
+// 手机主页顶栏：把「今天」固定成全年最长的那天，日期只占一行，不出屏，也不压到下面那排分格。
 // 自带静态服务和现编的日程，不用开测试服，也不看跑测试那天是星期几。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,18 +22,16 @@ const server = http.createServer((q, r) => {
 });
 
 const measure = () => {
-  const R = s => document.querySelector(s).getBoundingClientRect(), date = document.querySelector('.hd-date'), rg = document.createRange();
+  const date = document.querySelector('.hm .k-top h1'), rg = document.createRange();
   rg.selectNodeContents(date);
   const ink = [...rg.getClientRects()].filter(r => r.width && r.height);
   return {
     text: date.innerText.trim(), size: parseFloat(getComputedStyle(date).fontSize),
-    lines: new Set(ink.map(r => Math.round(r.bottom))).size, right: Math.max(...ink.map(r => r.right)), bottom: Math.max(...ink.map(r => r.bottom)),
-    clock: { top: R('.hd-clock').top, bottom: R('.hd-clock').bottom, width: R('.hd-clock').width }, art: R('.hd .jd-wrap').left,
-    need: R('.hd-l').height, floor: parseFloat(getComputedStyle(document.querySelector('.hd')).minHeight), plan: R('.dp-day').top,
+    lines: new Set(ink.map(r => Math.round(r.bottom))).size, right: Math.max(...ink.map(r => r.right)), bottom: Math.max(...ink.map(r => r.bottom)), views: document.querySelector('.hm-views').getBoundingClientRect().top,
   };
 };
 
-test('手机主页：全年最长的日期也只占一行，时钟不被计划卡压住', { timeout: 180_000 }, async t => {
+test('手机主页：全年最长的日期也只占一行，不出屏、不压到下面', { timeout: 180_000 }, async t => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   // 开一样登记一样：浏览器没起来、中途崩溃、超时，都会收掉，不吊着进程
   server.unref();
@@ -55,7 +53,7 @@ test('手机主页：全年最长的日期也只占一行，时钟不被计划�
   }` });
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 667, deviceScaleFactor: 1, mobile: true });
   await cdp.send('Page.navigate', { url: `${base}/#/` });
-  for (const end = Date.now() + 20_000; !await ev(`!!document.querySelector('.hd-date')?.textContent && !!document.querySelector('.dp-day .dl-r')`); await sleep(50)) assert.ok(Date.now() < end, '主页没画出来');
+  for (const end = Date.now() + 20_000; !await ev(`!!document.querySelector('.hm .k-top h1')?.textContent && !!document.querySelector('.hm-today .k-row')`); await sleep(50)) assert.ok(Date.now() < end, '主页没画出来');
   for (const [w, h] of [[375, 667], [390, 844]]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: true });
     await ev(buildSettleExpr(1500, 60));
@@ -63,12 +61,9 @@ test('手机主页：全年最长的日期也只占一行，时钟不被计划�
     seen.push(m.text);
     if (m.lines !== 1) bad.push(`${at}日期占了 ${m.lines} 行`);
     if (m.size < 14.5) bad.push(`${at}字号只有 ${m.size}px`);
-    if (m.right > m.art) bad.push(`${at}日期碰到右边小图 ${(m.right - m.art).toFixed(1)}px`);
-    if (!m.clock.width || m.clock.top < m.bottom - 3) bad.push(`${at}时钟不见了或和日期叠在一起`);
-    // 页面排满时顶栏会被挤到保底高度：内容比它高，时钟就会被计划卡压住
-    if (m.need > m.floor) bad.push(`${at}日期加时钟高 ${m.need.toFixed(1)}px，顶栏只保底 ${m.floor}px`);
-    if (m.clock.bottom > m.plan) bad.push(`${at}时钟被计划卡压住 ${(m.clock.bottom - m.plan).toFixed(1)}px`);
+    if (m.right > w - 16) bad.push(`${at}日期出屏 ${(m.right - w + 16).toFixed(1)}px`);
+    if (m.bottom > m.views) bad.push(`${at}日期压到分格 ${(m.bottom - m.views).toFixed(1)}px`);
   }
   assert.deepEqual(bad, []);
-  assert.deepEqual([...new Set(seen)], ['12 月 29 日 · 星期二']);
+  assert.deepEqual([...new Set(seen)], ['12 月 29 日 星期二']);
 });

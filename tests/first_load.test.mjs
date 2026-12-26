@@ -84,7 +84,8 @@ test('健身页：留着旧内容时正在保存，到点重试不重画；存�
 });
 
 // ---------- getJson ----------
-const ask = opt => ev(`import('/ui.js').then(({getJson})=>{window.__r='还在等';getJson('/api/stuck'${opt}).then(()=>__r='回了',e=>__r=e.name)})`);
+// 首页的 HTML 可能还没解析完：ui.js 一载入就找 #scrim，先等文档解析完（真页面里脚本是 module，本来就在解析后跑）
+const ask = async opt => { await until("location.href!=='about:blank'&&document.readyState!=='loading'", '文档解析完'); return ev(`import('/ui.js').then(({getJson})=>{window.__r='还在等';getJson('/api/stuck'${opt}).then(()=>__r='回了',e=>__r=e.name)})`); };
 test('getJson：29 秒还在等，30 秒没回音才按失败处理', { timeout: 30_000 }, async () => {
   await open('/', { '/api/stuck': Infinity });
   await ask('');

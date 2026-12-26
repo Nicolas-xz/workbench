@@ -12,6 +12,8 @@
 <noscript><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Inter:wght@200..900&display=swap" rel="stylesheet"></noscript>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/lesson.css">
+<link rel="stylesheet" href="/fonts/kit.css">
+<link rel="stylesheet" href="/kit.css">
 <link rel="stylesheet" href="/home.css">
 <link rel="stylesheet" href="/learn.css">
 <link rel="stylesheet" href="/week.css">
@@ -31,13 +33,14 @@
 <link rel="modulepreload" href="/calendar.js">
 <link rel="modulepreload" href="/plan.js">
 <link rel="modulepreload" href="/golinks.js">
-<link rel="modulepreload" href="/cards.js">
-<link rel="modulepreload" href="/home-art.js">
-<link rel="modulepreload" href="/jelly-day.js">
 <link rel="modulepreload" href="/radar.js">
+<link rel="modulepreload" href="/kit.js">
+<link rel="modulepreload" href="/figure.js">
+<link rel="modulepreload" href="/body-paths.js">
 <link rel="icon" href="data:,">
 </head>
 <body>
+<script>if (/^(#\/?)?$/.test(location.hash)) document.body.dataset.m = 'today';</script><!-- 主页的外壳是左边一栏，第一眼就摆好，不等 app.js -->
 <div class="main">
   <!-- 外壳：电脑上是顶上一行（左当前页标题和日期、中间胶囊导航），≥1024 左边再有一条玻璃窄轨放次要入口；手机上导航是底部标签栏 -->
   <header class="shell" aria-label="功能">
@@ -49,13 +52,14 @@
       <a href="#/gym" data-r="gym" style="--c:var(--m-gym)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg></span><span>健身</span></a>
       <a href="#/learn" data-r="learn" style="--c:var(--m-ai)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8zM19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg></span><span>学习</span></a>
       <a class="m-only" href="#/french" data-r="french" style="--c:var(--m-fr)"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><span>法语</span></a>
+      <button class="m-only" type="button" data-r="more" aria-haspopup="dialog" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></span><span>更多</span></button>
     </nav>
-    <!-- 窄轨放在 #tools 里：≥1024 它固定在左边；更窄时 display:contents，里面的入口回到顶栏右边（问 Claude 由 chat.js 放进来） -->
+    <!-- 窄轨放在 #tools 里：≥1024 它固定在左边；更窄时 display:contents，里面的入口回到顶栏右边（问 Claude 由 chat.js 放进来）。手机上都收进「更多」 -->
     <div class="tools" id="tools"><aside class="rail glass" id="rail" aria-label="工具">
       <a class="rl-home" href="#/" aria-label="主页"><b></b></a>
-      <a class="rl-btn rl-code" href="#/code" aria-label="编码课"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5"/></svg></a>
-      <a class="rl-btn rl-fr" href="#/french" aria-label="法语"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></a>
-      <a class="rl-btn rl-radar" href="#/radar" aria-label="前沿"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 12l5-5"/></svg></a>
+      <a class="rl-btn rl-code" href="#/code" aria-label="编码课"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5"/></svg><span class="rl-l">编码课</span></a>
+      <a class="rl-btn rl-fr" href="#/french" aria-label="法语"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span class="rl-l">法语</span></a>
+      <a class="rl-btn rl-radar" href="#/radar" aria-label="前沿"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 12l5-5"/></svg><span class="rl-l">前沿</span></a>
       <i class="sp"></i>
       <span class="sync" id="sync" role="status"><i></i><span>OBSIDIAN</span><b>读取中</b></span>
     </aside></div>

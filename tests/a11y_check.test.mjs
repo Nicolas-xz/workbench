@@ -70,7 +70,7 @@ test('测试服重定向到 8790 也拒绝；重定向到别处算没查到', ()
 const FAKE = {
   // 都该算「没查到」
   ...Object.fromEntries(Object.entries(MISSED).map(([k, [html]]) => ['#/' + k, html])),
-  '#/home-radar': '<h1>主页</h1><div class="dw-dim">\n  读不到前沿雷达</div>',
+  '#/home-radar': '<h1>主页</h1><div class="k-state error"><p>\n  读不到前沿，稍后会自动再试</p></div>',
   '#/blank': '',
   '#/axe-broken': '<h1>axe 跑到一半抛错</h1>',
   '#/turns-bad': '<h1>axe 跑的时候变成错误提示</h1>',
@@ -102,7 +102,7 @@ const AXE = `globalThis.axe = { run: async () => {
   const h = location.hash, name = 'label-content-name-mismatch', v = (id, ...t) => ({ id, impact: 'serious', nodes: t.map(x => ({ target: [x] })) });
   if (h === '#/axe-broken') throw new Error('假 axe 坏了');
   if (h === '#/turns-bad') document.querySelector('#app').innerHTML = '<div class="r-err-box">这一块读坏了</div>';
-  return { violations: { '#/gym': [v(name, '.hg-water', '.not-listed'), v('color-contrast', '.gy-chart')], '#/known-only': [v(name, '.ai-net', '.hg-water', '.gy-chart')] }[h] || [] };
+  return { violations: { '#/gym': [v(name, '.gy-chart', '.not-listed'), v('color-contrast', '.gy-chart')], '#/known-only': [v(name, '.gy-chart')] }[h] || [] };
 } };`;
 
 // 优先用 Chrome：下面切断外站域名后它不再外连；Edge 主进程会自己连微软，没有开关能关
@@ -182,16 +182,16 @@ if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.st
   };
 
   test('假页面里的文字和 web/pages/ 的原文一致', () => {
-    for (const [f, ...words] of [...WORDS, ['today.js', '读不到前沿雷达'], ['review.js', '没读到 课程权重.md，先按有清单的课列出来'],
+    for (const [f, ...words] of [...WORDS, ['today.js', '`读不到${what}，稍后会自动再试`', "late('前沿')"], ['review.js', '没读到 课程权重.md，先按有清单的课列出来'],
       ['../radar.js', '<div class="r-ov" data-state="ready">', '<div class="r-stage" data-state="ready">', 'data-open="'],
       ['radar.js', 'id="rReader"', 'id="rRdLabel"', 'id="rRdBody"', "className = 'r-err-box'", "className = 'r-det-loading'", '找不到该条目', '读取详情中…'],
-      ['today.js', "className: 'ai-net'", "className: 'hg-water'"], ['gym.js', "className: 'gy-chart'"]]) {
+      ['gym.js', "className: 'gy-chart'"]]) {
       const code = fs.readFileSync(new URL(`../web/pages/${f}`, import.meta.url), 'utf8');
       for (const w of words) assert.ok(code.includes(w), `${f} 里没有「${w}」了，检查脚本认的文字和这里都要跟着改`);
     }
   });
   for (const [k, [, why]] of Object.entries(MISSED)) test(`可选页写着「${why}」算没查到（${k}）`, () => isMissed('#/' + k, `页面写着「${why}」`));
-  test('首页前沿雷达卡读不到算没查到', () => isMissed('#/home-radar', '页面写着「读不到前沿雷达」'));
+  test('首页前沿雷达卡读不到算没查到', () => isMissed('#/home-radar', '页面写着「读不到前沿，稍后会自动再试」'));
   test('页面没渲染算没查到', () => isMissed('#/blank', '页面没渲染'));
   test('阅读层没打开算没查到', () => isMissed('#/radar 阅读层', '阅读层没打开'));
   test('领域页退回总览算没查到：总览的标记不能顶替', () => isMissed('#/radar?d=some', '领域页没画出来'));

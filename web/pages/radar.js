@@ -272,7 +272,10 @@ function renderDetailInto(container, item, { id: itemId = '', domain = null, spo
   article.append(body);
 }
 
-export async function render(root, alive, q) {
+// 只要阅读层（主页点一条）：不画雷达页，数据用主页手上那份，看过、收藏改了告诉它
+export const reader = (root, alive, embed) => render(root, alive, null, embed);
+
+export async function render(root, alive, q, embed = null) {
   const hashPath = location.hash.slice(1).split('?')[0];
   let deepLinkPending = q?.get('open') || (hashPath.startsWith('/radar/') ? hashPath.slice('/radar/'.length) : '') || null;
   let view = q?.get('d') || null; // null = 总览，否则是领域 id
@@ -342,7 +345,12 @@ export async function render(root, alive, q) {
         </button>
       </div>
     </dialog>`;
-  root.replaceChildren(host);
+  if (embed) {
+    host.classList.add('rx-embed');
+    host.querySelector('.r-mast').remove();
+    host.querySelector('#rView').remove();
+    root.append(host);
+  } else root.replaceChildren(host);
 
   const $ = s => host.querySelector(s);
   const dlg = $('#rReader');
@@ -374,6 +382,7 @@ export async function render(root, alive, q) {
   }
 
   async function loadDays() {
+    if (embed) return;
     const res = await fetchRadarJson('/api/radar/days');
     if (!alive()) return;
     if (res.ok && Array.isArray(res.data?.days)) {
@@ -386,6 +395,7 @@ export async function render(root, alive, q) {
   }
 
   function paintPage() {
+    if (embed) return embed.changed();
     const upd = $('#rUpdated');
     const label = data && !day ? updatedLabel(data) : null; // 以前的日子没有「过期」可说
     const text = loadErr
@@ -806,6 +816,13 @@ export async function render(root, alive, q) {
     document.removeEventListener('click', onDocNavClick, true);
     closeReader({ restoreFocus: false, skipHistory: true });
   });
+
+  if (embed) {
+    const set = d => { data = d; if (activeId) paintReader(); };
+    set(embed.data);
+    reopenFromHistory();
+    return { set, open: (id, trigger) => openDetail(id, { trigger }) };
+  }
 
   live(['radar'], () => {
     detailCache.clear();

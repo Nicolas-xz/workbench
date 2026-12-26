@@ -203,6 +203,32 @@ def test_summary_without_goal_is_json(tmp_path):
     s = body.summary(body.connect(tmp_path / "w.db"), make_cfg(tmp_path), START)
     assert s["goal"] is None and s["weights"] == []
     json.dumps(s)
+    assert s["last_weight_date"] is None  # 没设目标也有
+    assert "gym_minutes" not in s  # 主页用 /api/progress 的，这里不再多查一次库
+
+
+def test_last_weight_date_and_gym_minutes(tmp_path):
+    d, cfg = body.connect(tmp_path / "w.db"), make_cfg(tmp_path)
+    def workout(day, name, secs, clock="18:00:00"):
+        t = f"{day}T{clock}+01:00"
+        with d:
+            d.execute("INSERT INTO health_workouts VALUES(?,?,?,?,?,?,?)", (f"{day}{name}{clock}", name, t, t, secs, 1, 100))
+    lift, func = "Traditional Strength Training", "Functional Strength Training"
+    workout("2026-11-08", lift, 3600)  # 八天前，不算
+    workout("2026-11-09", lift, 3000)
+    workout("2026-11-12", lift, 1800, "00:10:00")  # 半夜的按当地日期，不挪到前一天
+    workout("2026-11-12", func, 1230)
+    workout("2026-11-13", "Outdoor Walk", 3600)
+    workout("2026-11-13", "Table Tennis", 3600)
+    workout("2026-11-14", lift, None)  # 没记时长的不猜
+    want = [{"date": "2026-11-09", "min": 50}, {"date": "2026-11-12", "min": 50}]
+    body.log_weight(d, START - timedelta(days=3), 84.0)
+    for goal in (None, GOAL):  # 称在目标开始之前，设了目标也认
+        if goal:
+            body.set_goal(d, goal)
+        s = body.summary(d, cfg, START)
+        assert s["last_weight_date"] == "2026-11-12" and "gym_minutes" not in s
+    assert body.gym_minutes(d, START) == want  # 函数还在，/api/progress 用
 
 
 def test_summary_with_goal(tmp_path, db):

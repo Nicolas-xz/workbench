@@ -9,15 +9,15 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
-from datetime import datetime, timedelta
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from workbench import api, extras
+from workbench import api, extras, log
 
 ROOT = Path(__file__).resolve().parents[1]
 NO_NET = "测试模式下不连外网"
@@ -89,7 +89,7 @@ def get(url, body=None):
 
 
 @contextmanager
-def serve(home, proxy, test_mode=True):
+def serve(home, proxy, test_mode=True, start=("-m", "workbench")):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -97,9 +97,9 @@ def serve(home, proxy, test_mode=True):
     extra = {"HTTP_PROXY": addr, "HTTPS_PROXY": addr, "WORKBENCH_PORT": str(port)}
     if test_mode:
         extra["WORKBENCH_TEST_DIR"] = str(home / "bench")
-    log = open(home / "server.log", "w", encoding="utf-8")
-    p = subprocess.Popen([sys.executable, "-B", "-m", "workbench"], cwd=home / "bench", env=env_for(home, **extra),
-                         stdout=log, stderr=subprocess.STDOUT)
+    out = open(home / "server.log", "w", encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "-B", *start], cwd=home / "bench", env=env_for(home, **extra),
+                         stdout=out, stderr=subprocess.STDOUT)
     try:
         for _ in range(150):
             assert p.poll() is None, (home / "server.log").read_text(encoding="utf-8")
@@ -112,35 +112,63 @@ def serve(home, proxy, test_mode=True):
     finally:
         p.kill()
         p.wait()
-        log.close()
+        out.close()
 
 
-def wait_weekly(base):
-    """打开首页会在后台整理每周 AI 动态：等它有结果，才算「该连的都试过了」。"""
+def on_sunday(home):
+    """/api/suggestions 会在后台真去调 AI，但只在周日、改动记录够 3 天时：编 3 条记录，让服务以为今天是最近的周日。
+    它把失败吞掉不外传，所以在外面包一层，把整条原因写进 data/why.txt。其余照 python -m workbench 原样起。"""
+    day = date.today() - timedelta(days=(date.today().weekday() + 1) % 7)
+    with closing(log.connect(home / "bench" / "data" / "log.db")) as db:
+        for n in range(3):
+            log.add(db, "change", f"编的改动 {n}", day - timedelta(days=n))
+    return "-c", f"""
+import datetime, pathlib, runpy
+from workbench import judgment
+class Sunday(datetime.date):
+    @classmethod
+    def today(cls): return datetime.date({day.year}, {day.month}, {day.day})
+judgment.date, real = Sunday, judgment.generate
+def generate(*a, **k):
+    try: return real(*a, **k)
+    except Exception as e:
+        why = []
+        while e: why, e = [*why, repr(e)], e.__cause__ or e.__context__
+        pathlib.Path("data/why.tmp").write_text(" <- ".join(why), encoding="utf-8")
+        pathlib.Path("data/why.tmp").replace("data/why.txt")
+        raise
+judgment.generate = generate
+runpy.run_module("workbench", run_name="__main__")
+"""
+
+
+def wait_ai(home):
+    """等后台那次 AI 调用有了结果，才算「该连的都试过了」。"""
+    p = home / "bench" / "data" / "why.txt"
     for _ in range(150):
-        s = json.loads(get(base + "/api/weekly")[1])
-        if s["state"] not in ("working", "none"):
-            return s
+        if p.exists():
+            return p.read_text(encoding="utf-8")
         time.sleep(0.2)
-    pytest.fail("每周动态一直没有结果")
+    pytest.fail("后台的 AI 调用一直没有结果")
 
 
 def test_home_page_makes_no_outside_request(home, proxy):
     """守门：打开首页（和所有不带参数的读接口）对外请求 0 次、提醒推送 0 次、没有 500。去掉拦截这条会红。"""
-    with serve(home, proxy) as base:
+    with serve(home, proxy, start=on_sunday(home)) as base:
         assert get(base + "/")[0] == 200
         with _direct.open(base + "/") as r:  # 浏览器那一头也不许出去
             assert r.headers["Content-Security-Policy"].startswith("default-src 'self' ") and "http" not in r.headers["Content-Security-Policy"]
             assert r.headers["Permissions-Policy"] == "microphone=()"  # Edge 的语音识别会把录音发给微软，CSP 管不到
         paths = [p for p, ops in json.loads(get(base + "/openapi.json")[1])["paths"].items()
                  if "get" in ops and p != "/api/events" and not any(a["required"] for a in ops["get"].get("parameters", []))]
-        assert "/api/weekly" in paths and len(paths) > 15
+        assert "/api/suggestions" in paths and len(paths) > 15
         bad = {p: r for p in paths if (r := get(base + p))[0] == 500}
-        week = wait_weekly(base)
+        why = wait_ai(home)
         time.sleep(1)
     assert proxy.hits == []
     assert not bad
-    assert week["state"] == "error" and NO_NET in week["error"]
+    assert NO_NET in why
+    assert "APIConnectionError" in why  # 真走到联网那步才被拦；提前返回同一句话不算
     assert not (home / "user" / "备份").exists()
 
 
@@ -195,12 +223,12 @@ def test_fake_receiver_really_catches_normal_mode(home, proxy):
     """对照：同样的数据和假密钥，不开测试模式，假接收端收得到——上一条的 0 才算数。也说明默认是关的。"""
     if datetime.now().strftime("%H:%M") >= "23:56":
         pytest.skip("快到零点，编的日程落在明天")
-    with serve(home, proxy, test_mode=False) as base:
-        get(base + "/api/weekly")
-        wait_weekly(base)
+    with serve(home, proxy, test_mode=False, start=on_sunday(home)) as base:
+        get(base + "/api/suggestions")
+        wait_ai(home)
         v = json.loads(get(base + "/api/version")[1])
     hosts = " ".join(proxy.hits)
-    assert "github.com" in hosts and "api.day.app" in hosts
+    assert "api.anthropic.com" in hosts and "api.day.app" in hosts
     assert v["test_mode"] is False
 
 

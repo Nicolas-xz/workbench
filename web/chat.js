@@ -15,7 +15,7 @@ try { msgs = JSON.parse(sessionStorage.getItem(KEY)) || []; } catch { /* 隐私�
 const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(msgs)); } catch { /* 存不了也不影响这次对话 */ } };
 
 const fab = el('button', null, { type: 'button', className: 'chat-fab', ariaLabel: '问 Claude' });
-fab.innerHTML = BUBBLE + '<span class="fab-l">Claude</span>'; // 手机底栏第六格的字
+fab.innerHTML = BUBBLE + '<span class="rl-l">问 Claude</span>';
 const panel = el('section', null, { className: 'chat', ariaLabel: '问 Claude', hidden: true });
 const head = el('header');
 const clear = el('button', '清空', { type: 'button', className: 'btn ghost' });
@@ -36,7 +36,7 @@ const send = el('button', null, { type: 'submit', className: 'btn primary send',
 send.innerHTML = UP;
 form.append(input, mic, send);
 panel.append(head, list, form);
-// 按钮放进窄轨（编码课下面、同步点上面）：≥1024 在左边窄轨里，768–1023 回到顶栏右边，手机上 CSS 把它挪到底部标签栏最右格
+// 按钮放进窄轨（编码课下面、同步点上面）：≥1024 在左边窄轨里，768–1023 回到顶栏右边；手机上不露，从底栏「更多」里打开
 document.querySelector('#rail .sp').before(fab);
 document.body.append(panel);
 
@@ -217,8 +217,10 @@ const toggle = on => {
   if (on) { draw(); if (matchMedia('(pointer:fine)').matches) input.focus(); loadMem(); loadSugg(); }
 };
 fab.onclick = () => toggle(true);
-close.onclick = () => toggle(false);
-addEventListener('keydown', e => { if (e.key === 'Escape' && !panel.hidden) toggle(false); });
+// 手机上按钮不露，焦点回到打开它的「更多」
+const shut = () => { toggle(false); (fab.checkVisibility() ? fab : document.querySelector('#side [data-r=more]')).focus(); };
+close.onclick = shut;
+addEventListener('keydown', e => { if (e.key === 'Escape' && !panel.hidden) shut(); });
 
 // 语音：Edge / Chrome 自带的识别。点一下开始，停下来想也不断；再点一下停，字留在框里，自己看过再按发送（2026-11-25 用户：停顿就自动发出去不对）
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;

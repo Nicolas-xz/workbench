@@ -32,8 +32,8 @@ const SIZES = [
 
 const run = root => `axe.run(${root}, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }).then(r =>
   r.violations.map(v => ({ id: v.id, impact: v.impact, at: v.nodes.map(x => x.target.join(' ')) })))`;
-// 看过、判为误报的：这几个是整块可点的数据卡（圈、图、数字），里面的字是数据不是按钮名，aria-label 说点了去哪（WCAG 2.5.3 管的是「看得见的标签」）
-const KNOWN = { "label-content-name-mismatch": [".ai-net", ".hg-water", ".gy-chart"] };
+// 看过、判为误报的：整块可点的数据图，里面的字是数据不是按钮名，aria-label 说点了去哪（WCAG 2.5.3 管的是「看得见的标签」）
+const KNOWN = { "label-content-name-mismatch": [".gy-chart"] };
 const known = (id, t) => (KNOWN[id] || []).some(c => t.split(/[ >]/).pop().includes(c));
 
 let failed = 0, missed = 0;

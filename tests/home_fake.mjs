@@ -18,7 +18,6 @@ export function homeApi() {
     '/api/gym/next': { day: day(1), kind: 'J2', title: '背', days: [{ kind: 'J2', name: '背' }], week: { done: 1, n: 4 } },
     '/api/french/stats': { stats: { rate7: 3.2, rate7_prev: 4, rules: [{ regle: 'x', fr: 'Exemple', zh: '例子', en: 'Example', total: 3 }] }, daily: [-6, -5, -4, -3, -2, -1, 0].map(k => ({ date: day(k), fautes: 4 + k % 3 })) },
     '/api/french/today': { cards: [1, 2, 3], minutes: 5, done: 0, spoke: 12 },
-    '/api/weekly': { state: 'ready', data: { week: '2026-W10', news: { items: ['编的新闻一', '编的新闻二', '编的新闻三'].map(title => ({ title })) } } },
     '/api/radar/domains': { top: null, domains: ['ai_product', 'creator', 'learning', 'pkm', 'workbench', 'ui_design', 'quant'].map((id, n) => ({ id, items: [1, 2, 3].slice(n % 3).map(k => item(id, k)) })) },
   };
 }
@@ -46,7 +45,7 @@ export function pagesApi() {
 
 // 地址 → 只有这一页画好了才看得到的中文（不拿导航、标题里的字）、一定还在的法语
 export const PAGES = [
-  ['#/', '编的新闻一', ''], ['#/week', '阅读', ''], ['#/review', '编的一条复习', ''], ['#/gym', '下一次训练', ''], ['#/gym/train', '高位下拉', 'Tirage'], ['#/learn', '编的第一课', ''], ['#/radar', '编的头条', ''],
+  ['#/', '做完 0 / 4', ''], ['#/week', '阅读', ''], ['#/review', '编的一条复习', ''], ['#/gym', '下一次训练', ''], ['#/gym/train', '高位下拉', 'Tirage'], ['#/learn', '编的第一课', ''], ['#/radar', '编的头条', ''],
   ['#/french', '在健身房', 'Tu fais encore beaucoup de séries ?'], ['#/code', '编的第一课', ''], ['#/code?id=1-01', '编的讲解', 'une variable'],
   ...local.PAGES,
 ];

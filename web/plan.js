@@ -9,12 +9,14 @@ export const load = (url, opt) => getJson(url, opt).catch(() => null);
 export async function post(url, body) {
   const r = await postJson(url, body).catch(() => null);
   if (!r) throw new Error('连不上工作台，稍后再试');
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || '没改成，稍后再试');
+  if (r.ok) return;
+  const why = (await r.json().catch(() => null))?.detail; // 填的数不合格时后端回的是一张单子，不是一句话
+  throw new Error(why && typeof why === 'string' ? why : '没改成，稍后再试');
 }
 
 // 上次的内容：存本机浏览器，一个接口一份，带时间和日期（day 用发请求那一刻的）。坏了、放不下都当没有。
 // 存的格式变了就把版本号加一：别的版本的存货一打开就清掉
-const KEPT = 'wb_last:', KEEP = KEPT + '2:';
+const KEPT = 'wb_last:', KEEP = KEPT + '3:';
 try { for (const k of Object.keys(localStorage)) if (k.startsWith(KEPT) && !k.startsWith(KEEP)) localStorage.removeItem(k); } catch { /* 存不了就算了 */ }
 export function drop(url) { try { localStorage.removeItem(KEEP + url); } catch { /* 存不了就算了 */ } }
 export function keep(url, data, day) {
@@ -45,12 +47,15 @@ async function gymDetail(day) {
     el('span', '怎么算做完', { className: 'lbl' }), el('p', `${g.pairs.length} 组动作每组都在「开始训练」页记下重量和次数并保存`)];
 }
 
-// after：写完之后重读（日程、完成记录）并重画。主页自己排写的先后，给 write 代替它；marked：打勾记上了，重读之前先改画面
-export function kit({ getWeek, weights, after, write = async job => { await job(); await after(); }, marked = () => {} }) {
-  const setDone = (day, row, on, note) => write(async () => {
-    await post('/api/log/done', { day: day.date, start: row[0], title: row[2], done: on, note });
-    marked(day, row, on);
-  });
+// after：写完之后重读（日程、完成记录）并重画。主页自己排写的先后，给 write 代替它；marking：点下去就叫一声，它回一个函数，写完再告诉它成没成
+export function kit({ getWeek, weights, after, write = async job => { await job(); await after(); }, marking = () => () => {} }) {
+  const setDone = (day, row, on, note) => {
+    const told = marking(day, row, on);
+    return write(async () => {
+      try { await post('/api/log/done', { day: day.date, start: row[0], title: row[2], done: on, note }); } catch (e) { told(false); throw e; }
+      told(true);
+    });
+  };
   const onEdit = op => write(() => post('/api/schedule/edit', op));
   const onMove = (d, row, to, s, e) => onEdit({ op: 'move', day: d.date, start: row[0], title: row[2], to_day: to, to_start: s, to_end: row[1] ? e : '' });
   const links = row => goLinks(row, { weights });

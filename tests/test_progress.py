@@ -36,8 +36,10 @@ def test_gym_weeks_counts_sessions_per_monday(tmp_path):
     db = store.connect(tmp_path / "w.db")
     for d, k in (("2026-11-24", "d1"), ("2026-11-26", "d2"), ("2026-11-12", "d1")):
         store.save_session(db, date.fromisoformat(d), k, False, [store.SetLog("bench", 1, 40, 8, False)])
-    w = progress.gym_weeks(db, date(2026, 11, 27), weeks=3)
-    assert w == [{"week": "2026-11-09", "n": 1}, {"week": "2026-11-16", "n": 0}, {"week": "2026-11-23", "n": 2}]
+    mins = [{"date": "2026-11-24", "min": 50}, {"date": "2026-11-26", "min": 61}]
+    w = progress.gym_weeks(db, date(2026, 11, 27), 3, mins)  # 第三个位置是几周，老的调用不变
+    # 练了但没记时长的那周是 None，没练的才是 0
+    assert w == [{"week": "2026-11-09", "n": 1, "min": None}, {"week": "2026-11-16", "n": 0, "min": 0}, {"week": "2026-11-23", "n": 2, "min": 111}]
 
 
 def test_progress_api_has_no_health_after_apple_watch_removed(tmp_path, monkeypatch):

@@ -1,4 +1,5 @@
 // 标签页开着过夜：顶栏标题下面的日期自己换天，不用切页。
+// 电脑上主页把顶栏藏了（主页自己的换天见 home_real.test.mjs），所以在周计划页上验。
 // 自带静态服务和假钟（时间和 setInterval 都由测试拨），不用开测试服，也不真等。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,11 +8,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAllowedFontOrigins, installReadOnlyFetchGuard, launchHeadlessBrowser, sleep } from '../tools/browser_helper.mjs';
-import { homeApi } from './home_fake.mjs';
+import { pagesApi } from './home_fake.mjs';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
-const data = { ...homeApi(), '/api/version': { web: 'test' } };
+const data = pagesApi();
 const server = http.createServer((q, r) => {
   const p = new URL(q.url, 'http://x').pathname, f = path.join(WEB, p === '/' ? 'index.html' : p);
   if (p in data) return r.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data[p]));
@@ -58,13 +59,15 @@ test('开着过夜：顶栏日期自己换成当天', { timeout: 120_000 }, asyn
       await sleep(50);
     }
   };
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const open = async () => {
     const end = Date.now() + 20_000;
     // 空白页真落地了才去真页面，免得读到上一个子测试留下的旧页面
     await cdp.send('Page.navigate', { url: 'about:blank' });
     await until(`location.href === 'about:blank'`, end, '空白页没切过去');
-    await cdp.send('Page.navigate', { url: `${base}/#/` });
-    await until(`!!document.querySelector('#today-date .dt-l') && !!document.querySelector('.dp-day .dl-r')`, end, '主页没画出来');
+    await cdp.send('Page.navigate', { url: `${base}/#/week` });
+    await until(`!!document.querySelector('#today-date .dt-l') && !!document.querySelector('.wks-grid > *')`, end, '周计划页没画出来');
+    assert.ok(await ev(`document.querySelector('#today-date .dt-l').checkVisibility()`), '顶栏日期看不见，这条会空转');
     assert.deepEqual(await ev(READ), OLD);
   };
 

@@ -6,10 +6,10 @@ import os
 import re
 import sqlite3
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 import threading
 
-from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, testmode, vault_log, version, weekly
+from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, testmode, vault_log, version
 from workbench.config import load_config
 from workbench.gym import body, coach, plan, store
 from workbench.gym.rules import MUSCLES, REGIONS, load_exercises
@@ -82,7 +82,7 @@ async def blocked(request, e):
 
 @app.middleware("http")
 async def same_site_writes_only(request, call_next):
-    """别的网页能悄悄往 localhost 发 POST（撤销重排、重置练习、花钱刷周报）：浏览器标了跨站的写请求一律不收。
+    """别的网页能悄悄往 localhost 发 POST（撤销重排、重置练习、花钱调 AI）：浏览器标了跨站的写请求一律不收。
     自己的页面是 same-origin；MCP 和测试不走浏览器，不带这些头，照常。
     另外只认本机和 Tailscale 的主机名：DNS rebinding（恶意域名解析到 127.0.0.1）时 Host 是对方的域名，读写都不给。"""
     h = request.headers.get("host", "")
@@ -217,8 +217,9 @@ def api_review_weights():
 
 
 @app.get("/api/week")
-def api_week():
-    return week_view(load_config(), date.today())
+def api_week(back: int = Query(0, ge=0, le=6)):
+    """今天起 7 天；back：再往前带几天（主页的周条要本周已经过去的那几天）"""
+    return week_view(load_config(), date.today() - timedelta(days=back), 7 + back)
 
 
 class ToggleBody(BaseModel):
@@ -387,18 +388,6 @@ def api_chat(b: ChatBody):
     for kind in {pages.get(a["tool"], "log") for a in out["actions"]}:
         events.publish(kind)
     return {"reply": out["reply"], "actions": out["actions"]}  # calls/usage 只给评测，不给前端
-
-
-@app.get("/api/weekly")
-def api_weekly():
-    return weekly.auto(load_config())
-
-
-@app.post("/api/weekly/refresh")
-def api_weekly_refresh():
-    cfg = load_config()
-    weekly.start(cfg)
-    return weekly.state(cfg)
 
 
 if extras.local:
@@ -895,7 +884,7 @@ def api_gym_volume():
 @app.get("/api/progress")
 def api_progress():
     t = date.today()
-    return {"streak": progress.streak(_log_db(), t), "gym": progress.gym_weeks(_gym_db(), t)}
+    return {"streak": progress.streak(_log_db(), t), "gym": progress.gym_weeks(_gym_db(), t, minutes=body.gym_minutes(_body_db(), t, 56))}
 
 
 class SetBody(BaseModel):
