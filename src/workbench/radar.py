@@ -1693,11 +1693,10 @@ def stored_domain_items(db: sqlite3.Connection, domain: str) -> tuple[list[dict]
     return items, latest["day"], picked
 
 
-def x_shown_before(db: sqlite3.Connection, day: str) -> set[str]:
-    """day 之前在任何领域上过页面的 X 帖：推荐过就不再进候选。当天的不算，同一天重抓不会把自己去掉。"""
+def shown_before(db: sqlite3.Connection, day: str) -> set[str]:
+    """day 之前在任何领域上过页面的条目（GitHub 和 X）：推荐过就不再进候选。当天的不算，同一天重抓不会把自己去掉。"""
     return {r[0] for r in db.execute(
-        "SELECT DISTINCT e.item_id FROM domain_entries e JOIN items i ON i.id = e.item_id "
-        "WHERE i.source='x' AND e.shown_rank IS NOT NULL AND e.day < ?", (day,))}
+        "SELECT DISTINCT item_id FROM domain_entries WHERE shown_rank IS NOT NULL AND day < ?", (day,))}
 
 
 def record_domain_failure(db: sqlite3.Connection, domain: str, error: str, *, started_at: str) -> None:
