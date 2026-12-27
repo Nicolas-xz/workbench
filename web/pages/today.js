@@ -37,10 +37,10 @@ const go = (text, href) => k.link({ label: text, href });
 
 export async function render(root, alive) {
   // 重画时按钮会被换掉：焦点还给同一个位置的，它藏起来了就给后面第一个看得见的
-  const swap = (box, fn) => {
-    const at = document.activeElement, all = () => [...box.querySelectorAll('button, a, [tabindex]')], i = box.contains(at) ? all().indexOf(at) : -1;
+  const swap = (box, fn, to = box) => { // to：整张卡换掉时，换上去的那张
+    const at = document.activeElement, all = b => [...b.querySelectorAll('button, a, [tabindex]')], i = box.contains(at) ? all(box).indexOf(at) : -1;
     fn();
-    if (i >= 0 && !box.contains(document.activeElement)) (all().slice(i).find(x => x.checkVisibility()) || all().find(x => x.checkVisibility()))?.focus({ preventScroll: true });
+    if (i >= 0 && !to.contains(document.activeElement)) (all(to).slice(i).find(x => x.checkVisibility()) || all(to).find(x => x.checkVisibility()))?.focus({ preventScroll: true });
   };
   // 一张卡：外框建一次，之后只换里面。note 是标题旁边那句，stale 是「没更新到」
   const frame = (cls, area, title, { action, solid } = {}) => {
@@ -348,7 +348,17 @@ export async function render(root, alive) {
     const next = k.feedCard({ action: go('全部', '#/radar'), area: 'radar', items: [], ...opt });
     next.classList.add('hm-radar');
     next.querySelector('.k-card-h > :is(span, h2):last-of-type')?.after(radarP.stale);
-    swap(radarP.box, () => { radarP.box.replaceWith(next); });
+    // 抓榜时几秒推一次：没变的图接着用原来那个，不然每次都要重新量尺寸和底色，会闪一下。
+    // 没读完的和裂了的不接着用：它要是裂了，退回的是原来那条的头像
+    const olds = [...radarP.box.querySelectorAll('.k-art:has(img)')];
+    for (const a of next.querySelectorAll('.k-art:has(img)')) {
+      const lead = a.closest('.k-lead'), i = olds.findIndex(b => b.firstChild.complete && b.firstChild.naturalWidth && b.className === a.className && b.firstChild.src === a.firstChild.src && !b.closest('.k-lead') === !lead);
+      if (i < 0) continue;
+      const [b] = olds.splice(i, 1), was = b.closest('.k-lead');
+      if (lead) { lead.style.cssText = was.style.cssText; lead.className = was.className; }
+      a.replaceWith(b);
+    }
+    swap(radarP.box, () => { radarP.box.replaceWith(next); }, next);
     radarP.box = next;
   };
   radarP.put = () => putRadar({ state: 'loading' });
@@ -363,7 +373,10 @@ export async function render(root, alive) {
     const [, m, day] = d.date?.split('-') || [];
     putRadar({ items, when: !d.stale ? '今天' : m ? `${+m} 月 ${+day} 日的` : '以前的', state: items.length ? null : 'empty', message: d.stale ? '今天的还没整理出来' : '今天没有够好的', onOpen: (o, from) => openReader(o.id, from) });
     reader?.then(r => r.set(d), () => {});
-    if (at && !at.isConnected) radarP.box.querySelector('.k-lead')?.focus({ preventScroll: true });
+    if (at && !at.isConnected) { // 换了位置、改了名也跟着那一条；同一条在两个领域都有时先认原来那个领域
+      const field = b => b.querySelector('.k-field').textContent, same = [...radarP.box.querySelectorAll('[data-id]')].filter(b => b.dataset.id === at.dataset.id);
+      (same.find(b => field(b) === field(at)) || same[0])?.focus({ preventScroll: true });
+    }
     if (history.state?.radarModal) openReader(); // 刷新前讲解层开着：接着开
   });
   // 取不到就当没有，不挂全站「同步失败」

@@ -84,6 +84,8 @@ def check_config(path: Path = CONFIG, raw=_UNSET) -> list[dict]:
         out.append(_item("warn", "path", "config.json 的 db_path 所在的文件夹不存在"))
     if raw.get("french_scenes") and not french_daily.scenes_ok(raw["french_scenes"]):
         out.append(_item("warn", "bad", 'config.json 的 french_scenes 格式不对（要写成 [["法语", "中文"], …]），先用默认场景'))
+    if raw.get("radar_fetch_at") is not None and radar.parse_fetch_at(raw["radar_fetch_at"]) is None:
+        out.append(_item("warn", "bad", 'config.json 的 radar_fetch_at 格式不对（要写成 "08:30" 这样的 24 小时制钟点），先不显示下次抓取时间'))
     out += [_item("info", "off", f"没配 {k}：{why}") for k, why in CONFIG_OPTIONAL.items() if not raw.get(k)]
     return out
 

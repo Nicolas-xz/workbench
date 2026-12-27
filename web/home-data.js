@@ -27,7 +27,7 @@ const SLIM = {
   '/api/review/weights': xs => list(xs).map(x => pick(x, 'name code weight')),
   // 点开的讲解层先用这份画出标题和封面，正文另取
   '/api/radar/domains': d => ({ ...pick(d, 'date as_of top stale'), domains: list(d.domains).map(x => ({ ...pick(x, 'id name'),
-    items: list(x.items).map(i => pick(i, 'id domain rank source title one_liner desc pick_reason score metric spark handle author_name cover_kind cover_url cover_w cover_h avatar_url is_read is_saved')) })) }),
+    items: list(x.items).map(i => pick(i, 'id domain rank source title one_liner desc pick_reason score metric spark handle author_name cover_kind cover_url cover_w cover_h avatar_url is_read has_deep_dive url saved_to_topic queued_for_deep_dive tags lang rank_prev is_new streak_days posted_at')) })) }),
 };
 // 内容不对的回答：画的时候会抛错，那张卡写「读不到」
 export const BAD = Object.freeze({});

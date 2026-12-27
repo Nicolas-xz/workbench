@@ -74,7 +74,7 @@ if (routes.includes(DOMAIN)) {
   } catch (e) { noDomain = `领域接口拿不到（${e.message}）`; }
 }
 // 前沿页画好的标记：总览和领域页各认各的，领域写错会退回总览，不能互相顶替
-const radarMark = r => !/^#\/radar\b/.test(r) ? null : /[?&]d=/.test(r) ? [".r-stage", "领域页"] : [".r-ov", "总览"];
+const radarMark = r => !/^#\/radar\b/.test(r) ? null : /[?&]d=/.test(r) ? [".inside", "领域页"] : [".wall", "总览"];
 
 // 在页面里跑：说得出「为什么不能算查过」就返回原因，画好了返回空串
 const pageState = r => `(() => {
@@ -84,7 +84,7 @@ const pageState = r => `(() => {
   if (location.origin.toLowerCase() !== ${JSON.stringify(expectedOrigin)} || location.hash !== want) return '地址不对，实际是 ' + location.href;
   if (!app || !app.children.length || !seen(app)) return '页面没渲染';
   if (want !== '#/' && document.body.dataset.m === 'today') return '没有这一页，显示的是主页';
-  const box = [...app.querySelectorAll('${[".r-err-box", localExtra.EMPTY_BOX].filter(Boolean)}')].find(seen);
+  const box = [...app.querySelectorAll('${[".k-state.error", localExtra.EMPTY_BOX].filter(Boolean)}')].find(seen);
   if (box) return '页面写着「' + text(box) + '」';
   const own = el => [...el.childNodes].some(n => n.nodeType === 3 && /^\\s*读不到|还没读到过|稍后会自动再试|连不上工作台|第一次读取(中|还没完成)/.test(n.data));
   const err = [...app.querySelectorAll('*')].filter(own).find(el => seen(el) || el.matches('${localExtra.FOLDED_NOTE ?? ":not(*)"}')); // 放不下收起来的提示也算（可选页自己说是哪些）
@@ -94,12 +94,15 @@ const pageState = r => `(() => {
   return document.body.classList.contains('settled') ? '' : '10 秒了还没画完';
 })()`;
 const readerState = `(() => {
-  const d = document.querySelector('#rReader');
+  const d = document.querySelector('.pg-radar dialog.reader');
   if (!d?.open || !d.checkVisibility()) return '阅读层没打开';
-  if (/读取详情中/.test(d.querySelector('#rRdLabel')?.textContent)) return '详情没读完';
-  const err = d.querySelector('.r-err-box, .r-det-loading');
+  if (d.querySelector('.k-load')) return '详情没读完';
+  const err = d.querySelector('.k-state');
   if (err) return '阅读层写着「' + err.textContent.trim().slice(0, 60) + '」';
-  return d.querySelector('#rRdBody')?.textContent.trim() ? '' : '阅读层是空的';
+  const t = d.querySelector('.sheet .text')?.textContent.trim() || '';
+  if (!t) return '阅读层是空的';
+  if (/^(正在读这一条|这一条没读到)/.test(t)) return '阅读层写着「' + t.slice(0, 60) + '」';
+  return '';
 })()`;
 
 const { cdp, close } = await launchHeadlessBrowser("a11y-");
@@ -143,9 +146,9 @@ try {
       await sleep(3000); // 等数据回来、入场动画放完（动画中途的半透明会被当成对比度不够）
       await check(s, r, "document", pageState(r), 7000);
       if (hasReader(r) && !hit8790) {
-        await js("document.querySelector('#app [data-open]')?.click()").catch(() => {});
+        await js("document.querySelector('#app .pg-radar [data-id]')?.click()").catch(() => {});
         await sleep(1000); // 等阅读层的入场动画
-        await check(s, r + READER, "document.querySelector('#rReader')", readerState, 7000);
+        await check(s, r + READER, "document.querySelector('.pg-radar dialog.reader')", readerState, 7000);
       }
       if (hit8790) break sizes;
     }

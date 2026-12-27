@@ -153,6 +153,84 @@ def test_repo_named_sponsor_something_keeps_its_images():
         base + "ok.png", "https://github.com/acme/SponsorTool/raw/main/b.png"]
 
 
+def test_readme_skips_qr_wechat_group_and_donate_images():
+    md = """
+<img src="docs/wechat-group-qr.jpg" width="280" alt="WeChat QR">
+<img alt="微信交流群" src="docs/community.png">
+![扫码进群](docs/join.png)
+![打赏支持](docs/tip.jpg)
+![alipay](docs/alipay_code.png)
+![donate](docs/donate-me.png)
+![qr](docs/my_qrcode.png)
+![weixin](docs/weixin.jpg)
+![math](docs/sqrt.png)
+![qr](docs/WeChatQR.png)
+![ok](docs/demo.png)
+"""
+    assert radar_media.readme_image_urls(md, RAW + "README.md") == [
+        RAW + "docs/weixin.jpg",  # 「微信」单独出现不拦（2026-12-27 定）
+        RAW + "docs/sqrt.png",
+        RAW + "docs/demo.png",
+    ]
+
+
+def _kept(alt, path="docs/a1.png", repo="agent"):
+    base = f"https://raw.githubusercontent.com/acme/{repo}/main/"
+    return radar_media.readme_image_urls(f'<img alt="{alt}" src="{path}">', base + "README.md") == [base + path]
+
+
+@pytest.mark.parametrize("alt, path, repo", [
+    ("群晖 NAS 部署界面", "docs/a1.png", "agent"), ("群组管理", "docs/a1.png", "agent"), ("社群", "docs/a1.png", "agent"),
+    ("群聊机器人截图", "docs/a1.png", "agent"), ("集群架构", "docs/a1.png", "agent"), ("", "docs/群晖.png", "agent"),
+    ("增加群组", "docs/a1.png", "agent"), ("接入群晖", "docs/a1.png", "agent"), ("面向的用户群体", "docs/a1.png", "agent"),
+    ("微信读书笔记导出效果", "docs/demo.png", "agent"), ("微信小程序代码截图", "docs/a1.png", "agent"), ("增加微信支持", "docs/a1.png", "agent"),
+    ("WeChat integration", "docs/feature-wechat.png", "agent"), ("", "docs/wechat1.jpg", "agent"), ("", "docs/weixin.png", "agent"),
+    ("QR code generator demo", "docs/demo.png", "agent"), ("", "docs/sqrt.png", "agent"),
+    ("", "assets/wechat-bot.png", "wechat-bot"), ("", "assets/wechat.png", "wechat-bot"), ("WeChat Bot 界面", "docs/a1.png", "wechat-bot"),
+    ("", "docs/qrcode.png", "qrcode"), ("", "docs/donate-kit-home.png", "donate-kit"),
+])
+def test_readme_keeps_pictures_that_only_mention_wechat_groups_or_qr(alt, path, repo):
+    assert _kept(alt, path, repo)
+
+
+@pytest.mark.parametrize("alt, path, repo", [
+    ("", "docs/WeChatQR.png", "agent"), ("", "docs/qrcode2.png", "agent"), ("", "docs/my_qrcode.png", "agent"), ("", "docs/myqrcode.png", "agent"),
+    ("", "docs/qr.png", "agent"), ("QR Code", "docs/a1.png", "agent"), ("", "docs/%E4%BA%8C%E7%BB%B4%E7%A0%81.png", "agent"),
+    ("WeChat QR", "docs/wechat-group-qr.jpg", "agent"), ("", "docs/wechat_group.png", "agent"), ("", "docs/wechat-group-qr.jpg", "wechat-bot"),
+    ("", "docs/qq-group.jpg", "agent"), ("WeChat group", "docs/a1.png", "agent"), ("add me on WeChat", "docs/a1.png", "agent"),
+    ("加群", "docs/a1.png", "agent"), ("扫码进群", "docs/a1.png", "agent"), ("欢迎加入群聊", "docs/a1.png", "agent"), ("技术交流群", "docs/a1.png", "agent"),
+    ("群二维码", "docs/a1.png", "agent"), ("微信群", "docs/a1.png", "agent"), ("微信交流群", "docs/a1.png", "agent"), ("QQ群", "docs/a1.png", "agent"),
+    ("微信扫码关注", "docs/a1.png", "agent"), ("加我微信", "docs/a1.png", "agent"), ("微信加好友", "docs/a1.png", "agent"),
+    ("打赏支持", "docs/a1.png", "agent"), ("赞赏码", "docs/a1.png", "agent"), ("收款码", "docs/a1.png", "agent"),
+    ("", "docs/donation-qr.png", "agent"), ("", "docs/donate-me.png", "agent"), ("", "docs/alipay_code.png", "agent"), ("", "docs/wechatpay.jpg", "agent"),
+])
+def test_readme_skips_join_group_qr_and_tip_pictures(alt, path, repo):
+    assert not _kept(alt, path, repo)
+
+
+@pytest.mark.parametrize("src", [
+    "https://avatars.githubusercontent.com/u/1?v=4", "https://avatars1.githubusercontent.com/u/1?s=800&v=4",
+    "https://github.com/acme.png", "https://github.com/acme.png?size=800", "https://www.github.com/acme.png",
+    "https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1?v=4&h=600",
+])
+def test_readme_skips_github_avatars(src):
+    md = f"![me]({src})\n![ok](ok.png)\n![shot](https://github.com/acme/agent/raw/main/acme.png)"
+    assert radar_media.readme_image_urls(md, RAW + "README.md") == [RAW + "ok.png", "https://github.com/acme/agent/raw/main/acme.png"]
+
+
+def test_repo_named_wechat_keeps_its_normal_images():
+    base = "https://raw.githubusercontent.com/acme/wechat-helper/main/"
+    md = (
+        "![wechat-helper preview](docs/demo.png)\n"
+        '<img src="docs/wechat-group-qr.jpg" width="280" alt="WeChat QR">\n'
+        "![abs](https://github.com/acme/wechat-helper/blob/main/docs/arch.png)\n"
+    )
+    assert radar_media.readme_image_urls(md, base + "README.md") == [
+        base + "docs/demo.png",
+        "https://github.com/acme/wechat-helper/raw/main/docs/arch.png",
+    ]
+
+
 def test_social_preview_ignores_auto_generated_card():
     custom = '<head><meta property="og:image" content="https://repository-images.githubusercontent.com/1/abc" /></head>'
     auto = '<meta content="https://opengraph.githubassets.com/abc/acme/agent" property="og:image">'
@@ -489,7 +567,7 @@ class _Handler(BaseHTTPRequestHandler):
 
             targets = {"/to-evil": f"https://evil.test:{port}/hop/0", "/to-loopback": f"https://127.0.0.1:{port}/hop/0",
                        "/to-mapped": f"https://[::ffff:127.0.0.1]:{port}/hop/0", "/to-localhost": f"https://localhost:{port}/hop/0",
-                       "/to-http": f"http://img.test:{port}/hop/0"}
+                       "/to-http": f"http://img.test:{port}/hop/0", "/to-avatar": f"https://avatars.githubusercontent.com:{port}/pic/a.png"}
             if p in targets:
                 return self._go(targets[p])
             if p == "/drip-body":  # 头很快，正文每 0.1 秒一个字节
@@ -562,6 +640,15 @@ def test_redirects_counted_in_total_3_ok_4_and_loop_rejected(local_net):
             radar_media.http_get(local_net.base + path)
         if path != "/hop/4":
             assert len(local_net.hosts) == 4, path  # 第一次 + 3 次跳转，第 4 次跳转不再发请求
+
+
+def test_readme_picture_that_redirects_to_an_avatar_is_refused_but_avatars_still_download(local_net):
+    local_net.dns["avatars.githubusercontent.com"] = [PUBLIC_IP]
+    assert radar_media.http_get(local_net.base + "/to-avatar") == png()  # 取头像本身照旧
+    local_net.connected.clear()
+    with pytest.raises(radar_media.MediaError, match="头像"):
+        radar_media.http_get(local_net.base + "/to-avatar", avatar_ok=False)
+    assert [h for _, h in local_net.connected] == ["img.test"]  # 认出来就不去取
 
 
 def test_redirect_to_http_rejected(local_net):
@@ -1082,9 +1169,12 @@ def test_chinese_named_readme_image_is_really_downloaded(local_net):
     ("# ", "sponsor", ""),
     ("", "<h1>", ""),
     ("", "# a\n", ""),
+    ("![", "微信 ", "](a.png)"),
+    ("![](", "wechat", ")"),
+    ("![", "加我 qr ", "](a.png)"),
 ], ids=["rel", "rel-spaces", "img-same-line", "most-images", "img-link-open", "img-open", "img-src-open", "md-img-open", "md-url-open", "md-long-url",
         "md-title-open", "a-open", "a-closed-at-end", "many-ads", "comment-open", "fence-open", "long-title",
-        "long-title-text", "h1-open", "many-titles"])
+        "long-title-text", "h1-open", "many-titles", "alt-wechat", "path-wechat", "alt-qr"])
 def test_any_1mb_readme_is_handled_in_2_seconds(head, unit, tail):
     room = radar_media.TEXT_MAX_BYTES - len("![ok](ok.png)\n\n" + head + tail)
     md = "![ok](ok.png)\n\n" + head + (unit * (room // len(unit) + 1))[:room] + tail

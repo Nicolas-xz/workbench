@@ -45,9 +45,10 @@ if (routes.some(r => /^#\/map/.test(r))) { console.error("不检查 #/map"); pro
 await probeWorkbench(base);
 
 // 量雷达总览时问接口今天有几个领域；顺带多量一个单领域页（第一个有内容的）
-const radarDomains = routes.includes("#/radar")
-  ? await fetch(new URL("/api/radar/domains", base), { redirect: "manual" }).then(r => (r.ok ? r.json() : null)).then(d => d?.domains ?? null, () => null)
+const radarApi = routes.includes("#/radar")
+  ? await fetch(new URL("/api/radar/domains", base), { redirect: "manual" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
   : null;
+const radarDomains = radarApi?.domains ?? null;
 if (radarDomains?.length) routes.push(`#/radar?d=${(radarDomains.find(d => d.items.length) ?? radarDomains[0]).id}`);
 
 // 真 iPhone Safari 带工具栏时看得见的只有约 660–750 高：除了 390×844 再量三种矮手机；雷达页额外查 1912×914 与 1920×1080 大屏首屏；量化页额外查 1181×800（刚过窄电脑断点）和 900×768
@@ -72,12 +73,19 @@ const SIZES = [
 const SETTLE_MS = Math.max(0, Number(process.env.ONE_SCREEN_SETTLE_MS || 2500));
 const RENDER_WAIT_MS = Math.max(500, Number(process.env.ONE_SCREEN_RENDER_WAIT_MS || 5000));
 
-// 总览首屏要整张露出几张领域卡（张数从接口来，不看页面上有几张）；读不到接口就判不过
+// 前沿总览首屏完整性检查：有内容的领域都有卡、不左右越界、首屏无半张卡（比首屏高的也不放过）、首屏至少整张露出 RADAR_MIN 那么多张
+// 数是在编的数据（tests/radar_rig.mjs）上量的页面真实张数，cards 连封面、「每天几条」一起数，domains 只数领域卡。
+// 电脑：封面占第一排，第二排是「每天几条」和领域卡，两排正好排满：1366、1440 宽放得下 2 张领域卡（共 4 张），1912、1920 宽放得下 3 张（共 5 张）；
+// 手机：一列往下排，第一屏正好放封面和「每天几条」2 张，领域卡从下一屏整张开始，所以是 0
+const RADAR_MIN = { "1366x768": [4, 2], "1440x900": [4, 2], "1912x914": [5, 3], "1920x1080": [5, 3], "390x844": [2, 0] };
 function radarFirstScreen(hash, { width, height }) {
   if (hash !== "#/radar") return null;
-  const total = radarDomains ? radarDomains.length : -1;
-  const full = { "1440x900": 3, "1366x768": 3, "390x844": 1, "1912x914": total, "1920x1080": total }[`${width}x${height}`] ?? 0;
-  return { total, full: Math.min(full, Math.max(total, 0)) };
+  if (!radarDomains) return { total: -1, expectedDomains: -1, min: [0, 0] };
+  const all = radarDomains.flatMap(d => d.items || []);
+  const byScore = (a, b) => (b?.score ?? -1) - (a?.score ?? -1);
+  const leadId = (radarApi?.top?.id && all.some(x => x.id === radarApi.top.id) ? radarApi.top.id : [...all].sort(byScore)[0]?.id) || null;
+  const expectedDomains = radarDomains.filter(d => (d.items || []).some(it => it.id !== leadId)).length;
+  return { total: radarDomains.length, expectedDomains, min: RADAR_MIN[`${width}x${height}`] ?? [0, 0] };
 }
 
 // 在页面里跑：校验路由、failNote 错误提示、#app 渲染以及一屏边界（空数组 = 一屏）
@@ -114,14 +122,33 @@ function buildMeasureExpr(expectedHash, width, radar = null) {
     if (se.scrollWidth > W + 2) out.push('整页横向溢出 ' + (se.scrollWidth - W) + 'px');
     const radar = ${JSON.stringify(radar)};
     if (radar) {
-      const cards = [...document.querySelectorAll('#app .rx .r-ov .r-dom')];
-      if (radar.total < 0) out.push('读不到 /api/radar/domains，不知道该有几张领域卡');
-      else if (cards.length !== radar.total) out.push('领域卡期望 ' + radar.total + ' 张，实际 ' + cards.length + ' 张');
-      cards.slice(0, radar.full).forEach((card, i) => {
-        const r = card.getBoundingClientRect();
-        if (r.width < 1 || r.height < 1) out.push('第 ' + (i + 1) + ' 张领域卡尺寸为 0');
-        else if (r.top < -1 || r.bottom > H + 1 || r.left < -1 || r.right > W + 1) out.push('第 ' + (i + 1) + ' 张领域卡没整张露在首屏里（底边 ' + Math.round(r.bottom) + '，窗口高 ' + H + '，差 ' + Math.round(r.bottom - H) + 'px）');
-      });
+      const wall = document.querySelector('#app .pg-radar .wall[data-state="ready"]');
+      if (radar.total < 0) out.push('读不到 /api/radar/domains，不知道该有几个领域');
+      else if (!wall) out.push('前沿总览没画出来');
+      else {
+        const lead = wall.querySelector('.lead');
+        if (!lead) out.push('前沿总览缺少封面卡');
+        const fold = W <= 820 ? H - 64 : H;
+        const domCards = [...wall.querySelectorAll(':scope > .domain')];
+        if (domCards.length !== radar.expectedDomains) {
+          out.push('前沿领域卡期望 ' + radar.expectedDomains + ' 张，实际 ' + domCards.length + ' 张');
+        }
+        const cards = [...wall.querySelectorAll(':scope > .lead, :scope > .days, :scope > .domain')];
+        cards.forEach((card, i) => {
+          const r = card.getBoundingClientRect();
+          if (r.width < 1 || r.height < 1) out.push('第 ' + (i + 1) + ' 张前沿卡片尺寸为 0');
+          else {
+            if (r.left < -1 || r.right > W + 1) out.push('第 ' + (i + 1) + ' 张前沿卡片左右越界（左 ' + Math.round(r.left) + '，右 ' + Math.round(r.right) + '，宽 ' + W + '）');
+            if (r.top < fold - 8 && r.bottom > fold + 2) {
+              out.push('前沿首屏第 ' + (i + 1) + ' 张卡被切成半张（顶 ' + Math.round(r.top) + '，底 ' + Math.round(r.bottom) + '，可见高 ' + fold + '）');
+            }
+          }
+        });
+        for (const [what, xs, min] of [['卡片', cards, radar.min[0]], ['领域卡', domCards, radar.min[1]]]) {
+          const fullIn = xs.filter(c => { const r = c.getBoundingClientRect(); return r.top >= -1 && r.bottom <= fold + 1; }).length;
+          if (fullIn < Math.min(min, xs.length)) out.push(W + '×' + H + ' 首屏至少整张露出 ' + min + ' 张' + what + '，实际 ' + fullIn + ' 张');
+        }
+      }
     }
     const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + [...el.classList].slice(0, 3).map(c => '.' + c).join('');
     // 故意的：局部滚动（data-scroll-ok）、关着的弹层、hidden、inert、aria-hidden 的装饰

@@ -39,6 +39,7 @@ class Config:
     french_scenes: list | None = None  # [["法语", "中文"], …]：换掉法语页「今日一说」的场景
     skills_dir: str = ""     # 技能清单.md 放在知识库的哪个文件夹；不填放根目录
     radar_x_accounts_file: str | None = None  # 各领域 X 账号文件的路径（账号只存那一份，不写进这里）
+    radar_fetch_at: str | None = None  # 每天定时抓取的本地钟点（24 小时制 "HH:MM"，如 "08:30"），只用来显示下次几点抓
 
 
 def load_config(path: Path = Path("data/config.json")) -> Config:

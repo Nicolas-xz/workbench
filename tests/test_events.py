@@ -39,7 +39,7 @@ def test_snapshot_detects_new_course_file(tmp_path):
 def test_snapshot_missing_files_ok(tmp_path):
     c = cfg(tmp_path)
     s = events.snapshot(c)
-    assert set(s) == {"schedule", "review", "gym", "map", "log", "web"}
+    assert set(s) == {"schedule", "review", "gym", "map", "log", "web", "radar"}
     assert events.changed(s, events.snapshot(c)) == set()
     bump(c.map_progress_json, "{}")
     assert events.changed(s, events.snapshot(c)) == {"map"}
@@ -47,6 +47,39 @@ def test_snapshot_missing_files_ok(tmp_path):
     from workbench import route
     bump(route.path(c), "# 路线")
     assert events.changed(s, events.snapshot(c)) == {"map"}
+
+
+def test_snapshot_detects_radar_write(tmp_path):
+    c = cfg(tmp_path)  # 抓榜从另一个进程写库，页面靠这个才知道
+    old = events.snapshot(c)
+    bump(tmp_path / "radar.db", "a")
+    new = events.snapshot(c)
+    assert events.changed(old, new) == {"radar"}
+    bump(tmp_path / "radar.db", "b")
+    assert events.changed(new, events.snapshot(c)) == {"radar"}
+
+
+def test_radar_reads_do_not_touch_db(tmp_path, monkeypatch):
+    # 页面收到 radar 就重读；重读要是也改了库，就会一直推下去
+    from fastapi.testclient import TestClient
+    from workbench import extras, health, radar
+    c = cfg(tmp_path)
+    monkeypatch.setattr(api, "load_config", lambda: c)
+    monkeypatch.setattr(health, "CONFIG", tmp_path / "config.json")
+    monkeypatch.setattr(extras, "local", None)
+    db = radar.connect(radar.path_for(c))
+    radar.save_board_snapshot(db, "github_daily", "2026-12-26", [
+        {"id": "gh:a/b", "source": "github", "title": "a/b", "url": "https://github.com/a/b", "rank": 1, "metric_value": 5}],
+        started_at="2026-12-26T08:00:00+01:00")
+    db.close()
+    web = TestClient(api.app)
+    old = events.snapshot(c)
+    assert web.post("/api/radar/items/gh:a/b/state", json={"is_read": True}).status_code == 200
+    new = events.snapshot(c)
+    assert events.changed(old, new) == {"radar"}
+    for url in ("/api/radar/domains", "/api/radar/days", "/api/radar/items/gh:a/b", "/api/radar?board=github_daily"):
+        assert web.get(url).status_code == 200, url
+    assert events.changed(new, events.snapshot(c)) == set()
 
 
 def test_publish_reaches_subscriber():

@@ -46,7 +46,7 @@ MAX_REQUESTS = 1 + README_TRIES + 2 * README_DOWNLOADS + 3
 PROBE_BYTES = 64 * 1024  # 量尺寸只读这么多
 GIF_HEAD_BYTES = 1024 * 1024  # 超大动图只读这么多，第一帧要在里面
 MAX_PIXELS = 50_000_000  # 声明的宽×高超过它不收，手机解不动
-COVER_RULE = 1  # 挑封面规则的版本，记在 items.cover_rule；规则再变就加 1，旧封面可以再补取一次
+COVER_RULE = 3  # 挑封面规则的版本，记在 items.cover_rule；规则再变就加 1，旧封面可以再补取一次
 KEEP_DAYS = 30
 WORKERS = 4
 MEDIA_BUDGET_SECONDS = 180  # 一次抓榜所有取图加起来的上限
@@ -55,8 +55,24 @@ _BADGE_HOSTS = ("shields.io", "badge", "badgen", "travis", "codecov")
 _CHART_WORDS = ("stargazers", "contrib", "star-history")  # 星数曲线、贡献者头像墙
 # README 是外来的，下面几条正则都要和长度成正比：碰到下一个同样的开头（![、<img、<h1、rel=）就停，不从每个开头都扫到文末；
 # ++ 和 *+ 是不回头重试；注释和代码块没收尾就到文末
-_MD_IMG_RE = re.compile(r"!\[(?:(?!!\[)[^\]])*+\]\(\s*+<?((?:(?!!\[)[^)\s>])++)>?(?:(?!!\[)[^)])*+\)"
-                        r"|<img\b(?:(?!<img\b)[^>])*?\bsrc\s*+=\s*+[\"']([^\"']+)[\"']", re.I)
+_MD_IMG_RE = re.compile(r"!\[((?:(?!!\[)[^\]])*+)\]\(\s*+<?((?:(?!!\[)[^)\s>])++)>?(?:(?!!\[)[^)])*+\)"
+                        r"|<img\b((?:(?!<img\b)[^>])*+)>", re.I)
+_IMG_SRC_RE = re.compile(r"""\bsrc\s*+=\s*+(?:"([^"]+)"|'([^']+)')""", re.I)
+_IMG_ALT_RE = re.compile(r"""\balt\s*+=\s*+(?:"([^"]*)"|'([^']*)')""", re.I)
+# 二维码、加群、打赏图不当封面。单说「群」「微信」的多半是正经截图（群晖、微信读书），要连着加群、码、qr、加好友这类才算
+_QR_RE = re.compile(
+    r"(?:(?<![a-z0-9])qr|qr(?=[\W_]{0,3}code))(?:[\W_]{0,3}+codes?)?+\d*+(?![a-z0-9])"
+    r"(?![\W_]{0,3}(?:generator|scanner|reader|decoder|encoder|maker))"  # 做二维码工具的，截图照样能用
+    r"|(?<![a-z0-9])(?:donate|donation|alipay|wxpay|wechatpay)\d*+(?![a-z0-9])"
+    r"|二维码|打赏|赞赏|收款码|付款码"
+    r"|(?:wechat|weixin|微信|qq|(?<![a-z0-9])wx)[\W_]{0,3}(?:qr|group|qun|群)"
+    r"|(?:wechat|weixin|微信).{0,6}(?:(?<![代编解源译密])码|加我?好友)|扫码.{0,6}(?:wechat|weixin|微信)"
+    r"|\badd (?:me |us )?(?:on |via )?(?:my |our )?(?:wechat|weixin)|(?<![增添])加(?:我|我的)?微信|微信好友"
+    r"|(?<![增添])加群(?!组|晖)|(?<![导输接引])[入进]群(?!组|晖)|(?:交流|讨论|用户|粉丝|读者|官方|技术|学习|答疑|反馈|内测)群(?!组|晖|体)",
+    re.I,
+)
+# GitHub 头像：头像服务器、github.com/<名字>.png，和套在缩图服务里的
+_AVATAR_RE = re.compile(r"\bavatars\d*\.githubusercontent\.com(?::\d+)?/|^https://(?:www\.)?github\.com/[^/?#]+\.png(?:[?#]|$)", re.I)
 # README 里的赞助商广告不当封面
 _SPONSOR_RE = re.compile(r"sponsor|backer|赞助", re.I)
 _HIDDEN_RE = re.compile(r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1|\Z)|<!--.*?(?:-->|\Z)", re.M | re.S)
@@ -242,13 +258,16 @@ def read_capped(resp, max_bytes: int, deadline: float, *, truncate: bool = False
             raise TooBig(max_bytes, bytes(buf[:6]))
 
 
-def http_get(url: str, *, max_bytes: int = MAX_BYTES, truncate: bool = False) -> bytes:
-    """一张图从第一个请求到读完（含跳转）共用 TIMEOUT 秒；跳转总共最多 MAX_REDIRECTS 次，每跳只收 https、重新查 IP。"""
+def http_get(url: str, *, max_bytes: int = MAX_BYTES, truncate: bool = False, avatar_ok: bool = True) -> bytes:
+    """一张图从第一个请求到读完（含跳转）共用 TIMEOUT 秒；跳转总共最多 MAX_REDIRECTS 次，每跳只收 https、重新查 IP。
+    avatar_ok=False：跳转到 GitHub 头像的也拒（README 里挑封面用）。"""
     deadline = time.monotonic() + TIMEOUT
     for _ in range(MAX_REDIRECTS + 1):
         u = urllib.parse.urlsplit(url)
         if u.scheme != "https" or not u.hostname:
             raise MediaError("只收 https" if u.scheme != "https" else "地址不对")
+        if not avatar_ok and _AVATAR_RE.search(url):
+            raise MediaError("是 GitHub 头像")
         try:
             port = u.port or 443
         except ValueError as e:
@@ -467,11 +486,13 @@ def _sponsor_spans(md: str, repo: str) -> list[tuple[int, int]]:
 
 
 def readme_image_urls(md: str, readme_url: str) -> list[str]:
-    """README 里的图（文档顺序），去掉徽章、SVG、非 https、赞助商广告、星数和贡献者图；相对路径按 README 所在分支拼 raw 地址。"""
+    """README 里的图（文档顺序），去掉徽章、SVG、非 https、赞助商广告、二维码/加群/打赏、GitHub 头像、星数和贡献者图；相对路径按 README 所在分支拼 raw 地址。"""
     parts = readme_url.split("/")
     root = "/".join(parts[:6]) + "/"  # https://raw.githubusercontent.com/<o>/<r>/<branch>/
-    own = f"/{parts[3]}/{parts[4]}/".lower()
-    ads = sorted(_sponsor_spans(md, parts[4]), reverse=True)
+    repo_name = parts[4]
+    own = f"/{parts[3]}/{repo_name}/".lower()
+    repo_re = re.compile(rf"(?<![a-z0-9]){re.escape(repo_name)}(?![a-z0-9])", re.I)
+    ads = sorted(_sponsor_spans(md, repo_name), reverse=True)
     ad_end = 0
     out: dict[str, None] = {}
     for m in islice(_MD_IMG_RE.finditer(md), 1000):  # shortcut: 只看前 1000 张；只用得上前 README_TRIES 张，真有上千个徽章再放宽
@@ -480,8 +501,19 @@ def readme_image_urls(md: str, readme_url: str) -> list[str]:
             ad_end = max(ad_end, ads.pop()[1])
         if m.start() < ad_end or (link and _AD_LINK_RE.search(link[1])):
             continue
+        if m.group(2) is not None:
+            alt = html.unescape(m.group(1) or "")
+            raw_src = m.group(2)
+        else:
+            attrs = m.group(3) or ""
+            sm = _IMG_SRC_RE.search(attrs)
+            if not sm:
+                continue
+            raw_src = sm.group(1) if sm.group(1) is not None else sm.group(2)
+            am = _IMG_ALT_RE.search(attrs)
+            alt = html.unescape((am.group(1) if am.group(1) is not None else am.group(2)) if am else "")
         try:
-            src = html.unescape((m.group(1) or m.group(2)).strip())
+            src = html.unescape(raw_src.strip())
             if src.startswith("/") and not src.startswith("//"):
                 url = root + src.lstrip("/")
             else:
@@ -493,8 +525,11 @@ def readme_image_urls(md: str, readme_url: str) -> list[str]:
         host, path = (u.hostname or "").lower(), u.path.lower()
         if u.scheme != "https" or any(b in host for b in _BADGE_HOSTS) or "badge" in path or path.endswith(".svg"):
             continue
-        rest = path.replace(own, "/", 1)  # 仓库自己的名字里有这些词不算
+        rest = urllib.parse.unquote(path.replace(own, "/", 1))  # 仓库自己的名字里有这些词不算
+        alt_clean = repo_re.sub("", alt)
         if "sponsor" in rest or any(word in host + rest for word in _CHART_WORDS):
+            continue
+        if _AVATAR_RE.search(urllib.parse.unquote(url)) or _QR_RE.search(repo_re.sub("", rest)) or _QR_RE.search(alt_clean):
             continue
         out[url] = None
     return list(out)
@@ -516,7 +551,7 @@ def _readme_picks(urls: list[str], get):
     others = []
     for url in urls:
         try:
-            head = get(url, max_bytes=PROBE_BYTES, truncate=True)
+            head = get(url, max_bytes=PROBE_BYTES, truncate=True, avatar_ok=False)
         except Exception:  # noqa: BLE001 -- 量不到这张就看下一张
             continue
         try:
@@ -586,7 +621,7 @@ def attach(db, items: list[dict], media_dir: Path, *, day: str, get=None, deadli
     已经有封面文件的条目不重下，只把 media_at 刷成今天（清理按它算 30 天）。
     deadline（time.monotonic）是这次抓榜的取图预算：过了就不再发请求，剩下的条目记成 avatar/none。
     每条做完就提交一次，抓到一半被杀，已做完的不丢。
-    refetch：给 old_covers 的条目重新挑封面，不动头像；没挑到更好的就留着旧封面。
+    refetch：给 old_covers 的条目重新挑封面，不动头像。一张都没挑到时，旧封面是 README 图的撤掉（现在的规则不收它），别的留着。
     cover_rule 只在这条真的挑完时记上；中途断网、限流、预算用完的不记，下次补取还会再试。
     """
     # shortcut: 预算只在发请求前查，已经在下的那张最多再拖 TIMEOUT 秒；要更准再加全局取消。
@@ -633,9 +668,10 @@ def attach(db, items: list[dict], media_dir: Path, *, day: str, get=None, deadli
             unsure.add(label)
             return None
         min_width = MIN_README_WIDTH if readme else 0
+        only = {"avatar_ok": False} if readme else {}
         try:
             try:
-                data = get(url)
+                data = get(url, **only)
                 if readme and data[:4] == b"GIF8":
                     _gif_first_frame(data)  # 坏的动图页面上显示不出来
                 return store(data, media_dir, min_width=min_width)
@@ -644,7 +680,7 @@ def attach(db, items: list[dict], media_dir: Path, *, day: str, get=None, deadli
                     raise
             if over():
                 raise Unreachable("取图预算用完")
-            return store(gif_still(get(url, max_bytes=GIF_HEAD_BYTES, truncate=True)), media_dir, min_width=min_width)
+            return store(gif_still(get(url, max_bytes=GIF_HEAD_BYTES, truncate=True, **only)), media_dir, min_width=min_width)
         except Exception as e:  # noqa: BLE001 -- 单张失败只记下，按顺序取下一张
             note(label, url, e)
             return None
@@ -690,8 +726,17 @@ def attach(db, items: list[dict], media_dir: Path, *, day: str, get=None, deadli
             good = bool(m) and kind != "avatar" and is_good_cover(m["w"], m["h"])
             rule = COVER_RULE if good or it["id"] not in unsure else None
             with db:
-                if refetch and (not m or not rule):  # 没挑到，或没看全就退而求其次：留着旧封面
+                if refetch and not rule:  # 没看全（断网、限流、预算用完）：留着旧封面，下次补取再试
                     db.execute("UPDATE items SET cover_rule=? WHERE id=?", (rule, it["id"]))
+                    continue
+                if refetch and not m:
+                    if it.get("cover_kind") == "readme":  # 新规则下一张都挑不出，撤掉旧的 README 图（如二维码）
+                        db.execute(
+                            "UPDATE items SET cover_file=NULL, cover_kind='none', cover_w=NULL, cover_h=NULL, media_at=?, cover_rule=? WHERE id=?",
+                            (day, rule, it["id"]),
+                        )
+                    else:
+                        db.execute("UPDATE items SET cover_rule=? WHERE id=?", (rule, it["id"]))
                     continue
                 db.execute(
                     "UPDATE items SET avatar_file=?, cover_file=?, cover_kind=?, cover_w=?, cover_h=?, media_at=?, cover_rule=? "

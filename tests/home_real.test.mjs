@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { rig } from './home_rig.mjs';
 import { local } from './home_fake.mjs';
+import { HOLD } from './radar_rig.mjs';
 
 const PC = [1440, 900], PHONE = [390, 844], OWN = { skip: local.OWNER['/api/quant'] ? false : '公开版没有这几页' };
 let r;
@@ -307,22 +308,425 @@ T('离开主页：悬停提示收掉；点了前沿马上切走，讲解层不�
   await r.until("!document.querySelector('.hm')", '走了');
   await r.ev('new Promise(k=>setTimeout(k,1200))');
   assert.ok(await r.ev("performance.getEntriesByName(location.origin+'/pages/radar.js').length"), '讲解层的代码真的到了');
-  assert.equal(await r.ev("document.querySelectorAll('.rx-embed').length"), 0, '讲解层');
+  assert.equal(await r.ev("document.querySelectorAll('.pg-radar:not(.page)').length"), 0, '讲解层');
 });
-T('前沿：点一条开居中讲解层，看过记下来，刷新还在', async () => {
+T('前沿：点一条开居中讲解层，翻条、标已读、后退键关掉、刷新后还开着', async () => {
   await home();
   assert.match(await text('.hm-radar'), /今天 21 条，没看 21 条/);
   await click('.hm-radar .k-lead');
-  await r.until("document.querySelector('dialog.r-reader[open]')", '讲解层');
+  await r.until("document.querySelector('.pg-radar dialog.reader[open]')", '讲解层');
+  const firstId = await r.ev("document.querySelector('.pg-radar dialog.reader')?.dataset.now");
   await r.until("/没看 20 条/.test(document.querySelector('.hm-radar').innerText)", '少了一条没看的');
   for (const end = Date.now() + 4000; Date.now() < end && !r.posts.length;) await r.ev('new Promise(k=>setTimeout(k,25))');
   assert.ok(r.posts.some(([p, b]) => /\/state$/.test(p) && b.is_read === true));
-  await r.ev("document.querySelector('.r-reader .r-close-btn').click()");
-  await r.until("!document.querySelector('dialog.r-reader[open]')", '关上');
-  await home({ keep: true });
-  assert.match(await text('.hm-radar'), /没看 20 条/);
+  // 下一条 -> 上一条
+  await click('.pg-radar dialog.reader .turn-b.after');
+  await r.until(`document.querySelector('.pg-radar dialog.reader')?.dataset.now !== ${JSON.stringify(firstId)}`, '翻到下一条');
+  await r.until("/没看 19 条/.test(document.querySelector('.hm-radar').innerText)", '下一条也记看过');
+  await click('.pg-radar dialog.reader .turn-b.before');
+  await r.until(`document.querySelector('.pg-radar dialog.reader')?.dataset.now === ${JSON.stringify(firstId)}`, '翻回上一条');
+  // 改回没看 -> 首页没看条数跟着加 1，再标回看过 -> 跟着减 1
+  await click('.pg-radar dialog.reader [data-act=read]');
+  await r.until("/没看 20 条/.test(document.querySelector('.hm-radar').innerText)", '改回没看后首页跟着变');
+  await click('.pg-radar dialog.reader [data-act=read]');
+  await r.until("/没看 19 条/.test(document.querySelector('.hm-radar').innerText)", '标回看过后首页跟着变');
+  // 刷新后讲解层还开着
+  await r.ev('window.__before = 1');
+  await r.cdp.send('Page.reload');
+  await r.until("!window.__before && !!document.querySelector('.pg-radar dialog.reader[open]')", '刷新后接着开');
+  assert.equal(await r.ev("document.querySelector('.pg-radar dialog.reader')?.dataset.now"), firstId);
+  // 后退键关掉讲解层并留在首页
+  await r.ev('history.back()');
+  await r.until("!document.querySelector('.pg-radar dialog.reader[open]')", '后退键关掉');
+  assert.equal(await r.ev("location.hash || '#/'"), '#/');
+  assert.match(await text('.hm-radar'), /没看 19 条/);
   assert.ok(await seen('.hm-radar a[href="#/radar"]'));
 });
+T('前沿：有深拆又收藏过的一条，从首页点开就有正文、原仓库按钮和「已收进选题库」，读出来才算看过', async () => {
+  const id = 'creator-1', ITEM = `/api/radar/items/${id}`, first = r.api['/api/radar/domains'].domains[0].items[0];
+  first.saved_to_topic = true;
+  assert.equal(first.has_deep_dive, true, '样例里这条有深拆');
+  for (const d of r.api['/api/radar/domains'].domains.slice(1)) for (const o of d.items) o.has_deep_dive = false; // 翻到的下一条在别的领域，让它没有深拆
+  r.broken.add(ITEM);
+  await home();
+  await click('.hm-radar .k-lead');
+  const LAYER = '.pg-radar dialog.reader';
+  await r.until(`/深拆没读到/.test(document.querySelector('${LAYER} .deep')?.innerText)`, '没读到就写没读到');
+  assert.doesNotMatch(await text(`${LAYER} .deep`), /这条还没有深拆/);
+  await r.ev('new Promise(k=>setTimeout(k,300))');
+  assert.match(await text('.hm-radar'), /没看 21 条/, '没读到不算看过');
+  assert.deepEqual(r.posts, [], '没读到不写「看过」');
+  r.broken.delete(ITEM);
+  await r.ev(`[...document.querySelectorAll('${LAYER} .deep button')].find(b=>/再试一次/.test(b.textContent)).click()`);
+  await r.until(`/讲它解决什么麻烦/.test(document.querySelector('${LAYER} .deep')?.innerText)`, '正文');
+  await r.until("/没看 20 条/.test(document.querySelector('.hm-radar').innerText)", '读出来才算看过');
+  await posted(1);
+  assert.deepEqual(r.posts, [[`${ITEM}/state`, { is_read: true }]]);
+  assert.match(await text(`${LAYER} .acts`), /已收进选题库/);
+  assert.equal(await r.ev(`[...document.querySelectorAll('${LAYER} .acts a')].find(a=>/打开原仓库/.test(a.textContent))?.href`), first.url);
+  assert.doesNotMatch(await text(`${LAYER} .acts`), /排队深拆/);
+  // 没有深拆的一条：写还没有深拆，点开就算看过
+  await click(`${LAYER} .turn-b.after`);
+  await r.until(`/这条还没有深拆/.test(document.querySelector('${LAYER} .deep')?.innerText)`, '没有深拆的那条');
+  await r.until("/没看 19 条/.test(document.querySelector('.hm-radar').innerText)", '点开就算看过');
+});
+T('前沿：存失败和重开「改回没看」的条目时，首页没看条数回到正确值；后台刷新后关层焦点回原卡', async () => {
+  await home();
+  assert.match(await text('.hm-radar'), /今天 21 条，没看 21 条/);
+  // 1. 存 is_read 失败：首页没看条数回退到 21
+  await r.ev(`{const f=window.fetch;window.__failState=true;window.fetch=(u,o)=>window.__failState&&/\\/api\\/radar\\/items\\/.+\\/state$/.test(String(u))?Promise.resolve(new Response('{"detail":"磁盘满"}',{status:500,headers:{'content-type':'application/json'}})):f(u,o)}`);
+  await click('.hm-radar .k-lead');
+  await r.until("!!document.querySelector('.pg-radar dialog.reader .say.bad')", '存失败提示');
+  await r.until("/没看 21 条/.test(document.querySelector('.hm-radar').innerText)", '存失败后首页没看条数回退');
+  await click('.pg-radar dialog.reader [data-act=close]');
+  await r.until("!document.querySelector('.pg-radar dialog.reader[open]')", '关层');
+
+  // 2. 正常打开再改回没看，关掉后再点开同一条：首页没看条数保持 21 不错减
+  await r.ev('window.__failState=false');
+  await click('.hm-radar .k-lead');
+  await r.until("document.querySelector('.pg-radar dialog.reader [data-act=read]')?.textContent.includes('改回没看')", '自动看过');
+  await click('.pg-radar dialog.reader [data-act=read]');
+  await r.until("document.querySelector('.pg-radar dialog.reader [data-act=read]')?.textContent.includes('标成看过')", '改回没看');
+  await r.until("/没看 21 条/.test(document.querySelector('.hm-radar').innerText)", '改回没看后 21 条');
+  await click('.pg-radar dialog.reader [data-act=close]');
+  await r.until("!document.querySelector('.pg-radar dialog.reader[open]')", '关层');
+  await click('.hm-radar .k-lead');
+  await r.until("!!document.querySelector('.pg-radar dialog.reader[open]')", '再次打开');
+  await r.ev('new Promise(k=>setTimeout(k,200))');
+  assert.match(await text('.hm-radar'), /没看 21 条/, '重开留着没看的条目不应把首页没看数减掉');
+
+  // 3. 讲解层开着时后台 SSE 刷新替换了 .hm-radar，关层后焦点仍回到首页前沿卡条目按钮
+  for (const s of r.streams) s.write('data: {"kind":"radar"}\n\n');
+  await r.ev('new Promise(k=>setTimeout(k,350))');
+  await click('.pg-radar dialog.reader [data-act=close]');
+  await r.until("!document.querySelector('.pg-radar dialog.reader[open]')", '关层');
+  assert.equal(await r.ev("!!document.activeElement?.closest('.hm-radar') && document.activeElement.matches('.k-lead, .k-item')"), true, '后台刷新后关层焦点回到首页前沿卡条目');
+});
+// 抓榜时几秒推一次、每次有一条变了：整张卡换掉，人正看着、正停着的地方不能动
+T('前沿：后台换了别的条目，焦点还在原来那条，换了位置也跟着；封面没变的头条不重新排', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'home-push-')), url = '/api/radar/media/push.svg', all = () => r.api['/api/radar/domains'].domains.flatMap(d => d.items);
+  try {
+    r.files[url] = path.join(dir, 'push.svg');
+    fs.writeFileSync(r.files[url], '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400"><rect width="1200" height="400" fill="#336699"/></svg>');
+    for (const o of all()) Object.assign(o, { one_liner: `编的 ${o.id}`, cover_url: url, cover_kind: 'readme', cover_w: 1200, cover_h: 400 });
+    await home();
+    await r.until("document.querySelector('.hm-radar .k-lead .k-art')?.style.getPropertyValue('--ar')", '头条封面排好');
+    const lead = "(e=>[e.className,e.style.getPropertyValue('--cover'),e.querySelector('.k-art').style.getPropertyValue('--ar'),e.querySelector('.k-art').offsetHeight])(document.querySelector('.hm-radar .k-lead'))";
+    const was = await r.ev(lead), name = await r.ev("(e=>{e.focus();return e.querySelector('.k-item-t').textContent})(document.querySelectorAll('.hm-radar .k-item')[1])");
+    assert.equal(was[2], '3');
+    // 换上去的那一刻就要排好，等图再读一遍就是闪一下
+    await r.ev(`window.__seen=[];new MutationObserver(ms=>{if(ms.some(m=>[...m.addedNodes].some(n=>n.matches?.('.hm-radar'))))__seen.push(${lead})}).observe(document.querySelector('.hm-radar').parentNode,{childList:true})`);
+    const push = async n => { for (const s of r.streams) s.write('data: {"kind":"radar"}\n\n'); await r.until(`__seen.length===${n}`, `第 ${n} 次换卡`); };
+    const at = () => r.ev("document.activeElement?.querySelector?.('.k-item-t')?.textContent ?? '（焦点不在条目上）'");
+    r.api['/api/radar/domains'].date = '2026-03-06';
+    await push(1);
+    assert.equal(await at(), name);
+    assert.deepEqual((await r.ev('__seen'))[0], was);
+    // 停着的那条升成头条
+    r.api['/api/radar/domains'].top = (({ domain, id }) => ({ domain, id }))(all().find(o => name.includes(o.id)));
+    await push(2);
+    assert.equal(await r.ev("document.querySelector('.hm-radar .k-lead .k-item-t').textContent"), name, '升成头条了');
+    assert.equal(await at(), name);
+    // 停在「全部」上也一样
+    await r.ev("document.querySelector('.hm-radar .k-card-h a').focus()");
+    r.api['/api/radar/domains'].date = '2026-03-07';
+    await push(3);
+    assert.equal(await r.ev("document.activeElement.matches('.hm-radar .k-card-h a')"), true, '焦点还在「全部」');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+// ===== 首页前沿卡：推一次之后，和同样数据新开一页看到的一样 =====
+const CARDS = "[...document.querySelectorAll('.hm-radar .k-lead, .hm-radar .k-item')]";
+const push = async () => { // 等整张卡换好
+  await r.ev("window.__card=document.querySelector('.hm-radar')");
+  for (const s of r.streams) s.write('data: {"kind":"radar"}\n\n');
+  await r.until("__card!==document.querySelector('.hm-radar')", '换卡');
+};
+const looks = async () => { // 每条的图、底色、比例、版式；等图都有了结果再看
+  await r.until(`${CARDS}.every(b=>{const a=b.querySelector('.k-art'),i=a.querySelector('img');return !i||i.complete&&i.naturalWidth&&a.style.getPropertyValue('--ar')})`, '图都排好');
+  return r.ev(`${CARDS}.map(b=>{const a=b.querySelector('.k-art'),i=a.querySelector('img');return [b.dataset.id,b.className,b.style.cssText,a.className,a.style.cssText,i&&i.getAttribute('src')]})`);
+};
+const freshly = async what => { const now = await looks(); await home(); assert.deepEqual(now, await looks(), what); return now; };
+const pictures = async fn => { // 画几张不同颜色、不同比例的图
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'home-pic-'));
+  try {
+    for (const [name, w, h, fill] of [['tall', 200, 600, '#cc3322'], ['wide', 1200, 400, '#336699'], ['both', 600, 400, '#228855'], ['one', 800, 400, '#884499'], ['two', 500, 500, '#aa7711']]) {
+      const f = r.files[`/api/radar/media/${name}.svg`] = path.join(dir, `${name}.svg`);
+      fs.writeFileSync(f, `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="${fill}"/></svg>`);
+    }
+    await fn();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+};
+const radarList = () => r.api['/api/radar/domains'];
+const item = id => radarList().domains.flatMap(d => d.items).find(o => o.id === id);
+const cover = (id, name, avatar = null) => Object.assign(item(id), { cover_kind: 'readme', cover_url: name && `/api/radar/media/${name}.svg`, avatar_url: avatar && `/api/radar/media/${avatar}.svg` });
+T('前沿：头条和小条互换、两条共用一张图，推完每条的图、底色、版式都和新开一页一样', () => pictures(async () => {
+  cover('creator-1', 'tall'); cover('ai_product-1', 'wide'); cover('ui_design-1', 'both'); cover('learning-1', 'both'); cover('quant-1', 'one'); cover('pkm-1', 'two');
+  await home();
+  const first = await looks();
+  assert.match(first[0][1], /tall/, '头条是竖图');
+  assert.equal(new Set(first.map(x => x[5]).filter(Boolean)).size, 5, '五张图都露出来了');
+  radarList().date = '2026-03-06'; // 图一张没换
+  await push();
+  assert.deepEqual(await looks(), first, '图没换');
+  await freshly('图没换');
+  for (const id of ['ai_product-1', 'creator-1', 'ui_design-1', 'learning-1']) { // 竖换横、横换竖、换成共用的那张、共用的两条互换
+    radarList().top = { domain: id.slice(0, -2), id };
+    await push();
+    assert.equal((await freshly(`${id} 当头条`))[0][0], id);
+  }
+  cover('learning-1', 'wide'); cover('ai_product-1', 'tall'); // 位置不动，头条换图，换成的那张本来就在小条里
+  await push();
+  await freshly('位置不动，图换了');
+}));
+T('前沿：图还在路上或裂了的时候又推一次，退回的头像、底色、比例是现在这条的', () => pictures(async () => {
+  for (const id of ['creator-1', 'ai_product-1']) { // 头条、小条
+    cover('creator-1', null); cover('ai_product-1', null);
+    r.slow['/api/radar/media/bad.svg'] = 900;
+    await home();
+    cover(id, 'bad', 'wide');
+    await push();
+    assert.equal(await r.ev(`${CARDS}.find(b=>b.dataset.id==='${id}').querySelector('img').complete`), false, '图还在路上');
+    cover(id, 'bad', 'tall');
+    await push();
+    await r.until(`${CARDS}.find(b=>b.dataset.id==='${id}').querySelector('img')?.getAttribute('src')==='/api/radar/media/tall.svg'`, `${id} 退回现在的头像`);
+    await freshly(`${id} 路上又推一次`);
+    // 同一张裂图，换到另一条上
+    const other = id === 'creator-1' ? 'ui_design-1' : 'creator-1';
+    cover(id, null); cover(other, 'bad', 'one');
+    await push();
+    await r.until(`${CARDS}.find(b=>b.dataset.id==='${other}').querySelector('img')?.getAttribute('src')==='/api/radar/media/one.svg'`, `${other} 退回自己的头像`);
+    await freshly(`${other} 用同一张裂图`);
+    cover(other, null);
+  }
+}));
+const focused = () => r.ev("(b=>b?.dataset.id?[b.dataset.id,b.querySelector('.k-field').textContent]:null)(document.activeElement)");
+T('前沿：标题一样的几条，焦点跟着条目走；改了名、升成头条也跟着；那条没了才落到同一个位置', async () => {
+  const same = await (async () => { await home(); return r.ev(`${CARDS}.slice(0,4).map(b=>b.querySelector('.k-item-t').textContent)`); })();
+  assert.equal(new Set(same).size, 1, '样例里这几条标题一样');
+  const was = await r.ev(`(b=>(b.focus(),[b.dataset.id,b.querySelector('.k-field').textContent]))(${CARDS}[2])`);
+  item('workbench-3').score--;
+  await push();
+  assert.deepEqual(await focused(), was, '标题一样');
+  item(was[0]).one_liner = '编的新名字';
+  await push();
+  assert.deepEqual(await focused(), was, '改了名');
+  radarList().top = { domain: was[0].slice(0, -2), id: was[0] };
+  await push();
+  assert.deepEqual(await focused(), was, '升成头条');
+  assert.equal(await r.ev("document.activeElement.matches('.k-lead')"), true);
+  radarList().top = { domain: 'creator', id: 'creator-1' };
+  await push();
+  assert.deepEqual(await focused(), was, '又回到小条');
+  const at = await r.ev(`${CARDS}.indexOf(document.activeElement)`);
+  for (const d of radarList().domains) d.items = d.items.filter(o => o.id !== was[0]);
+  await push();
+  assert.notEqual((await focused())?.[0], was[0]);
+  assert.equal(await r.ev(`${CARDS}.indexOf(document.activeElement)`), at, '没了就落到同一个位置');
+});
+T('前沿：同一条在两个领域都有，焦点留在原来那个领域；关掉讲解层也回到点开的那一张', async () => {
+  const [a, b] = radarList().domains;
+  b.items[0] = { ...a.items[0], domain: b.id };
+  await home();
+  const twice = await r.ev(`${CARDS}.filter(b=>b.dataset.id==='creator-1').map(b=>b.querySelector('.k-field').textContent)`);
+  assert.equal(new Set(twice).size, 2, '两个领域各露一张');
+  const pick = `${CARDS}.filter(b=>b.dataset.id==='creator-1')`;
+  for (const [n, field] of twice.entries()) {
+    await r.ev(`${pick}[${n}].focus()`);
+    item('workbench-3').score--;
+    await push();
+    assert.deepEqual(await focused(), ['creator-1', field]);
+    await r.ev(`${pick}[${n}].click()`);
+    await r.until("!!document.querySelector('.pg-radar dialog.reader[open]')", '讲解层');
+    item('workbench-3').score--;
+    await push();
+    await click('.pg-radar dialog.reader [data-act=close]');
+    await r.until("!document.querySelector('.pg-radar dialog.reader[open]')", '关层');
+    assert.deepEqual(await focused(), ['creator-1', field], '关掉后');
+  }
+  // 标题一样的另一条：关掉后也回到自己那张
+  await r.ev(`${CARDS}.find(b=>b.dataset.id==='ui_design-1').click()`);
+  await r.until("!!document.querySelector('.pg-radar dialog.reader[open]')", '讲解层');
+  item('workbench-3').score--;
+  await push();
+  await click('.pg-radar dialog.reader [data-act=close]');
+  await r.until("!document.querySelector('.pg-radar dialog.reader[open]')", '关层');
+  assert.equal((await focused())?.[0], 'ui_design-1');
+});
+
+// ===== 讲解层：写什么只由列表、手里、在不在读推出来。首页和前沿页用同一层，两页都过一遍 =====
+const LAYER = '.pg-radar dialog.reader', DEEP = { tldr: '编的刚做好的深拆', sections: [], terms: [], how_steps: [], links: [] };
+for (const [where, hash] of [['首页', ''], ['前沿页', '#/radar']]) {
+  const says = (re, what = String(re)) => r.until(`${re}.test(document.querySelector('${LAYER} .read')?.innerText)`, what);
+  const asked = n => r.until(`g.n===${n}`, `第 ${n} 次读`);
+  const nudge = () => { item('workbench-3').score--; for (const s of r.streams) s.write('data: {"kind":"radar"}\n\n'); };
+  const again = () => r.ev(`[...document.querySelectorAll('${LAYER} .read button')].find(b=>/再试一次/.test(b.textContent)).click()`);
+  const acts = () => r.ev(`[...document.querySelectorAll('${LAYER} :is([data-act=read],.acts button)')].map(b=>b.textContent)`);
+  // 点开头条，单条的读全扣住；deep：列表说有没有深拆
+  const opened = async deep => {
+    const a = item('creator-1');
+    Object.assign(a, { has_deep_dive: deep, is_read: true });
+    await home({ hash });
+    await r.ev(`${HOLD};window.g=hold(READS)`);
+    await click(hash ? '.pg-radar .lead[data-id]' : '.hm-radar .k-lead');
+    await r.until(`document.querySelector('${LAYER}[open]')?.dataset.now==='creator-1'`, '讲解层');
+    return a;
+  };
+  const withdraw = async () => { // 从列表里撤掉，等讲解层知道
+    radarList().domains[0].items.shift();
+    radarList().top = null;
+    nudge();
+    await r.until(`document.querySelector('${LAYER} .sheet-h span').textContent===''`, '列表里没有了');
+  };
+  const L = (name, fn) => T(`讲解层（${where}）：${name}`, async () => {
+    radarList().date = '2026-03-06';
+    r.api['/api/radar/days'] = { today: '2026-03-06', latest: '2026-03-06', days: [{ day: '2026-03-06', total: 21, unread: 21 }] };
+    await fn();
+    assert.equal(await r.ev(`g.open===0&&/正在读/.test(document.querySelector('${LAYER}').innerText)`), false, '没有在途请求还写着正在读');
+    assert.deepEqual(await r.ev('__errs'), []);
+  });
+  L('一直不回：到点写没读到，「再试一次」能读出来；写也一样有时限', async () => {
+    const a = item('creator-1');
+    a.saved_to_topic = false;
+    await opened(true);
+    await says(/正在读深拆/);
+    await click(`${LAYER} [data-act=close]`);
+    await r.until(`!document.querySelector('${LAYER}')`, '关层');
+    await r.ev("g.free('off')");
+    // 时限照记，只是走快些
+    await r.ev('window.__limit=[];{const t=AbortSignal.timeout.bind(AbortSignal);window.__slow=()=>{AbortSignal.timeout=t};AbortSignal.timeout=n=>(__limit.push(n),t(500))}window.w=hold(WRITES)');
+    await r.ev("document.querySelector('.pg-radar .lead[data-id], .hm-radar .k-lead').click()");
+    await says(/深拆没读到：等太久没回话[\s\S]*再试一次/);
+    await click(`${LAYER} [data-act=save]`);
+    await r.until(`/没存上：等太久没回话/.test(document.querySelector('${LAYER} .say').innerText)`, '写到点也说一声');
+    const limit = await r.ev('__limit');
+    assert.ok(limit.length >= 2 && limit.every(n => n >= 5000 && n <= 30000), `时限 ${limit}`);
+    await r.ev('__slow()');
+    await again();
+    await says(/正在读深拆/);
+    await r.ev("g.free('real')");
+    await says(/讲它解决什么麻烦/);
+  });
+  L('点开就没读到（断网、500、回空的、回的不是 JSON）：都写没读到，连点两下重试只问一次', async () => {
+    await opened(true);
+    let n = 1;
+    for (const how of ["'off'", "'fail'", '{}', 'null', "'junk'"]) {
+      await says(/正在读深拆/);
+      await r.ev(`g.free(${how})`);
+      await says(/深拆没读到[\s\S]*再试一次/, `${how} 写没读到`);
+      assert.doesNotMatch(await text(`${LAYER} .read`), /正在读|还没做好|Failed|undefined|null/, how);
+      await r.ev(`{const b=[...document.querySelectorAll('${LAYER} .read button')].find(b=>/再试一次/.test(b.textContent));b.click();b.click()}`);
+      assert.equal(await r.ev('g.n'), ++n, `${how} 之后重试`);
+    }
+    await r.ev("g.free('real')");
+    await says(/讲它解决什么麻烦/);
+  });
+  for (const [name, second, want] of [['补读一次读出来', { deep_dive: DEEP }, /编的刚做好的深拆/], ['补读回来还没有就写还没做好，不再问', {}, /深拆还没做好/]])
+    L(`读到一半列表说深拆做好了、旧回答没有正文：${name}`, async () => {
+      const a = await opened(false), old = JSON.stringify(a);
+      await says(/这条还没有深拆/);
+      nudge();
+      await asked(1);
+      a.has_deep_dive = true;
+      nudge();
+      await says(/正在读深拆/);
+      assert.equal(await r.ev('g.n'), 1, '同时只有一份在读');
+      await r.ev(`g.free(${old})`);
+      await asked(2);
+      await says(/正在读深拆/);
+      await r.ev(`g.free(${JSON.stringify({ ...a, ...second })})`);
+      await says(want);
+      await r.ev('new Promise(k=>setTimeout(k,300))');
+      assert.equal(await r.ev('g.n'), 2, '只补一次');
+    });
+  L('重读过一次、那时还没有深拆，后来列表说做好了：先写正在读，不说还没做好', async () => {
+    const a = await opened(false);
+    nudge();
+    await asked(1);
+    await r.ev(`g.free(${JSON.stringify(a)})`);
+    a.has_deep_dive = true;
+    nudge();
+    await asked(2);
+    await says(/正在读深拆/);
+    await r.ev(`g.free(${JSON.stringify({ ...a, deep_dive: DEEP })})`);
+    await says(/编的刚做好的深拆/);
+  });
+  L('后台重读时这条撤了、没读到：写没读到，失效的按钮撤下来，「再试一次」能读出来', async () => {
+    const a = await opened(false);
+    nudge();
+    await asked(1);
+    await withdraw();
+    assert.match(await text(`${LAYER} .read`), /编的一句话说明第 1 条/, '读完之前先留着');
+    await r.ev("g.free('off')");
+    await says(/这一条没读到：网络连接失败[\s\S]*再试一次/);
+    assert.deepEqual(await acts(), []);
+    assert.ok(await r.ev(`document.querySelector('${LAYER} .read .k-note').getBoundingClientRect().top>=document.querySelector('${LAYER} .read').getBoundingClientRect().top`), '那句话没被标题栏裁掉');
+    await again();
+    await says(/正在读这一条/);
+    await r.ev("g.free('fail')");
+    await says(/这一条没读到：读不到[\s\S]*再试一次/);
+    await again();
+    await r.ev(`g.free(${JSON.stringify(a)})`);
+    await says(/编的一句话说明第 1 条/);
+    assert.match(String(await acts()), /收进选题库/);
+  });
+  L('后台重读时这条撤了、回 404：写没有这一条，按钮撤下来', async () => {
+    await opened(false);
+    nudge();
+    await asked(1);
+    await withdraw();
+    await r.ev("g.free('gone')");
+    await says(/没有这一条，可能已经清掉了/);
+    assert.deepEqual(await acts(), []);
+  });
+  L('存到一半这条撤了也没读到：存上、没存上都说一声，不报错', async () => {
+    await opened(false);
+    await r.ev('window.w=hold(WRITES)');
+    nudge();
+    await asked(1);
+    await withdraw();
+    await click(`${LAYER} [data-act=save]`);
+    await r.ev("g.free('off')");
+    await says(/这一条没读到/);
+    await r.ev("w.free('off')");
+    await r.until(`/没存上：网络连接失败[\\s\\S]*再存一次/.test(document.querySelector('${LAYER} .say').innerText)`, '说没存上');
+    await click(`${LAYER} .say button`);
+    await r.until('w.n===2', '又存一次');
+    await r.ev('w.free({saved_to_topic:true})');
+    await r.until(`/收进选题库了/.test(document.querySelector('${LAYER} .say').innerText)`, '说存上了');
+    await says(/这一条没读到/);
+  });
+  L('读的时候存过：晚到的旧回答不把刚收进选题库的改回去', async () => {
+    const a = await opened(false), old = JSON.stringify(a);
+    await r.ev('window.w=hold(WRITES)');
+    nudge();
+    await asked(1);
+    await withdraw();
+    await click(`${LAYER} [data-act=save]`);
+    await r.ev('w.free({saved_to_topic:true})');
+    await r.until(`/已收进选题库/.test(document.querySelector('${LAYER} .acts').innerText)`, '存上了');
+    await r.ev(`g.free(${old})`);
+    await r.ev('new Promise(k=>setTimeout(k,200))');
+    assert.match(await text(`${LAYER} .acts`), /已收进选题库/);
+  });
+  for (const how of ['off', 'gone'])
+    L(`已经有正文，后台没读到（${how === 'off' ? '断网' : '404'}）：当没发生，撤了也不动`, async () => {
+      await opened(true);
+      await r.ev("g.free('real')");
+      await says(/讲它解决什么麻烦/);
+      nudge();
+      await asked(2);
+      await r.ev(`g.free('${how}')`);
+      await r.ev('new Promise(k=>setTimeout(k,200))');
+      await says(/讲它解决什么麻烦/);
+      await withdraw();
+      await asked(3);
+      await r.ev(`g.free('${how}')`);
+      await r.ev('new Promise(k=>setTimeout(k,200))');
+      const t = await text(LAYER);
+      assert.match(t, /讲它解决什么麻烦/);
+      assert.doesNotMatch(t, /没读到|没有这一条|正在读/);
+    });
+}
 local.real?.({ T, assert, home, text, seen, PHONE, page: () => r, api: () => r.api, ev: (...a) => r.ev(...a), until: (...a) => r.until(...a) });
 // 看得见的字、线、条各占多高：[上, 下]，按上边排
 const INK = "const ink=(s,o=[])=>{const el=typeof s==='string'?document.querySelector(s):s,w=document.createTreeWalker(el,4),b=[];while(w.nextNode()){const n=w.currentNode;if(!n.data.trim()||!n.parentElement.checkVisibility())continue;const g=document.createRange();g.selectNodeContents(n);for(const r of g.getClientRects())b.push([r.top,r.bottom])}for(const e of el.querySelectorAll('.k-dial line,.k-spark,.k-cells,.k-prog i,.k-ib,'+(o.join()||'x-x')))if(e.checkVisibility()){const r=e.getBoundingClientRect();b.push([r.top,r.bottom])}return b.sort((x,y)=>x[0]-y[0])};const blank=(s,o)=>{const el=typeof s==='string'?document.querySelector(s):s,q=el.getBoundingClientRect();let at=q.top,max=0;for(const [a,z] of ink(el,o)){max=Math.max(max,a-at);at=Math.max(at,z)}return Math.round(Math.max(max,q.bottom-at))};";

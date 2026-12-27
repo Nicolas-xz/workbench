@@ -172,7 +172,7 @@ test('同一个接口先发的那次晚失败：不把后面读成功的改成�
 });
 
 test('前沿没读到时只写真的：不承诺今天的照常能看、不说稍后会再试，给「再试一次」', { timeout: 60_000 }, async () => {
-  const TOP = "document.querySelector('.rx').innerText", again = "[...document.querySelectorAll('.rx [data-act=retry]')].filter(e=>e.checkVisibility())";
+  const TOP = "document.querySelector('.pg-radar').innerText", again = "[...document.querySelectorAll('.pg-radar [data-act=retry]')].filter(e=>e.checkVisibility())";
   const LIE = /照常能看|稍后会(自动)?再试|等一会儿/;
   me.broken.add('/api/radar/days').add('/api/radar/domains');
   await me.open([1440, 900], { hash: '#/radar' });
@@ -181,19 +181,19 @@ test('前沿没读到时只写真的：不承诺今天的照常能看、不说�
   assert.equal(await me.ev(`${again}.length`), 1);
   me.broken.delete('/api/radar/domains'); // 内容读到了，日期还没有
   await me.ev(`${again}[0].click()`);
-  await me.until(`${TOP}.includes('编的头条')`, '再试一次后有内容');
+  await me.until(`${TOP}.includes('编的一句话说明')`, '再试一次后有内容');
   assert.doesNotMatch(await me.ev(TOP), LIE);
   me.broken.delete('/api/radar/days');
   await me.ev(`${again}[0].click()`);
-  await me.until("document.querySelector('#rTrouble').hidden", '日期也读到');
+  await me.until("!document.querySelector('.pg-radar .trouble')", '日期也读到');
   me.broken.add('/api/radar/domains'); // 刷新失败：旧内容留着
   for (const s of me.streams) s.write('data: {"kind":"radar"}\n\n');
-  await me.until("!document.querySelector('#rTrouble').hidden", '说刷新失败');
-  assert.match(await me.ev(TOP), /编的头条/);
+  await me.until("!!document.querySelector('.pg-radar .trouble')", '说刷新失败');
+  assert.match(await me.ev(TOP), /编的一句话说明/);
   assert.doesNotMatch(await me.ev(TOP), LIE);
   me.broken.clear();
   await me.ev(`${again}[0].click()`);
-  await me.until("document.querySelector('#rTrouble').hidden", '再试一次后好了');
+  await me.until("!document.querySelector('.pg-radar .trouble')", '再试一次后好了');
 });
 
 test('没有去编码课的入口；旧地址带什么参数都到学习页', { timeout: 90_000 }, async () => {

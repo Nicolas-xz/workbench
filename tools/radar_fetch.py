@@ -745,7 +745,7 @@ def run_fetch(
 
 
 def refetch_covers(data_dir: Path | str, *, media_getter=media_get_gh, now: datetime | None = None) -> int:
-    """旧封面（头像、方图、细长条）按现在的规则补取一次，取不到更好的就留着旧的。没试完的下次再跑会接着试。
+    """旧封面（头像、方图、细长条）按现在的规则补取一次。一张都挑不出时，旧的 README 图撤掉，头像和预览图留着。没试完的下次再跑会接着试。
     全部试完返回 0，还有没试完的返回 1，另一次抓榜正在跑返回 3。"""
     path = Path(data_dir) / "radar.db"
     if not path.is_file():
@@ -768,12 +768,13 @@ def refetch_covers(data_dir: Path | str, *, media_getter=media_get_gh, now: date
         _attach_media(db, items, data_dir=Path(data_dir), day=(now or datetime.now().astimezone()).date().isoformat(),
                       getter=getter, deadline=time.monotonic() + radar_media.MEDIA_BUDGET_SECONDS, refetch=True)
         left = len(radar_media.old_covers(db))
-        new = sum(db.execute("SELECT cover_file FROM items WHERE id=?", (it["id"],)).fetchone()[0] != it["cover_file"]
-                  for it in items)
+        now_files = [db.execute("SELECT cover_file FROM items WHERE id=?", (it["id"],)).fetchone()[0] for it in items]
+        gone = now_files.count(None)
+        new = sum(f not in (None, it["cover_file"]) for f, it in zip(now_files, items))
     finally:
         db.close()
         lock.close()
-    print(f"[covers] 换了 {new} 张，没有更好的 {len(items) - new - left} 条，没试完 {left} 条；发了 {next(sent)} 个请求")
+    print(f"[covers] 换了 {new} 张，撤掉 {gone} 张，没有更好的 {len(items) - new - gone - left} 条，没试完 {left} 条；发了 {next(sent)} 个请求")
     return 1 if left else 0
 
 

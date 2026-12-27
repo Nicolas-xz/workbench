@@ -25,7 +25,7 @@ class Net(FakeNet):
         super().__init__({AVATAR: png(200, 200), **routes})
         self.sent = []
 
-    def __call__(self, url, *, max_bytes=radar_media.MAX_BYTES, truncate=False):
+    def __call__(self, url, *, max_bytes=radar_media.MAX_BYTES, truncate=False, avatar_ok=True):
         self.sent.append((url.removeprefix(RAW), truncate))
         body = super().__call__(url)
         if len(body) > max_bytes and not truncate:
@@ -323,7 +323,7 @@ def test_board_fetch_uses_the_rule(tmp_path):
                         repo_meta_fetcher=lambda r: None, media_getter=orca_everywhere,
                         now=datetime(2026, 12, 20, 8, 30, tzinfo=TZ)) == 0
     db = radar.connect(tmp_path / "radar.db")
-    assert {tuple(r) for r in db.execute("SELECT cover_kind, cover_w, cover_h, cover_rule FROM items")} == {("readme", 1920, 1298, 1)}
+    assert {tuple(r) for r in db.execute("SELECT cover_kind, cover_w, cover_h, cover_rule FROM items")} == {("readme", 1920, 1298, radar_media.COVER_RULE)}
     db.close()
 
 
@@ -382,11 +382,11 @@ def test_refetch_replaces_bad_old_covers_once_and_leaves_good_ones(tmp_path, cap
         "head": ("readme", 1600, 900), "icon": ("readme", 1600, 900), "strip": ("readme", 1600, 900),
         "fine": ("readme", 1216, 776), "nothing": ("avatar", 200, 201)}
     assert got["head"]["avatar_file"] == files["head"]  # 头像不动
-    assert got["nothing"]["cover_file"] == files["nothing"] and got["nothing"]["cover_rule"] == 1
+    assert got["nothing"]["cover_file"] == files["nothing"] and got["nothing"]["cover_rule"] == radar_media.COVER_RULE
     assert all((tmp_path / "radar_media" / f).is_file() for f in files.values())
     out = capsys.readouterr().out
     assert f"要补取 4 条，最多发 {4 * radar_media.MAX_REQUESTS} 个请求" in out
-    assert f"换了 3 张，没有更好的 1 条，没试完 0 条；发了 {len(net.sent)} 个请求" in out
+    assert f"换了 3 张，撤掉 0 张，没有更好的 1 条，没试完 0 条；发了 {len(net.sent)} 个请求" in out
     # 再跑一次：试过的不再试，一个请求都不发
     again = Net({})
     assert refetch(tmp_path, again) == 0 and again.sent == []
@@ -409,7 +409,7 @@ def test_failed_refetch_keeps_the_old_cover_and_can_be_rerun(tmp_path):
     ok = Net({**readme_of("a", "![s](s.png)"), raw_of("a"): png(1600, 900), **readme_of("b", "![s](s.png)")})  # b 的图是 404
     assert refetch(tmp_path, ok) == 0
     assert size(covers(tmp_path)["a"]) == ("readme", 1600, 900)
-    assert covers(tmp_path)["b"]["cover_file"] == files["b"]
+    assert covers(tmp_path)["b"]["cover_file"] is None and covers(tmp_path)["b"]["cover_kind"] == "none"
 
 
 def test_interrupted_refetch_keeps_finished_ones_and_continues(tmp_path, monkeypatch):
@@ -520,3 +520,56 @@ def test_database_from_before_opens_and_gains_the_column(tmp_path):
         db = radar.connect(path)
         assert (_row(db, "gh:a/b")["cover_file"], _row(db, "gh:a/b")["cover_rule"]) == ("x.png", None)
         db.close()
+
+
+def test_cover_rule_bumped_and_refetch_drops_old_qr_readme_cover(tmp_path, capsys):
+    assert radar_media.COVER_RULE >= 3
+    items = [gh_raw("acme/qr-only"), gh_raw("acme/qr-and-hero")]
+    db = _db_with(tmp_path, items)
+    qr_file = radar_media.store(png(280, 280), tmp_path / "radar_media")["name"]
+    av_file = radar_media.store(png(200, 200, pad=7), tmp_path / "radar_media")["name"]
+    # 老规则（COVER_RULE=1）下存进了二维码方图
+    db.execute(
+        "UPDATE items SET cover_file=?, avatar_file=?, cover_kind='readme', cover_w=280, cover_h=280, media_at='2026-12-19', cover_rule=1 WHERE id='gh:acme/qr-only'",
+        (qr_file, av_file),
+    )
+    db.execute(
+        "UPDATE items SET cover_file=?, avatar_file=NULL, cover_kind='readme', cover_w=280, cover_h=280, media_at='2026-12-19', cover_rule=1 WHERE id='gh:acme/qr-and-hero'",
+        (qr_file,),
+    )
+    db.commit()
+    db.close()
+
+    net = Net({
+        **readme_of("qr-only", '<img src="docs/wechat-group-qr.jpg" width="280" alt="WeChat QR">'),
+        **readme_of("qr-and-hero", '<img src="docs/wechat-group-qr.jpg" width="280" alt="WeChat QR">\n![hero](docs/hero.png)'),
+        raw_of("qr-and-hero", "docs/hero.png"): png(1280, 640),
+    })
+    assert refetch(tmp_path, net) == 0
+    got = covers(tmp_path)
+    # 新规则下一张都挑不出：旧二维码图撤掉，不再留着（走没有封面的样子）
+    assert got["qr-only"]["cover_file"] != qr_file
+    assert got["qr-only"]["cover_kind"] in ("none", "avatar")
+    assert got["qr-only"]["cover_rule"] == radar_media.COVER_RULE
+    # 新规则下有别的横图：换掉旧二维码图
+    assert size(got["qr-and-hero"]) == ("readme", 1280, 640)
+    assert got["qr-and-hero"]["cover_rule"] == radar_media.COVER_RULE
+    assert "换了 1 张，撤掉 1 张，没有更好的 0 条，没试完 0 条" in capsys.readouterr().out  # 清空的不算换了
+
+
+def test_readme_picture_that_turns_out_to_be_an_avatar_is_not_a_cover(tmp_path):
+    asked = []
+
+    def net(url, **kw):
+        if url.endswith("/me.png"):  # 地址看不出，跳转后才是头像
+            asked.append(kw.get("avatar_ok"))
+            if kw.get("avatar_ok", True):
+                return png(800, 400)
+            raise radar_media.MediaError("是 GitHub 头像")
+        return {API_README: readme_api("![me](me.png)"), AVATAR: png(200, 200)}.get(url) or Net({})(url)
+
+    db = _db_with(tmp_path, [gh_raw()])
+    radar_media.attach(db, [gh_raw()], tmp_path / "radar_media", day=DAY, get=net)
+    row = dict(_row(db, ID))
+    db.close()
+    assert size(row) == ("avatar", 200, 200) and asked == [False]

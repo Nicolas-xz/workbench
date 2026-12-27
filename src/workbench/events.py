@@ -5,7 +5,7 @@ import logging
 import signal
 from pathlib import Path
 
-from workbench import route, version
+from workbench import radar, route, version
 
 log = logging.getLogger("uvicorn.error")
 
@@ -39,6 +39,7 @@ def snapshot(cfg) -> dict[str, tuple]:
         "gym": _sig([cfg.db_path]),
         "map": _sig([cfg.map_progress_json, route.path(cfg)]),  # 学习路线.md 改了也要刷新
         "log": _sig([Path(cfg.db_path).with_name("log.db")]),  # MCP 从另一个进程写进来时也能推到页面
+        "radar": _sig([radar.path_for(cfg)]),  # 抓榜也是另一个进程写的
         "web": (web_version(), version.disk(), version.code()),  # 网页代码改了：开着的页面找空当重载；提交或后端代码变了：版本提醒跟着变
     }
 

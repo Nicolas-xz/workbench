@@ -360,9 +360,9 @@ export function feedCard({ title = '前沿', when = '今天', items, action, are
   const { lead, rest } = pickFeed(items), more = pickFeed(items, 7).rest.slice(rest.length, 6), note = h('span', { role: 'status' }), marks = h('div', { class: 'k-feed-n' });
   const count = () => { const seen = items.filter(o => o.seen).length; note.textContent = `${when} ${items.length} 条，没看 ${items.length - seen} 条`; marks.replaceChildren(cells({ done: seen, total: items.length, label: '看过' })); };
   const open = o => e => { o.seen = true; count(); onOpen?.(o, e.currentTarget); };
-  const row = (o, i) => h('button', { class: cls('k-item', i >= rest.length && 'more'), type: 'button', onclick: open(o) }, art(o), h('span', null, h('b', { class: 'k-item-t' }, o.title), h('span', { class: 'k-meta' }, h('span', { class: 'k-field' }, o.field), heatLine(o.heat)))); // more：默认不露，格子高的那一档才露
+  const row = (o, i) => h('button', { class: cls('k-item', i >= rest.length && 'more'), type: 'button', 'data-id': o.id, onclick: open(o) }, art(o), h('span', null, h('b', { class: 'k-item-t' }, o.title), h('span', { class: 'k-meta' }, h('span', { class: 'k-field' }, o.field), heatLine(o.heat)))); // more：默认不露，格子高的那一档才露
   const root = card({ title, action, area, className: 'k-feed', body: [
-    h('button', { class: 'k-lead', type: 'button', onclick: open(lead) }, art(lead), h('span', { class: 'k-lead-t' }, h('b', { class: 'k-item-t' }, lead.title), h('span', { class: 'k-why' }, lead.why), h('span', { class: 'k-meta' }, h('span', { class: 'k-field' }, lead.field), heatLine(lead.heat, true)))),
+    h('button', { class: 'k-lead', type: 'button', 'data-id': lead.id, onclick: open(lead) }, art(lead), h('span', { class: 'k-lead-t' }, h('b', { class: 'k-item-t' }, lead.title), h('span', { class: 'k-why' }, lead.why), h('span', { class: 'k-meta' }, h('span', { class: 'k-field' }, lead.field), heatLine(lead.heat, true)))),
     h('div', { class: 'k-items', vars: { rows: Math.max(3, rest.length + (items.length < 5)), all: Math.max(3, rest.length + more.length + (items.length < 5)) } }, [...rest, ...more].map(row), items.length < 5 && h('p', { class: 'k-note' }, `${when}就这 ${items.length} 条`)),
   ] });
   root.querySelector('h2').after(note, marks);

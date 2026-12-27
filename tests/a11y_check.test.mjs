@@ -86,22 +86,22 @@ const FAKE = {
   '#/calls-banned': '<h1>偷偷连禁用端口</h1><img src="http://127.0.0.1:PORT/hit">',
   '#/ws-banned': '<h1>偷偷用 WebSocket 连禁用端口</h1>',
 };
-// 前沿页两种画好的标记（web/radar.js 的 overviewHtml、domainPageHtml）；领域页的 id 由 /api/radar/domains 给，第一个没内容，要跳过
-const OV = opens => `<div class="r-ov" data-state="ready"><p>模型读不到图时怎么办</p><button data-open="1" ${opens ? 'onclick="rReader.show()"' : ''}>第一条</button></div>`;
-const STAGE = '<nav class="r-tabs">领域</nav><div class="r-stage" data-state="ready"><button data-open="1">第一条</button></div>';
+// 前沿页两种画好的标记（web/pages/radar.js 的 .wall / .inside）；领域页的 id 由 /api/radar/domains 给，第一个没内容，要跳过
+const OV = opens => `<div class="pg-radar"><div class="main wall" data-state="ready"><p>模型读不到图时怎么办</p><button data-id="1" ${opens ? 'onclick="document.querySelector(\'.pg-radar dialog.reader\').show()"' : ''}>第一条</button></div></div>`;
+const STAGE = '<div class="pg-radar"><div class="main inside" data-state="ready"><div class="pills">领域</div><button data-id="1">第一条</button></div></div>';
 const DOMAINS = { domains: [{ id: 'none', items: [] }, { id: 'some', items: [{ id: '1' }] }] };
 // 几台假测试服：api 是领域接口的内容（null = 500），over / domain 是总览和领域页画出来的东西，body 是阅读层正文
 const SITES = {
   good: { api: DOMAINS, over: OV(true), domain: STAGE },
   back: { api: DOMAINS, over: OV(false), domain: OV(false) }, // 点了没反应；领域页退回了总览
   swap: { api: null, over: STAGE, domain: STAGE }, // 总览画成了领域页；接口坏了
-  none: { api: { domains: [DOMAINS.domains[0]] }, over: OV(true), domain: STAGE, body: '<p class="r-det-loading">找不到该条目</p>' },
-  jump: { jump: true, over: OV(true), domain: STAGE, body: '<p class="r-err-box">详情读取失败</p>' }, // 领域接口 302 去禁用端口；阅读层里是错误框
+  none: { api: { domains: [DOMAINS.domains[0]] }, over: OV(true), domain: STAGE, body: '<div class="k-state"><p>没有这一条，可能已经清掉了</p></div>' },
+  jump: { jump: true, over: OV(true), domain: STAGE, body: '<p class="k-note">这一条没读到</p>' }, // 领域接口 302 去禁用端口；阅读层里是错误提示
 };
 const AXE = `globalThis.axe = { run: async () => {
   const h = location.hash, name = 'label-content-name-mismatch', v = (id, ...t) => ({ id, impact: 'serious', nodes: t.map(x => ({ target: [x] })) });
   if (h === '#/axe-broken') throw new Error('假 axe 坏了');
-  if (h === '#/turns-bad') document.querySelector('#app').innerHTML = '<div class="r-err-box">这一块读坏了</div>';
+  if (h === '#/turns-bad') document.querySelector('#app').innerHTML = '<div class="k-state error">这一块读坏了</div>';
   return { violations: { '#/gym': [v(name, '.gy-chart', '.not-listed'), v('color-contrast', '.gy-chart')], '#/known-only': [v(name, '.gy-chart')] }[h] || [] };
 } };`;
 
@@ -120,7 +120,7 @@ describe('真开浏览器查假页面', { skip }, () => {
   const listen = handler => new Promise(ok => { const s = http.createServer(handler).listen(0, '127.0.0.1', () => ok(s)); });
   const page = (site, port) => `<!doctype html><html lang="zh"><meta charset="utf-8"><title>工作台</title><link rel="icon" href="data:,">
 <body class="settled"><aside id="side"></aside><main id="app"></main>
-<dialog id="rReader"><p id="rRdLabel">详情</p><div id="rRdBody">${site.body || '正文'}</div></dialog>
+<div class="pg-radar"><dialog class="reader"><article class="sheet"><div class="read"><div class="text">${site.body || '正文'}</div></div></article></dialog></div>
 <script>document.body.dataset.m = location.hash === '#/' ? 'today' : 'x';
 document.querySelector('#app').innerHTML = ${JSON.stringify({ ...FAKE, '#/radar': site.over, '#/radar?d=some': site.domain }).replaceAll('PORT', port)}[location.hash];
 if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.stringify(port)} + '/ws');</script></body></html>`;
@@ -183,8 +183,7 @@ if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.st
 
   test('假页面里的文字和 web/pages/ 的原文一致', () => {
     for (const [f, ...words] of [...WORDS, ['today.js', '`读不到${what}，稍后会自动再试`', "late('前沿')"], ['review.js', '没读到 课程权重.md，先按有清单的课列出来'],
-      ['../radar.js', '<div class="r-ov" data-state="ready">', '<div class="r-stage" data-state="ready">', 'data-open="'],
-      ['radar.js', 'id="rReader"', 'id="rRdLabel"', 'id="rRdBody"', "className = 'r-err-box'", "className = 'r-det-loading'", '找不到该条目', '读取详情中…'],
+      ['radar.js', "class: 'reader'", "'data-id'", "view.domain ? 'inside' : 'wall'", "body.dataset.state = 'ready'", '没有这一条，可能已经清掉了', '这一条没读到', '正在读这一条'],
       ['gym.js', "className: 'gy-chart'"]]) {
       const code = fs.readFileSync(new URL(`../web/pages/${f}`, import.meta.url), 'utf8');
       for (const w of words) assert.ok(code.includes(w), `${f} 里没有「${w}」了，检查脚本认的文字和这里都要跟着改`);
@@ -202,8 +201,8 @@ if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.st
     isMissed('#/radar?d=（第一个有内容的）', '没有一个领域有内容', 'none');
     assert.deepEqual([runs.swap.code, runs.none.code], [3, 3]);
   });
-  test('阅读层里写着找不到该条目算没查到', () => isMissed('#/radar 阅读层', '阅读层写着「找不到该条目」', 'none'));
-  test('阅读层里是错误框算没查到', () => isMissed('#/radar 阅读层', '阅读层写着「详情读取失败」', 'jump'));
+  test('阅读层里写着没有这一条算没查到', () => isMissed('#/radar 阅读层', '阅读层写着「没有这一条，可能已经清掉了」', 'none'));
+  test('阅读层里写着这一条没读到算没查到', () => isMissed('#/radar 阅读层', '阅读层写着「这一条没读到」', 'jump'));
   test('领域接口重定向到 8790：不跟过去，报没查到，退出码 3', () => {
     assert.deepEqual(hits.filter(h => h.includes('from-domains')), [], '跟着重定向连上了禁用端口');
     isMissed('#/radar?d=（第一个有内容的）', '领域接口拿不到（HTTP 302）', 'jump');

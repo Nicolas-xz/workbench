@@ -171,6 +171,7 @@ uv run python tools/radar_fetch.py --board domains            # 只抓 7 个领�
 
    - `radar_domains`：每个领域的 [GitHub 搜索式](https://docs.github.com/search-github/searching-on-github/searching-for-repositories)。脚本会自动加上「7 天内有推送、没归档」；结果超过 100 个时再搜一次 90 天内新建的。
    - `radar_x_accounts_file`：各领域 X 账号的文件。账号只存在那一份，这里只写路径。内容是 `{"AI产品": ["example_account"], "自媒体": [], "学习方法": [], "知识管理": [], "工作台": [], "设计": [], "量化": [], "法语": []}`，这 8 个名字固定，别的键忽略。法语归到学习方法，候选里带 `group: "法语"`；有合格的法语帖时，候选和规则推荐里至少留 1 条，不受下面的推荐门槛限制，但占的是所在来源的名额。
+   - `radar_fetch_at`（可选）：每天定时抓取的本地钟点（24 小时制 `"HH:MM"`，如 `"08:30"`）；配了之后前沿页没抓过时会显示下一次抓取时间，只用来显示，不负责定时触发。
    - 某个领域没配、写错，或账号文件读不了：接口里这个领域的 `note` 写原因，`/api/health` 的 `radar.domains` 出一条 warn，别的领域照常。
 2. **打分**（0–100，低于 40 不进候选）：
    - GitHub：近 7 天涨星占 75（2 万满分），总星数占 25（30 万满分），都按对数。

@@ -1,866 +1,1260 @@
-// AI 前沿雷达页：#/radar 是 7 个领域的总览，?d=<领域> 是单领域页，?day=<日期> 翻以前的，#/radar/<id> 直接打开阅读层
-// 只调 /api/radar/domains、/api/radar/days、/api/radar/items/<id>、/api/radar/items/<id>/state（只发 is_read / saved_to_topic / queued_for_deep_dive）
-// 安全：所有后端文字经 escHtml 转义后再插；图片只认 /api/radar/media/；
-// 深拆解 Markdown 使用纯 DOM 构造的 notemd.js（wiki:false，零 innerHTML）。
-import { foldButton, live, onLeave } from '../app.js';
-import { render as renderNoteMd } from '../notemd.js';
+// 前沿：扫一眼就有一条想点的，点开在正中间读完整。
+// 总览 = 封面 + 每天几条 + 七个领域各一张卡；点领域进列表；讲解层开在正中。
+// 主页也借讲解层用：reader(root, alive, { data, changed })，用法见 web/pages/today.js
+import { every, foldButton, live, onLeave } from '../app.js';
 import {
-  CHEV,
-  avatarHtml,
-  boardFirstDayState,
-  chipsHtml,
-  coverHtml,
-  coverLayout,
-  daysHtml,
-  domainPageHtml,
-  domainShort,
-  domainsOk,
-  escHtml,
-  fmtPostedAt,
-  fmtTotalShort,
-  initialHtml,
-  itemCopy,
-  itemStateUrl,
-  itemUrl,
-  metricTag,
-  navIn,
-  orderSections,
-  originalText,
-  overviewHtml,
-  radarHash,
-  safeUrl,
-  shownItems,
-  spotIn,
-  updatedLabel,
-  withoutImage,
+  h, num, signed, icon, button, iconButton, tag, topBar, toggle,
+  cells, sparkline, emptyState, errorState, loadingState, toast, hideTip,
+} from '../kit.js';
+import { paint as drawMath, render as renderMd } from '../notemd.js';
+import {
+  brief, byScore, cleanStepTitle, clockOf, coverOf, dayBefore, daysApart, daysOk,
+  dayText, domainsOk, domainShort, extras, hasZh, initial, itemStateUrl, itemUrl,
+  localWall, monthDay, nameOf, nextText, postedAt, radarHash, rankText,
+  safeUrl, sourceState, titleOf, usableAvatar, weekday,
 } from '../radar.js';
 
-// 从总览点进单领域页时为真：这时「总览」按钮走后退，好回到原来的滚动位置
-let cameFromOverview = false;
-let unreadOnly = false; // 换日期时保留
+const SECTIONS = {
+  basics: '先懂几个词',
+  pain: '它解决什么麻烦',
+  how: '怎么做到的',
+  example: '举个例子',
+  why_now: '为什么是现在',
+  vs: '和别的比',
+  value: '对你有什么用',
+};
+const cls = (...a) => a.filter(Boolean).join(' ');
+const noZh = o => !(typeof o?.one_liner === 'string' && o.one_liner.trim());
+const zhBadge = () => h('span', { class: 'zh-miss' }, '中文待补');
+const plainClick = e => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 
-// 手动改回没看的条目：这次浏览里自动标记跳过它们，手动再标看过就清掉
-const KEPT_KEY = 'radarKeptUnread';
-function keptUnread() {
-  try { return new Set(JSON.parse(sessionStorage.getItem(KEPT_KEY)) || []); } catch { return new Set(); }
-}
-function keepUnread(id, keep) {
-  const ids = keptUnread();
-  ids[keep ? 'add' : 'delete'](id);
-  try { sessionStorage.setItem(KEPT_KEY, JSON.stringify([...ids])); } catch { /* 存不了就只管这一次打开 */ }
-}
-
-async function fetchRadarJson(url, opts = {}) {
-  let resp;
-  try {
-    resp = await fetch(url, opts);
-  } catch (err) {
-    return { ok: false, status: 0, error: `网络连接失败：${err?.message || '无法连接服务'}` };
+// 复用真站唯一一份 web/notemd.js：抓来的字一律按纯文本，禁用 wikilink，只放行 http(s) 链接。
+// 适配讲解层排版：正文内 h1–h3 降级为 h4，保留 .nt-math / .nt-math.blk 公式样式，代码块和块公式支持键盘滚。
+function adaptMdNode(node) {
+  if (!node || node.nodeType !== 1) return node;
+  if (/^H[1-3]$/.test(node.tagName)) {
+    const h4 = document.createElement('h4');
+    h4.append(...node.childNodes);
+    node = h4;
   }
-  let data = null;
-  let rawText = '';
-  try {
-    rawText = await resp.text();
-    data = rawText ? JSON.parse(rawText) : null;
-  } catch {
-    data = null;
-  }
-  if (!resp.ok) {
-    const detail = (data && (data.detail || data.error)) || rawText.slice(0, 160) || resp.statusText || '请求失败';
-    return { ok: false, status: resp.status, error: `接口返回 HTTP ${resp.status}：${detail}` };
-  }
-  return { ok: true, status: resp.status, data };
-}
-
-function renderHowStepsHtml(steps) {
-  if (!Array.isArray(steps) || !steps.length) return '';
-  return `<ol class="r-steps" aria-label="运转步骤">${steps
-    .map((s, idx) => {
-      const cleanTitle = String(s.title || '').replace(/^\d+\.\s*/, '');
-      return `<li class="r-step">
-        <div class="r-step-rail"><span class="r-step-no">${idx + 1}</span>${idx < steps.length - 1 ? '<i class="r-step-line" aria-hidden="true"></i>' : ''}</div>
-        <div class="r-step-body"><b>${escHtml(cleanTitle)}</b><p>${escHtml(s.text)}</p></div>
-      </li>`;
-    })
-    .join('')}</ol>`;
-}
-
-function renderDetailInto(container, item, { id: itemId = '', domain = null, spot = null, loading = false, error = '', stateErr = '', hideNew = false, origOpen = false } = {}) {
-  container.replaceChildren();
-  if (!item) {
-    if (error) {
-      const box = document.createElement('div');
-      box.className = 'r-err-box';
-      box.setAttribute('role', 'alert');
-      box.innerHTML = `<p>${escHtml(error)}</p><button type="button" class="r-retry" data-act="retry-detail" data-id="${escHtml(itemId)}">重试</button>`;
-      container.append(box);
-      return;
-    }
-    const p = document.createElement('p');
-    p.className = 'r-det-loading';
-    p.textContent = loading ? '读取详情中…' : '找不到该条目';
-    container.append(p);
-    return;
-  }
-
-  const isGH = item.source === 'github';
-  const m = metricTag(item);
-  const copy = itemCopy(item);
-  const id = escHtml(item.id);
-  const safeHref = safeUrl(item.url);
-  const total = isGH && item.metric?.total ? fmtTotalShort(item.metric.total) : '';
-  const badges = [
-    spot ? `<span class="r-rank-pill">${spot.label} #${spot.rank}</span>` : '',
-    chipsHtml(item, { hideNew }),
-    copy.missingZh ? '<span class="r-miss-zh">中文待补</span>' : '',
-    total ? `<span class="r-lang">总星 ${escHtml(total)}</span>` : '',
-    item.lang ? `<span class="r-lang"><i class="r-lang-dot" data-lang="${escHtml(item.lang)}"></i>${escHtml(item.lang)}</span>` : '',
-    ...(Array.isArray(item.tags) ? item.tags.slice(0, 3) : []).map(t => `<span class="r-tag">${escHtml(t)}</span>`),
-  ].join('');
-
-  const subIdent = isGH
-    ? item.title
-    : [item.author_name, item.handle, item.posted_at ? fmtPostedAt(item.posted_at) : ''].filter(Boolean).join(' · ');
-
-  const cover = coverLayout(item);
-  const coverBox = cover.url && !cover.avatar ? `<div class="r-rd-cover">${coverHtml(item, { size: 'rd', lazy: false })}</div>` : '';
-
-  // 不在今天领域里的老条目没有热度和领域，那两格就不画
-  const kpis = [[m.label, m.value, true]];
-  if (item.score != null) kpis.push(['热度', `${item.score} / 100`]);
-  if (domain) kpis.push(['所属领域', domainShort(domain)]);
-
-  const dd = item.deep_dive || null;
-  const hasDive = Boolean(item.has_deep_dive && dd);
-  const orig = originalText(item);
-  // 有讲解时原文排到讲解后面，结论和「从头讲起」挨着
-  const origHtml = orig ? `<section class="r-orig${origOpen ? ' is-open' : ''}"><h3>${isGH ? '项目简介' : '原文'}</h3><p id="rOrig">${escHtml(orig)}</p><button type="button" class="r-orig-btn" data-act="orig" aria-controls="rOrig" aria-expanded="${origOpen}" hidden>${origOpen ? '收起' : '展开全文'}</button></section>` : '';
-
-  const article = document.createElement('article');
-  article.className = 'r-detail';
-  // 一页只有一个实心主色按钮：「收进选题库」
-  article.innerHTML = `<header class="r-det-head">
-    <div class="r-det-badges">${badges}</div>
-    <h2 class="r-det-title" id="rRdTitle">${escHtml(copy.primary)}</h2>
-    ${subIdent ? `<div class="r-det-ident-row">${avatarHtml(item, 'r-det-av')}<span class="r-det-ident">${escHtml(subIdent)}</span></div>` : ''}
-    ${coverBox}
-    <div class="r-kpi-grid">${kpis.map(([k, v, accent]) => `<div class="r-kpi${accent ? ' accent' : ''}"><span>${escHtml(k)}</span><b>${escHtml(v)}</b></div>`).join('')}</div>
-    <div class="r-det-actions">
-      <button type="button" class="r-toggle r-btn-primary ${item.saved_to_topic ? 'on' : ''}" data-act="save" data-id="${id}" aria-pressed="${Boolean(item.saved_to_topic)}">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h9v11.5L8 10.8 3.5 14z"/></svg>
-        <span>${item.saved_to_topic ? '已收进选题库' : '收进选题库'}</span>
-      </button>
-      <button type="button" class="r-toggle ${item.is_read ? 'on-muted' : ''}" data-act="read" data-id="${id}">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>
-        <span>${item.is_read ? '改回没看' : '标为已读'}</span>
-      </button>
-      ${safeHref ? `<a class="r-ext-link" href="${escHtml(safeHref)}" target="_blank" rel="noopener">
-        <span>${isGH ? 'GitHub 原仓库' : '查看原帖'}</span>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg>
-      </a>` : ''}
-    </div>
-    ${stateErr ? `<p class="r-inline-err" role="alert">${escHtml(stateErr)}</p>` : ''}
-  </header>
-  ${item.pick_reason ? `<p class="r-tldr"><b>入选理由：</b>${escHtml(item.pick_reason)}</p>` : ''}
-  ${hasDive && dd.tldr ? `<p class="r-tldr"><b>一句话结论：</b>${escHtml(dd.tldr)}</p>` : ''}
-  ${hasDive && !loading && !error ? '' : origHtml}`;
-  container.append(article);
-
-  if (loading) {
-    const ld = document.createElement('p');
-    ld.className = 'r-det-loading';
-    ld.textContent = '读取详情中…';
-    article.append(ld);
-    return;
-  }
-
-  if (error) {
-    const errBox = document.createElement('div');
-    errBox.className = 'r-err-box';
-    errBox.setAttribute('role', 'alert');
-    errBox.innerHTML = `<p>${escHtml(error)}</p><button type="button" class="r-retry" data-act="retry-detail" data-id="${id}">重试</button>`;
-    article.append(errBox);
-    return;
-  }
-
-  if (!hasDive) {
-    const queued = !!item.queued_for_deep_dive;
-    const card = document.createElement('section');
-    card.className = 'r-nodive-card';
-    card.innerHTML = `<span class="r-nodive-pill">还没有深拆解</span>
-      <button type="button" class="r-queue-btn ${queued ? 'queued' : ''}" data-act="queue" data-id="${id}" aria-pressed="${queued}">
-        ${queued
-          ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg><span>已排队</span>'
-          : '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg><span>加入深拆解队列</span>'}
-      </button>
-      <span class="r-nodive-hint">${queued ? '已登记，等下一次定时任务来写' : '排上队后，由下一次定时任务来写'}</span>`;
-    article.append(card);
-    return;
-  }
-
-  // 深拆解：Markdown 正文用纯 DOM 的 notemd.js 渲染（wiki:false，零 innerHTML）
-  const body = document.createElement('div');
-  body.className = 'r-det-body';
-  for (const sec of orderSections(dd.sections)) {
-    const secEl = document.createElement('section');
-    secEl.className = 'r-sec';
-    secEl.dataset.secKey = sec.key || '';
-
-    const h3 = document.createElement('h3');
-    h3.textContent = sec.title || '';
-    secEl.append(h3);
-
-    if (sec.key === 'how' && Array.isArray(dd.how_steps) && dd.how_steps.length > 0) {
-      const stepsWrap = document.createElement('div');
-      stepsWrap.innerHTML = renderHowStepsHtml(dd.how_steps);
-      if (stepsWrap.firstElementChild) secEl.append(stepsWrap.firstElementChild);
-    }
-
-    const mdBox = document.createElement('div');
-    mdBox.className = 'r-md';
-    const nodes = renderNoteMd(String(sec.md || ''), { wiki: false });
-    mdBox.append(...nodes);
-    secEl.append(mdBox);
-
-    body.append(secEl);
-  }
-
-  if (dd.terms?.length) {
-    const termSec = document.createElement('section');
-    termSec.className = 'r-sec r-terms';
-    const h3 = document.createElement('h3');
-    h3.textContent = '词语解释';
-    const dl = document.createElement('dl');
-    for (const t of dd.terms) {
-      const dt = document.createElement('dt');
-      dt.textContent = t.word;
-      const ddEl = document.createElement('dd');
-      ddEl.textContent = t.plain;
-      dl.append(dt, ddEl);
-    }
-    termSec.append(h3, dl);
-    body.append(termSec);
-  }
-
-  if (origHtml) body.insertAdjacentHTML('beforeend', origHtml);
-
-  const links = [
-    { url: item.url, label: isGH ? 'GitHub 原仓库' : '查看原帖' },
-    ...(dd.links || []).filter(lk => lk.url !== item.url),
-  ].filter(lk => safeUrl(lk.url));
-  if (links.length) {
-    const lkSec = document.createElement('section');
-    lkSec.className = 'r-sec r-sec-links';
-    const h3 = document.createElement('h3');
-    h3.textContent = '原文链接';
-    lkSec.append(h3);
-    const list = document.createElement('div');
-    list.className = 'r-links-row';
-    for (const lk of links) {
-      const a = document.createElement('a');
-      a.className = 'r-ext-link';
-      a.href = safeUrl(lk.url);
+  if (node.tagName === 'PRE' || node.matches?.('.nt-math.blk')) node.setAttribute('tabindex', '0');
+  for (const pre of node.querySelectorAll('pre, .nt-math.blk')) pre.setAttribute('tabindex', '0');
+  for (const a of node.querySelectorAll('a')) {
+    if (!safeUrl(a.getAttribute('href'))) {
+      a.replaceWith(document.createTextNode(a.textContent || ''));
+    } else {
       a.target = '_blank';
-      a.rel = 'noopener';
-      a.textContent = lk.label || lk.url;
-      list.append(a);
+      a.rel = 'noreferrer';
     }
-    lkSec.append(list);
-    body.append(lkSec);
   }
-
-  article.append(body);
+  return node;
+}
+function mdBlocks(text) {
+  return renderMd(String(text || ''), { wiki: false }).map(adaptMdNode);
+}
+function mdInline(text) {
+  const nodes = mdBlocks(text);
+  if (nodes.length === 1 && nodes[0].tagName === 'P') return [...nodes[0].childNodes];
+  return nodes;
 }
 
-// 只要阅读层（主页点一条）：不画雷达页，数据用主页手上那份，看过、收藏改了告诉它
-export const reader = (root, alive, embed) => render(root, alive, null, embed);
-
-export async function render(root, alive, q, embed = null) {
-  const hashPath = location.hash.slice(1).split('?')[0];
-  let deepLinkPending = q?.get('open') || (hashPath.startsWith('/radar/') ? hashPath.slice('/radar/'.length) : '') || null;
-  let view = q?.get('d') || null; // null = 总览，否则是领域 id
-  const day = q?.get('day') || null; // null = 最新（默认页），否则翻那一天
-  const fromOverview = cameFromOverview;
-  cameFromOverview = false;
-
-  let data = null;
-  let loadErr = '';
-  let days = null; // /api/radar/days：{today, days:[{day,total,unread}]}
-  let daysErr = '';
-  let autoTried = false; // 这次打开自动标过已读没有：改回没看后不能又标上
-  let activeId = null;
-  let activeDetail = null;
-  let detailLoading = false;
-  let detailErr = '';
-  let origOpen = false;
-
-  let lastTrigger = null;
-  let pendingFocus = null; // 等保存结果时按的是哪条的哪个按钮 {id, act}，翻到别的条就作废
-  let pushedModal = false; // 阅读层在历史里占着一层
-  let suppressNextPop = false; // 自己发的 history.back() 还没落地
-  let pushAfterPop = false; // 没落地时又点开了一条，等落地再加那一层
-  const saveErrs = new Map(); // 没存上的条目 id → 报错，翻回去还看得到
-  const detailCache = new Map();
-
-  const host = document.createElement('div');
-  host.className = 'rx';
-  host.innerHTML = `<header class="k-top r-mast">
-      <div class="r-mast-l">
-        <a class="r-home" id="rHome" href="${escHtml(radarHash({ day }))}" hidden>${CHEV(-1)}<span>总览</span></a>
-        <h1>前沿</h1>
-        <span class="r-updated" id="rUpdated" role="status"></span>
-      </div>
-      <div class="r-datebar" id="rDateBar" hidden>
-        <nav class="r-days" id="rDays" aria-label="日期"></nav>
-        <button type="button" class="r-unread-only" id="rUnread" data-act="unread" aria-pressed="false">只看没看的</button>
-      </div>
-    </header>
-    <p class="r-trouble" id="rTrouble" role="alert" hidden></p>
-    <div id="rView"></div>
-    <p class="r-sum" id="rSum" hidden></p>
-    <dialog class="r-reader" id="rReader" aria-label="条目详情">
-      <div class="r-rd-stage" id="rRdStage">
-        <button type="button" class="r-nav-side r-nav-prev" id="rPrevDesk">
-          ${CHEV(-1)}
-          <span class="r-nav-lbl">上一条</span>
-          <small id="rPrevHint"></small>
-        </button>
-        <div class="r-rd-sheet" id="rRdSheet">
-          <div class="r-rd-topbar">
-            <button type="button" class="r-m-back" id="rBack">${CHEV(-1)}<span>返回</span></button>
-            <span class="r-rd-pos" id="rRdPos"></span>
-            <span class="r-rd-label" id="rRdLabel"></span>
-            <button type="button" class="r-close-btn" id="rClose" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-          </div>
-          <div class="r-rd-scroll" id="rRdBody" data-scroll-ok tabindex="-1"></div>
-          <div class="r-rd-mfoot">
-            <button type="button" class="r-m-nav" id="rPrevMob">${CHEV(-1)}<span>上一条</span></button>
-            <span class="r-m-pos" id="rRdPosMob"></span>
-            <button type="button" class="r-m-nav" id="rNextMob"><span>下一条</span>${CHEV(1)}</button>
-          </div>
-        </div>
-        <button type="button" class="r-nav-side r-nav-next" id="rNextDesk">
-          ${CHEV(1)}
-          <span class="r-nav-lbl">下一条</span>
-          <small id="rNextHint"></small>
-        </button>
-      </div>
-    </dialog>`;
-  if (embed) {
-    host.classList.add('rx-embed');
-    host.querySelector('.r-mast').remove();
-    host.querySelector('#rView').remove();
-    root.append(host);
-  } else {
-    host.querySelector('.r-mast').prepend(foldButton());
-    root.replaceChildren(host);
+// 中文标题只在词和词之间换行，不把双字词拆成两行
+const seg = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('zh', { granularity: 'word' }) : null;
+const phrase = t => {
+  const s = String(t || '');
+  if (!seg || !s) return [s];
+  const out = [];
+  for (const { segment: w, isWordLike } of seg.segment(s)) {
+    if (isWordLike && out.length && !/[「（《]$/.test(out.at(-1))) out.push(w);
+    else out.push((out.pop() || '') + w);
   }
+  return out.flatMap((w, i) => (i ? [h('wbr'), w] : [w]));
+};
 
-  const $ = s => host.querySelector(s);
-  const dlg = $('#rReader');
-
-  const itemOf = id => navIn(data, id).current || (activeDetail?.id === id ? activeDetail : null);
-
-  function mergeUpdatedItem(updated) {
-    if (!updated || !updated.id) return;
-    detailCache.set(updated.id, updated);
-    if (activeId === updated.id) activeDetail = updated;
-    const item = navIn(data, updated.id).current;
-    if (!item) return;
-    for (const k of ['is_read', 'saved_to_topic', 'queued_for_deep_dive', 'has_deep_dive']) item[k] = updated[k];
+// 真接口请求：断网和英文错误一律转成中文，不把浏览器/程序英文原话露给页面
+async function readJson(url, opts, fallback) {
+  let res, body = null;
+  const broke = e => new Error(`${fallback}：${e?.name === 'TimeoutError' ? '等太久没回话' : '网络连接失败'}`);
+  try {
+    res = await fetch(url, { cache: 'no-store', ...opts });
+  } catch (e) {
+    throw broke(e);
   }
-
-  function paintDays() {
-    const nav = $('#rDays');
-    const html = !daysErr && days?.days.length ? daysHtml(days, day, view) : '';
-    $('#rDateBar').hidden = !html && !daysErr;
-    if (nav.dataset.html === html) return;
-    const held = nav.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
-    nav.innerHTML = html;
-    nav.dataset.html = html;
-    if (held) nav.querySelector(`[href="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
-    const on = nav.querySelector('.on');
-    if (on) nav.scrollLeft += on.getBoundingClientRect().right - nav.getBoundingClientRect().right + 3;
+  try { body = await res.json(); } catch (e) { if (e?.name === 'TimeoutError') throw broke(e); }
+  if (!res.ok) {
+    const detail = typeof body?.detail === 'string' && hasZh(body.detail) ? body.detail.trim() : '';
+    throw Object.assign(new Error(detail || `${fallback}（HTTP ${res.status}）`), { status: res.status });
   }
+  return body;
+}
 
-  async function loadDays() {
-    if (embed) return;
-    const res = await fetchRadarJson('/api/radar/days'), was = daysErr;
-    if (!alive()) return;
-    if (res.ok && Array.isArray(res.data?.days)) {
-      days = res.data;
-      daysErr = '';
-    } else {
-      daysErr = res.error || '接口返回的内容不对';
-    }
-    paintDays();
-    if (daysErr !== was) paintPage();
-  }
+const WAIT = 15000; // 单条的读和写最多等这么久，不然讲解层会一直停在「正在读」
 
-  // 页头只写一句最要紧的；出了什么事、报错原文写在正文最上面
-  function paintTrouble() {
-    const say = [];
-    if (loadErr && data) say.push(`<span>刚才没刷新成功，下面还是上次读到的内容。<small>${escHtml(loadErr)}</small></span>`);
-    if (daysErr) say.push(`<span class="r-days-err">以前的日期没读到，暂时翻不了旧的。<small>${escHtml(daysErr)}</small></span>`);
-    const label = data && !day && !loadErr ? updatedLabel(data) : null;
-    if (label?.stale) say.push(`<span>${data.as_of ? `前沿有一阵没更新了，下面是旧的内容（${escHtml(label.text)}）。` : '前沿还从没更新过，等第一次抓取跑完才有内容。'}</span>`);
-    if (data && (loadErr || daysErr)) say.push('<button type="button" class="r-retry" data-act="retry">再试一次</button>'); // 没内容时下面那块自己有
-    const box = $('#rTrouble'), html = say.join('');
-    box.hidden = !html;
-    if (box.innerHTML !== html) box.innerHTML = html;
-  }
-
-  function paintPage() {
-    if (embed) return embed.changed();
-    paintTrouble();
-    const upd = $('#rUpdated');
-    const label = data && !day ? updatedLabel(data) : null; // 以前的日子没有「过期」可说
-    const text = loadErr
-      ? (data ? '刷新失败，显示的是上次的内容' : '读取失败')
-      : !data ? '读取中…' : daysErr && !label?.stale ? '以前的日期没读到' : [data.date, label?.text].filter(Boolean).join(' · ');
-    upd.className = `r-updated${loadErr || (daysErr && !label?.stale) ? ' is-err' : day ? ' is-past' : label?.stale ? ' is-stale' : ''}`;
-    upd.innerHTML = `<i aria-hidden="true"></i><span>${escHtml(text)}</span>`;
-
-    const box = $('#rView');
-    if (!data) {
-      box.innerHTML = loadErr
-        ? `<div class="r-err-box" role="alert"><p>前沿的内容没读到。<small>${escHtml(loadErr)}</small></p><button type="button" class="r-retry" data-act="retry">再试一次</button></div>`
-        : '<p class="r-loading">读取中…</p>';
-      $('#rSum').hidden = true;
-      $('#rHome').hidden = !view;
-      return;
-    }
-
-    const domains = data.domains;
-    if (view && !domains.some(d => d.id === view)) {
-      view = null;
-      try { history.replaceState(history.state, '', radarHash({ day })); } catch { /* ignore */ }
-    }
-    const active = view ? domains.find(d => d.id === view) : null;
-    const counts = domains.map(d => shownItems(d.items, unreadOnly).length);
-    $('#rSum').hidden = false;
-    const has = unreadOnly ? '没看的' : day ? '内容' : '更新';
-    $('#rSum').textContent = `${counts.filter(Boolean).length} / ${domains.length} 领域有${has} · 共 ${counts.reduce((a, b) => a + b, 0)} 条`;
-    $('#rHome').hidden = !active;
-    const held = box.contains(document.activeElement) && document.activeElement.dataset.open; // 重画后焦点还给原来那张卡
-    box.innerHTML = active ? domainPageHtml(domains, active, day, unreadOnly) : overviewHtml(domains, day, unreadOnly);
-    host.classList.toggle('unread-only', unreadOnly);
-    $('#rUnread').setAttribute('aria-pressed', String(unreadOnly));
-    const inView = (active ? [active] : domains).flatMap(d => d.items);
-    if (unreadOnly && inView.every(it => it.is_read)) {
-      const what = active ? '这个领域' : '这一天';
-      const panel = `<div class="r-empty-panel r-allread"><p>${inView.length ? `${what}的都看完了。` : `${what}没有内容。`}</p><button type="button" class="r-retry" data-act="unread">显示全部</button></div>`;
-      if (active) box.querySelector('.r-stage').innerHTML = panel;
-      else box.innerHTML = panel;
-    }
-    if (held) {
-      const card = box.querySelector(`[data-open="${CSS.escape(held)}"]`);
-      // 「只看没看的」下这张刚存成看过、收起来了，焦点交给开关
-      (unreadOnly && !card?.checkVisibility() ? $('#rUnread') : card)?.focus({ preventScroll: true });
-    }
-    fitLeads();
-    box.querySelector('.r-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
-  }
-
-  // 头条框的宽高排好版才知道，量完再定横图铺满还是放右边
-  function fitLeads() {
-    for (const lead of host.querySelectorAll('.r-lead')) {
-      const item = navIn(data, lead.dataset.open).current;
-      if (!item) continue;
-      const { width: w, height: h } = lead.querySelector('.r-media').getBoundingClientRect();
-      const cov = lead.querySelector('.r-cov');
-      const box = { vw: innerWidth, w, h };
-      if (w && coverLayout(item, { box }).fit !== cov.dataset.fit) cov.outerHTML = coverHtml(item, { box });
-    }
-  }
-
-  // 弹窗打开后才量得到高度：原文没超过 6 行就不出「展开全文」
-  function fitOrig() {
-    const orig = $('#rOrig');
-    if (orig) $('.r-orig-btn').hidden = !origOpen && orig.scrollHeight <= orig.clientHeight + 2;
-  }
-
-  function paintReader({ focusAct = null, initialFocus = false } = {}) {
-    if (!activeId) {
-      if (dlg.open) dlg.close();
-      return;
-    }
-    const bodyEl = $('#rRdBody');
-    const prevScroll = bodyEl.scrollTop;
-    const activeEl = document.activeElement;
-    const keepAct = focusAct
-      || (activeEl && bodyEl.contains(activeEl) ? activeEl.dataset?.act : null)
-      || pendingFocus?.act;
-
-    const nav = navIn(data, activeId);
-    const { current: listed, domain } = nav;
-    // 列表里的名次、热度、数字优先；详情只补深拆解正文
-    const item = activeDetail ? { ...activeDetail, ...listed, deep_dive: activeDetail.deep_dive } : listed;
-    const sections = item?.has_deep_dive ? item.deep_dive?.sections?.length || 0 : 0;
-
-    $('#rRdLabel').textContent = detailLoading
-      ? '读取详情中…'
-      : item?.has_deep_dive
-        ? `深度拆解${sections ? ` · ${sections} 段` : ''}`
-        : '条目快览';
-
-    $('#rRdPos').textContent = nav.posText;
-    $('#rRdPos').hidden = !nav.posText;
-    $('#rRdPosMob').textContent = nav.posText;
-
-    const hint = (it, end) => {
-      const to = spotIn(domain, it);
-      return to ? `${to.label} #${to.rank}` : nav.posText ? end : '';
-    };
-    const spot = spotIn(domain, listed);
-    for (const [ids, to] of [[['#rPrevDesk', '#rPrevMob'], nav.prev], [['#rNextDesk', '#rNextMob'], nav.next]]) {
-      for (const sel of ids) $(sel).disabled = !to;
-    }
-    $('#rPrevHint').textContent = hint(nav.prev, '已是第 1 条');
-    $('#rNextHint').textContent = hint(nav.next, '已是最后一条');
-
-    renderDetailInto(bodyEl, item, {
-      id: activeId,
-      domain,
-      spot,
-      loading: detailLoading,
-      error: detailErr,
-      stateErr: saveErrs.get(activeId) || '',
-      hideNew: !spot || boardFirstDayState(spot.items),
-      origOpen,
-    });
-    if (dlg.querySelector('#rRdTitle')) {
-      dlg.setAttribute('aria-labelledby', 'rRdTitle');
-      dlg.removeAttribute('aria-label');
-    } else {
-      dlg.removeAttribute('aria-labelledby');
-      dlg.setAttribute('aria-label', '条目详情');
-    }
-
-    const wasOpen = dlg.open;
-    if (!wasOpen) {
-      dlg.showModal();
-      document.body.classList.add('r-reader-open');
-    }
-    fitOrig();
-    bodyEl.scrollTop = initialFocus ? 0 : prevScroll;
-
-    if (keepAct) {
-      const nextBtn = bodyEl.querySelector(`[data-act="${CSS.escape(keepAct)}"]`);
-      if (nextBtn) nextBtn.focus({ preventScroll: true });
-    } else if (!wasOpen || initialFocus) {
-      bodyEl.focus({ preventScroll: true });
-    }
-  }
-
-  async function load() {
-    loadDays();
-    const res = await fetchRadarJson(`/api/radar/domains${day ? `?day=${encodeURIComponent(day)}` : ''}`);
-    if (!alive()) return;
-    if (res.ok && domainsOk(res.data)) {
-      data = res.data;
-      loadErr = '';
-    } else {
-      loadErr = res.error || '接口返回的内容不对';
-    }
-    paintPage();
-    if (activeId) paintReader();
-  }
-
-  // 阅读层在历史里只占一层：翻条、点别的卡都是换掉这一层，后退一次就关
-  function noteHistory(id, fresh) {
-    if (suppressNextPop) {
-      pushAfterPop ||= fresh;
-      return;
-    }
-    if (!pushedModal && !fresh) return; // 深链直接打开的没有加层
+const realApi = {
+  async domains(day, fallback = '前沿没读到') {
+    const url = day ? `/api/radar/domains?day=${encodeURIComponent(day)}` : '/api/radar/domains';
+    const d = await readJson(url, {}, fallback);
+    if (!domainsOk(d)) throw new Error(fallback);
+    return d;
+  },
+  async days() {
+    const d = await readJson('/api/radar/days', {}, '日期没读到');
+    if (!daysOk(d)) throw new Error('日期没读到');
+    return d;
+  },
+  async item(id) {
+    let x;
     try {
-      history[pushedModal ? 'replaceState' : 'pushState']({ ...(history.state || {}), radarOpen: id, radarModal: true }, '', location.href);
-      pushedModal = true;
-    } catch { /* ignore */ }
-  }
-
-  async function openDetail(id, { force = false, trigger = null, silent = false, skipHistoryPush = false } = {}) {
-    if (trigger) lastTrigger = trigger;
-    if (activeId !== id) {
-      origOpen = false;
-      pendingFocus = null;
-      autoTried = false;
+      x = await readJson(itemUrl(id), { signal: AbortSignal.timeout(WAIT) }, '这条没读到');
+    } catch (e) {
+      if (e.status === 404) return null;
+      throw e;
     }
-    activeId = id;
-    detailErr = '';
-    if (!skipHistoryPush) noteHistory(id, !dlg.open);
-
-    const cached = !force ? detailCache.get(id) : null;
-    if (cached) {
-      activeDetail = cached;
-      detailLoading = false;
-      paintReader({ initialFocus: !silent });
-      autoRead();
-      return;
-    }
-    if (!silent) {
-      activeDetail = null;
-      detailLoading = true;
-      paintReader({ initialFocus: true });
-    }
-
-    const res = await fetchRadarJson(itemUrl(id));
-    if (!alive() || activeId !== id) return;
-    detailLoading = false;
-    if (res.ok) {
-      mergeUpdatedItem(res.data);
-      activeDetail = res.data;
-    } else if (!silent) {
-      detailErr = res.error;
-    }
-    paintReader();
-    autoRead();
-  }
-
-  // 打开且正文出来了就算看过
-  function autoRead() {
-    if (autoTried || activeDetail?.id !== activeId) return;
-    autoTried = true;
-    if (!itemOf(activeId)?.is_read && !keptUnread().has(activeId)) writeState(activeId, { is_read: true });
-  }
-
-  function stepReader(delta) {
-    if (!activeId) return;
-    const nav = navIn(data, activeId);
-    const target = delta < 0 ? nav.prev : nav.next;
-    if (target) openDetail(target.id);
-  }
-
-  async function writeState(id, patch, btn = null) {
-    const mine = btn && { id, act: btn.dataset.act };
-    if (mine) {
-      pendingFocus = mine;
-      btn.disabled = true;
-    }
-    saveErrs.delete(id);
-    const res = await fetchRadarJson(itemStateUrl(id), {
+    if (!x?.id) throw new Error('这条没读到');
+    return x;
+  },
+  async patch(id, change) {
+    return readJson(itemStateUrl(id), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    // 换了日期这一页就作废了，但改回没看要照样记住
-    if (res.ok && 'is_read' in patch) keepUnread(id, !patch.is_read);
+      body: JSON.stringify(change),
+      signal: AbortSignal.timeout(WAIT),
+    }, '没存上');
+  },
+};
+
+// 图四边的颜色、左边沿的颜色、左边和底下空着多少：封面拿左边沿当底色，渐变只盖空着的那一段
+const edges = new Map();
+function edgeOf(img) {
+  if (!img.naturalWidth || !img.naturalHeight) return null;
+  if (edges.has(img.src)) return edges.get(img.src);
+  const W = 640;
+  const H = Math.max(1, Math.round((W * img.naturalHeight) / img.naturalWidth));
+  const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  c.canvas.width = W;
+  c.canvas.height = H;
+  c.drawImage(img, 0, 0, W, H);
+  const px = c.getImageData(0, 0, W, H).data;
+  const at = (x, y) => (y * W + x) * 4;
+  const all = [], left = [];
+  for (let y = 0; y < H; y += 8) { left.push(at(0, y)); all.push(at(0, y), at(W - 1, y)); }
+  for (let x = 0; x < W; x += 8) all.push(at(x, 0), at(x, H - 1));
+  const mean = ps => [0, 1, 2, 3].map(k => ps.reduce((n, p) => n + px[p + k], 0) / ps.length);
+  const m = mean(all), l = mean(left);
+  const css = p => `rgb(${p.slice(0, 3).map(Math.round).join(' ')})`;
+  const busy = (n, spot) => {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const p = spot(i), q = p + 8;
+      if (Math.max(Math.abs(px[p] - px[q]), Math.abs(px[p + 1] - px[q + 1]), Math.abs(px[p + 2] - px[q + 2])) > 20) k++;
+    }
+    return k > 2;
+  };
+  let quiet = 0, still = 0;
+  while (quiet < W / 3 && !busy(H, y => at(quiet, y))) quiet++;
+  while (still < H / 3 && !busy(W - 2, x => at(x, H - 1 - still))) still++;
+  const out = {
+    ar: img.naturalWidth / img.naturalHeight,
+    clear: m[3] < 200,
+    color: css(m),
+    left: css(l),
+    light: (l[0] * 0.3 + l[1] * 0.59 + l[2] * 0.11) > 120,
+    quiet: quiet / W,
+    still: still / H,
+  };
+  edges.set(img.src, out);
+  return out;
+}
+
+function dress(box) {
+  const pic = box.querySelector('img');
+  const m = pic && edges.get(pic.src);
+  const lead = box.closest('.lead');
+  if (!m) return;
+  for (const el of [box, lead]) el?.style.setProperty('--ar', m.ar);
+  if (!m.clear) (lead || box).style.setProperty('--edge', lead ? m.left : m.color);
+  box.closest('.item')?.classList.toggle('tall', m.ar < 1.7);
+  box.closest('.band')?.classList.toggle('compact', m.ar < 1.3);
+  lead?.style.setProperty('--quiet', m.quiet);
+  lead?.style.setProperty('--still', m.still);
+  lead?.classList.toggle('framed', !m.clear && !box.matches('.face') && (m.light || m.quiet < 0.02));
+}
+
+// 一周涨势画成大图：没有封面时它就是封面
+function growth(values, today) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (n, a) => {
+    const e = document.createElementNS(NS, n);
+    for (const [k, v] of Object.entries(a)) e.setAttribute(k, v);
+    return e;
+  };
+  const most = Math.max(...values);
+  const hi = Math.max(1, most);
+  const lo = Math.min(0, ...values);
+  const pt = values.map((v, i) => [(i / (values.length - 1)) * 100, 96 - ((v - lo) / (hi - lo)) * 88]);
+  const d = pt.map(([x, y], i) => {
+    if (!i) return `M${x} ${y}`;
+    const [px, py] = pt[i - 1], m = (px + x) / 2;
+    return `C${m} ${py} ${m} ${y} ${x} ${y}`;
+  }).join('');
+  const svg = el('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  svg.append(
+    ...pt.slice(1, -1).map(([x, y]) => el('path', { class: 'rule', d: `M${x} ${y}V100` })),
+    el('path', { class: 'area', d: `${d}V100H0Z` }),
+    el('path', { class: 'line', d }),
+  );
+  return h('span', { class: 'plot' },
+    svg,
+    h('small', null, most > 0 ? `每天涨的星，最多一天 +${num(most)}` : '这几天没有涨星'),
+    h('small', null, values.length === 7 ? '6 天前' : '最早'),
+    h('small', null, today ? '今天' : '当天'));
+}
+
+const letter = o => h('span', { class: 'letter', 'aria-hidden': 'true' }, initial(o));
+const face = o => {
+  const av = usableAvatar(o);
+  return av ? h('img', { src: av, alt: '', onerror: e => e.target.replaceWith(letter(o)) }) : letter(o);
+};
+const from = o => h('span', { class: `from ${o.source}` }, h('i', { 'aria-hidden': 'true' }, icon(o.source)), o.source === 'x' && face(o), h('span', null, nameOf(o)));
+
+// 图坏了退一格：大图封面 → 头像 → 都没有
+function withoutMedia(o) {
+  if (coverOf(o)) return { ...o, cover_url: null, cover_kind: 'none' };
+  return { ...o, cover_url: null, cover_kind: 'none', avatar_url: null };
+}
+
+const mini = o => {
+  const cov = coverOf(o), av = usableAvatar(o), src = cov || av;
+  const box = h('span', { class: cls('mini', !cov && 'face', o.source) },
+    src ? h('img', { src, alt: '', loading: 'lazy', decoding: 'async', onerror: () => box.replaceWith(mini(withoutMedia(o))) }) : letter(o),
+    h('span', { class: `from ${o.source}` }, h('i', null, icon(o.source))));
+  return box;
+};
+
+const heat = (o, full, today = true) => {
+  const m = o.metric;
+  if (m?.value == null) return null;
+  if (m.kind === 'likes') return h('span', { class: 'heat' }, h('span', null, `${num(m.value)} 赞`));
+  return h('span', { class: 'heat' },
+    h('span', null, `${full ? (m.kind === 'stars_today' ? (today ? '今天 ' : '当天 ') : '本周 ') : ''}${m.estimated ? '约 ' : ''}${signed(m.value)} 星`),
+    o.spark?.length > 1 && sparkline(o.spark),
+    full && m.total != null && h('span', null, `共 ${num(m.total)} 星`));
+};
+
+const marks = o => [
+  o.is_read && tag({ text: '看过', icon: 'check' }),
+  o.saved_to_topic && tag({ text: '已收进选题库', icon: 'inbox', tone: 'accent' }),
+  o.queued_for_deep_dive && tag({ text: '排队深拆', icon: 'learn', tone: 'accent' }),
+].filter(Boolean);
+
+function art(o, today = true, fail) {
+  const cov = coverOf(o), av = usableAvatar(o), src = cov || av;
+  const box = h('span', { class: cls('art', !cov && 'face') });
+  if (!src) {
+    return h('span', { class: 'art none' }, o.spark?.length > 1 ? growth(o.spark, today) : [
+      icon(o.source),
+      o.source === 'github' && h('small', null, o.spark?.length ? '涨势才记了一天，还画不成曲线' : '还没有涨势记录'),
+    ]);
+  }
+  box.append(h('img', {
+    src, alt: '', decoding: 'async',
+    onload: e => { edgeOf(e.target); dress(box); },
+    onerror: fail || (() => {
+      if (cov) box.closest('.lead')?.classList.add('bare');
+      box.replaceWith(art(withoutMedia(o), today));
+    }),
+  }));
+  return box;
+}
+
+// 手动改回没看的：这次浏览里自动标看过时跳过它们，手动再标看过就清掉
+const KEPT = 'radarKeptUnread';
+const kept = () => { try { return new Set(JSON.parse(sessionStorage.getItem(KEPT)) || []); } catch { return new Set(); } };
+const keep = (id, on) => {
+  const ids = kept();
+  ids[on ? 'add' : 'delete'](id);
+  try { sessionStorage.setItem(KEPT, JSON.stringify([...ids])); } catch { /* 存不了就只管这一次打开 */ }
+};
+
+// 保留 app.js 在 history.state 里记的序号 i，避免被 route() 当成新记录覆盖掉 radar 字段
+const keepState = (extra = {}) => ({ ...(history.state || {}), i: history.state?.i ?? 1, ...extra });
+
+// 后退是异步的：没退完之前又点了，先记着，退完再做，不然历史会错一格
+function backing() {
+  let going = false, next = null;
+  return {
+    back() { going = true; history.back(); },
+    get going() { return going; },
+    soon(fn) { if (going) next = fn; else fn(); },
+    done() { going = false; const f = next; next = null; return f; },
+  };
+}
+
+// 跨同页 hashchange（如进领域 / 切日期）保留只看没看开关与后退队列；离开 #/radar 时清掉
+const pageNav = backing();
+let savedOnly = false;
+let savedWeekBack = 0;
+
+// ===== 讲解层：屏幕正中。前沿页和主页共用 =====
+function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true, only = () => false, today = () => true, under = () => '', turn, leave, changed }) {
+  // 写什么只看三样：列表里那条、手里读到的（full：ok / gone / bad）、这会儿在不在读（asking）
+  const full = new Map(), busy = new Set(), asking = new Set();
+  let dialog = null, now = null, say, timer, deepBox, linkBox, deepKey, barKey, bodyKey, seen = null, saves = 0;
+  // 读的时候从列表里撤了：先留着屏幕上那份，读完再定
+  const item = id => find(id) || full.get(id)?.item || (asking.has(id) && seen?.id === id ? seen : undefined);
+  // 没在读又没结论也算没读到，总给一个「再试一次」；none：读的时候还没说有深拆，现在说有了，那次的结论不作数
+  const state = id => {
+    const got = full.get(id);
+    return asking.has(id) && (!got?.state || (got.none && item(id))) ? 'wait' : got?.state || 'bad';
+  };
+  const q = s => dialog.querySelector(s);
+  const refocus = act => ((act && q(`[data-act="${act}"]:not(:disabled)`)) || q('.read')).focus({ preventScroll: true });
+  const named = (b, act) => { b.dataset.act = act; return b; };
+
+  let was = null;
+  const here = () => (dialog ? 'open' : under());
+  const onClick = e => {
+    if (!alive()) return document.removeEventListener('click', onClick, true);
+    if (e.detail > 1 && was !== null && was !== here()) { e.preventDefault(); e.stopPropagation(); } else was = here();
+  };
+  const onKey = e => {
+    if (!alive()) return document.removeEventListener('keydown', onKey, true);
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ') && host.contains(e.target) && e.target.closest('button, a')) e.preventDefault();
+  };
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+
+  function tell(text, retry) {
+    clearTimeout(timer);
+    if (!dialog) return retry && toast(text, { bad: true });
+    const had = say.contains(document.activeElement);
+    say.classList.toggle('bad', !!retry);
+    say.replaceChildren(...[text && h('span', null, text), retry && button({ label: '再存一次', small: true, onClick: retry })].filter(Boolean));
+    if (had) (say.querySelector('button') || q('.read')).focus({ preventScroll: true });
+    if (text && !retry) timer = setTimeout(() => say.replaceChildren(), 4000);
+  }
+
+  async function save(o, change, said) {
+    const [key] = Object.keys(change), lock = o.id + key, wasKept = kept().has(o.id);
+    if (busy.has(lock)) return;
+    busy.add(lock); saves++;
+    if (key === 'is_read') keep(o.id, !change.is_read);
+    try {
+      const r = await api.patch(o.id, change);
+      for (const x of new Set([o, item(o.id), full.get(o.id)?.item])) if (x) x[key] = r?.[key] ?? change[key];
+    } catch (e) {
+      if (key === 'is_read') keep(o.id, wasKept);
+      busy.delete(lock); saves++;
+      if (alive()) {
+        changed(); // 让首页/前沿页的没看条数回到真实值
+        const reason = hasZh(e?.message) ? e.message.replace(/^没存上[：:]?/, '').trim() : '网络连接失败';
+        tell(`${now && now !== o.id ? '刚才那条没存上' : '没存上'}${reason ? `：${brief(reason, 40)}` : ''}`, () => save(o, change, said));
+      }
+      return;
+    }
+    busy.delete(lock); saves++;
     if (!alive()) return;
-    if (res.ok) {
-      mergeUpdatedItem(res.data);
-      paintPage();
-      if ('is_read' in patch) loadDays();
-    } else {
-      saveErrs.set(id, `没存上：${res.error}`);
-    }
-    // 回来时可能已经翻到别的条：那就只记下结果，不动眼前这条
-    if (activeId === id) paintReader({ focusAct: mine && pendingFocus === mine ? mine.act : null });
-    if (mine && pendingFocus === mine) pendingFocus = null;
+    changed();
+    if (!dialog) return;
+    if (now === o.id) { redraw(); tell(said); } else if (say.matches('.bad')) tell('');
   }
 
-  const plainClick = e => e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
-
-  host.addEventListener('click', e => {
-    const openBtn = e.target.closest('[data-open]');
-    if (openBtn) {
-      openDetail(openBtn.dataset.open, { trigger: openBtn });
-      return;
+  async function load(id) {
+    try {
+      const x = await api.item(id);
+      return x ? { state: 'ok', item: x } : { state: 'gone' };
+    } catch (e) {
+      return { state: 'bad', msg: hasZh(e?.message) ? e.message : '这条没读到：网络连接失败' };
     }
-
-    if (e.target.closest('.r-dom-all') && plainClick(e)) {
-      // 记下滚到哪了，后退回来时接着看
-      try { history.replaceState({ ...(history.state || {}), radarY: Math.round(scrollY) }, ''); } catch { /* ignore */ }
-      cameFromOverview = true;
-      return;
-    }
-    if (e.target.closest('#rHome') && fromOverview && plainClick(e)) {
-      e.preventDefault();
-      history.back();
-      return;
-    }
-    const tab = e.target.closest('.r-tab');
-    if (tab && plainClick(e)) {
-      // 换页签不进历史，后退一次就回总览
-      e.preventDefault();
-      view = tab.dataset.dom;
-      try { history.replaceState(history.state, '', radarHash({ day, d: view })); } catch { /* ignore */ }
-      paintPage();
-      paintDays();
-      $('.r-tab.on')?.focus({ preventScroll: true });
-      return;
-    }
-
-    const actBtn = e.target.closest('[data-act]');
-    if (actBtn) {
-      const act = actBtn.dataset.act;
-      if (act === 'retry') { load(); return; }
-      if (act === 'retry-detail') { openDetail(actBtn.dataset.id, { force: true }); return; }
-      if (act === 'orig') { origOpen = !origOpen; paintReader({ focusAct: 'orig' }); return; }
-      if (act === 'unread') {
-        unreadOnly = !unreadOnly;
-        paintPage();
-        $('#rUnread').focus({ preventScroll: true });
-        return;
-      }
-
-      const id = actBtn.dataset.id;
-      const item = itemOf(id);
-      if (!item) return;
-      if (act === 'save') writeState(id, { saved_to_topic: !item.saved_to_topic }, actBtn);
-      else if (act === 'read') writeState(id, { is_read: !item.is_read }, actBtn);
-      else if (act === 'queue') writeState(id, { queued_for_deep_dive: !item.queued_for_deep_dive }, actBtn);
-    }
-  });
-
-  // 图没下载到：封面退到头像或排版封面，小头像退到首字母（error 不冒泡，用捕获）
-  host.addEventListener('error', e => {
-    const img = e.target;
-    if (img.tagName !== 'IMG') return;
-    const id = img.closest('[data-open]')?.dataset.open || activeId;
-    const item = itemOf(id);
-    if (!item) return;
-    const cov = img.closest('.r-cov');
-    Object.assign(item, withoutImage(item, img.getAttribute('src')));
-    if (!cov) img.outerHTML = initialHtml(item, img.dataset.cls);
-    else if (cov.dataset.size === 'rd') cov.parentElement.remove();
-    else cov.outerHTML = coverHtml(item, { size: cov.dataset.size, lazy: false });
-  }, true);
-
-  function closeReader({ fromPop = false, restoreFocus = true, skipHistory = false } = {}) {
-    if (!activeId && !dlg.open && !pushedModal) return;
-    const prevId = activeId;
-    const wasPushed = pushedModal;
-    activeId = null;
-    activeDetail = null;
-    detailLoading = false;
-    detailErr = '';
-    pendingFocus = null;
-    pushedModal = false;
-    pushAfterPop = false;
-    document.body.classList.remove('r-reader-open');
-
-    if (dlg.open) dlg.close();
-
-    if (!skipHistory) {
-      if (wasPushed && !fromPop) {
-        suppressNextPop = true;
-        history.back();
-      } else if (location.hash.startsWith('#/radar/') || (location.hash.startsWith('#/radar?') && location.hash.includes('open='))) {
-        try { history.replaceState(history.state, '', radarHash({ day, d: view })); } catch { /* ignore */ }
-      }
-    }
-
-    if (restoreFocus) {
-      const sel = prevId ? `[data-open="${CSS.escape(prevId)}"]` : '';
-      const trig = (sel && host.querySelector(sel))
-        || (lastTrigger && lastTrigger.isConnected ? lastTrigger : null);
-      // 「只看没看的」下刚看完的那张收起来或整片换掉了，焦点交给开关
-      const to = unreadOnly && !trig?.checkVisibility() ? $('#rUnread') : trig;
-      to?.focus({ preventScroll: true });
-    }
-    lastTrigger = null;
   }
 
-  $('#rClose').addEventListener('click', () => closeReader());
-  $('#rBack').addEventListener('click', () => closeReader());
-  $('#rPrevDesk').addEventListener('click', () => stepReader(-1));
-  $('#rNextDesk').addEventListener('click', () => stepReader(1));
-  $('#rPrevMob').addEventListener('click', () => stepReader(-1));
-  $('#rNextMob').addEventListener('click', () => stepReader(1));
+  // 打开、点「再试一次」、后台刷新都走这里，同一条同时只有一份在读。fresh：人等着看，上次的结论先收掉
+  async function ask(id, fresh) {
+    if (fresh) full.set(id, { item: full.get(id)?.item });
+    if (asking.has(id)) return;
+    asking.add(id);
+    const before = saves;
+    let got, had;
+    // 发出去时列表还没说有深拆，没带正文回来时却说有了：那份是旧的，补读一次，只补一次
+    for (let left = 2; left--;) {
+      had = !!item(id)?.has_deep_dive;
+      got = await load(id);
+      if (had || got.state !== 'ok' || got.item.deep_dive || !find(id)?.has_deep_dive) break;
+    }
+    const mine = item(id), old = full.get(id);
+    asking.delete(id);
+    if (got.item && mine && saves !== before) for (const k of ['is_read', 'saved_to_topic', 'queued_for_deep_dive']) got.item[k] = mine[k]; // 读的时候存过：以存的为准
+    got.none = !had && !got.item?.has_deep_dive;
+    // 没读到，但手里那份照样能看：当没发生
+    if (got.state === 'ok' || !old?.item || (item(id).has_deep_dive && !old.item.deep_dive)) full.set(id, { item: old?.item, ...got });
+    if (!dialog || now !== id || !alive()) return;
+    redraw();
+    if (!old || old.state === 'ok') return; // 打开时已经标过看过的，后台读到了不再标
+    if (got.state === 'ok') read(item(id));
+    else if (!old.state) changed();
+  }
+  const read = o => {
+    if (!o.is_read) {
+      if (kept().has(o.id)) changed();
+      else save(o, { is_read: true });
+    }
+  };
 
-  dlg.addEventListener('click', e => {
-    if (e.target === dlg || e.target === $('#rRdStage')) closeReader();
+  // 没读到：说原因，给一个「再试一次」
+  const missed = what => {
+    const why = (full.get(now)?.msg || '').replace(/^这条没读到[：:]?/, '').trim();
+    return [h('p', { class: 'k-note' }, `${what}没读到${why && `：${why}`}`), button({
+      label: '再试一次', icon: 'sync', small: true,
+      onClick: () => { ask(now, true); redraw(); refocus(); },
+    })];
+  };
+  const prose = t => (t || '').split(/\n\n+/).filter(p => p.trim()).map(p => (p.startsWith('- ')
+    ? h('ul', null, p.split('\n').map(l => h('li', null, l.replace(/^- /, ''))))
+    : h('p', null, p)));
+
+  function original(o) {
+    const ps = prose(o.desc);
+    if (!ps.length) return null;
+    const more = ps.length > 3 && o.desc.length > 260, rest = ps.slice(2);
+    const b = more && h('button', {
+      class: 'k-link', type: 'button', 'aria-expanded': 'false',
+      onclick: () => {
+        const on = b.getAttribute('aria-expanded') !== 'true';
+        b.setAttribute('aria-expanded', String(on));
+        rest.forEach(p => { p.hidden = !on; });
+        b.firstChild.textContent = on ? '收起' : '展开全文';
+      },
+    }, h('span', null, '展开全文'));
+    if (more) rest.forEach(p => { p.hidden = true; });
+    return h('section', { class: cls('origin', o.source, !o.has_deep_dive && 'main-body') }, h('h3', null, o.source === 'x' ? '原帖' : '作者怎么介绍的'), ps, b);
+  }
+
+  function deep() {
+    const o = item(now), got = full.get(now), dd = got?.item?.deep_dive;
+    const key = [now, dd ? JSON.stringify(dd) : o.has_deep_dive ? `${state(now)}${got?.msg}` : !!o.queued_for_deep_dive].join();
+    if (key === deepKey) return;
+    deepKey = key;
+    const note = t => h('p', { class: 'k-note' }, t);
+    const extra = {
+      basics: dd?.terms?.length && h('dl', { class: 'terms' }, dd.terms.map(t => h('div', null, h('dt', null, t.word), h('dd', null, mdInline(t.plain))))),
+      how: dd?.how_steps?.length && h('ol', { class: 'steps' }, dd.how_steps.map(x => h('li', null, h('b', null, mdInline(cleanStepTitle(x.title))), h('span', null, mdInline(x.text))))),
+    };
+    const stdKeys = Object.keys(SECTIONS);
+    const restSecs = dd?.sections?.filter(x => !Object.hasOwn(SECTIONS, x.key) && x.md?.trim()) || [];
+    const parts = dd ? [
+      dd.tldr && h('section', null, h('h3', null, '一句话'), mdBlocks(dd.tldr)),
+      ...stdKeys.map(k => {
+        const s = dd.sections?.find(x => x.key === k && x.md?.trim());
+        return (s || extra[k]) && h('section', null, h('h3', null, SECTIONS[k]), s && h('div', { class: 'md' }, mdBlocks(s.md)), extra[k]);
+      }),
+      ...restSecs.map(s => h('section', null, h('h3', null, s.title || s.key), h('div', { class: 'md' }, mdBlocks(s.md)))),
+    ] : o.has_deep_dive
+      ? { wait: () => [note('正在读深拆'), loadingState(4)], ok: () => [note('深拆还没做好')], gone: () => [note('没有这一条，可能已经清掉了')], bad: () => missed('深拆') }[state(now)]()
+      : [note(o.queued_for_deep_dive ? '已经排进深拆，做好了会出现在这里' : '这条还没有深拆，想细看就排个队')];
+    const links = (dd?.links || []).filter(l => safeUrl(l.url));
+    const held = deepBox.contains(document.activeElement);
+    deepBox.replaceChildren(...parts.filter(Boolean));
+    if (held) q('.read').focus({ preventScroll: true });
+    if (deepBox.querySelector('.nt-math')) drawMath(deepBox); // 公式库在外网：有公式才取，取不到就留原文
+    linkBox.replaceChildren(...(links.length ? [h('section', { class: 'links' }, h('h3', null, '相关链接'),
+      links.map(l => h('a', { class: 'k-link', href: safeUrl(l.url), target: '_blank', rel: 'noreferrer' }, h('span', null, l.label || l.url), icon('up'))))] : []));
+  }
+
+  function bar() {
+    const o = seen = item(now), url = safeUrl(o.url), xs = list(), at = xs.indexOf(now), loc = where(o) || '';
+    const key = [now, loc, at, xs.length, only(), !!o.is_read, !!o.saved_to_topic, !!o.queued_for_deep_dive, !!o.has_deep_dive, url].join();
+    if (key === barKey) return;
+    barKey = key;
+    const act = dialog.contains(document.activeElement) && document.activeElement.dataset.act;
+    const b = (name, label, ic, kind, change, said) => named(button({ label, icon: ic, kind, onClick: () => save(o, change, said) }), name);
+    const out = url && named(button({ label: o.source === 'x' ? '看原帖' : '打开原仓库', icon: 'up', href: url }), 'out');
+    if (out) { out.target = '_blank'; out.rel = 'noreferrer'; out.setAttribute('aria-label', o.source === 'x' ? '看原帖' : '打开原仓库'); }
+    q('.sheet-h').replaceChildren(
+      h('span', null, loc),
+      h('span', { class: 'n' }, at < 0 ? '' : `${only() ? '没看的' : ''}第 ${at + 1} 条，共 ${xs.length} 条`),
+      o.is_read ? b('read', '改回没看', 'sync', 'secondary quiet', { is_read: false }, '改回没看了') : b('read', '标成看过', 'check', 'secondary quiet', { is_read: true }, '标成看过了'),
+      shutButton());
+    q('.acts').replaceChildren(...[
+      o.saved_to_topic ? b('save', '已收进选题库', 'check', 'secondary', { saved_to_topic: false }, '从选题库拿出来了') : b('save', '收进选题库', 'inbox', 'primary', { saved_to_topic: true }, '收进选题库了'),
+      !o.has_deep_dive && (o.queued_for_deep_dive ? b('queue', '已排队', 'check', 'secondary', { queued_for_deep_dive: false }, '不排队了') : b('queue', '排队深拆', 'learn', 'secondary', { queued_for_deep_dive: true }, '排进深拆了')),
+      out,
+    ].filter(Boolean));
+    if (act && !dialog.contains(document.activeElement)) refocus(act);
+  }
+  const shutButton = () => named(iconButton({ icon: 'close', label: '关上', plain: true, onClick: () => { hideTip(); leave(); } }), 'close');
+
+  function body(o) {
+    const meta = [o.source === 'x' && o.author_name, postedAt(o), ...extras(o)].filter(Boolean);
+    const showNew = o.is_new && hasPrev(o);
+    const facts = [
+      o.score != null && ['热度', String(o.score)],
+      rankText(o) && ['名次', rankText(o)],
+      showNew ? ['上榜', '新来的'] : o.streak_days > 1 && ['还在涨', `第 ${o.streak_days} 天`],
+    ].filter(Boolean);
+    const hot = heat(o, true, today());
+    const cov = coverOf(o);
+    const knownAr = o.cover_w && o.cover_h ? o.cover_w / o.cover_h : null;
+    const covArt = cov && art(o, today(), () => band.remove());
+    if (covArt && knownAr) covArt.style.setProperty('--ar', knownAr);
+    const band = cov && h('div', { class: cls('band', knownAr && knownAr < 1.3 && 'compact') }, covArt);
+    const missingZh = noZh(o);
+    return [
+      band,
+      h('div', { class: 'line1' }, from(o), missingZh && zhBadge(), meta.map(t => h('span', null, t))),
+      h('h2', { class: 't' }, phrase(titleOf(o))),
+      missingZh && h('p', { class: 'k-note' }, '还没有中文说明'),
+      o.pick_reason && h('div', { class: 'why' }, h('h3', null, '和我有什么关系'), h('p', null, o.pick_reason)),
+      (hot || facts.length > 0) && h('div', { class: 'meter' }, h('div', { class: 'big' }, hot), h('dl', null, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))))),
+      deepBox,
+      original(o),
+      linkBox,
+    ];
+  }
+
+  // 正文上写着的（看过、收藏、排队、深拆另有 bar 和 deep 管）
+  const written = o => (o ? JSON.stringify([{ ...o, is_read: 0, saved_to_topic: 0, queued_for_deep_dive: 0, deep_dive: 0 }, hasPrev(o), today()]) : `${state(now)}${full.get(now)?.msg}`);
+
+  // 后台刷新后：写着的没变就不动正文，变了才整页重画，滚动和焦点留在原处
+  function redraw() {
+    const o = item(now);
+    if (written(o) === bodyKey) { if (o) { bar(); deep(); } return; }
+    const top = q('.read').scrollTop, held = dialog.contains(document.activeElement), act = document.activeElement?.dataset.act;
+    paint();
+    q('.read').scrollTop = top;
+    if (held) refocus(act);
+  }
+
+  function paint() {
+    const o = item(now), xs = list(), at = xs.indexOf(now);
+    const flip = (label, act, to) => {
+      const b = named(h('button', { class: `turn-b ${act}`, type: 'button', 'aria-label': label, onclick: () => step(act === 'after' ? 1 : -1) }, icon('go')), act);
+      b.disabled = !to;
+      return b;
+    };
+    deepBox = h('div', { class: 'deep' });
+    linkBox = h('div');
+    deepKey = null;
+    barKey = null;
+    bodyKey = written(o);
+    seen = o;
+    const lost = () => ({
+      wait: () => [h('p', { class: 'k-note' }, '正在读这一条'), loadingState(4)],
+      gone: () => [emptyState({ text: '没有这一条，可能已经清掉了' })],
+      bad: () => missed('这一条'),
+    })[state(now)]();
+    dialog.dataset.now = now;
+    dialog.setAttribute('aria-label', o ? titleOf(o) : '前沿的一条');
+    dialog.replaceChildren(
+      flip('上一条', 'before', at > 0),
+      h('article', { class: 'sheet' },
+        h('header', { class: 'sheet-h' }, h('span', { class: 'n' }), shutButton()),
+        h('div', { class: 'read', tabindex: '-1' }, h('div', { class: 'text' }, o ? body(o) : h('div', { class: 'deep' }, lost()))),
+        say,
+        h('footer', { class: 'acts' })),
+      flip('下一条', 'after', at >= 0 && at < xs.length - 1));
+    if (o) { bar(); deep(); dialog.querySelectorAll('.art').forEach(dress); }
+  }
+
+  function step(n) {
+    const xs = list(), at = xs.indexOf(now), to = at >= 0 && xs[at + n];
+    if (to) turn(to);
+  }
+
+  function show(id) {
+    if (dialog && now === id) return;
+    const act = dialog && document.activeElement?.dataset.act;
+    now = id;
+    if (!dialog) {
+      say = h('p', { class: 'say', role: 'status' });
+      dialog = h('dialog', {
+        class: 'reader',
+        onclick: e => { if (e.target === dialog) leave(); },
+        oncancel: e => { e.preventDefault(); leave(); },
+        onkeydown: e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); },
+      });
+      host.append(dialog);
+    } else tell('');
+    const o = item(id);
+    if ((!o || o.has_deep_dive) && !full.get(id)?.item?.deep_dive) ask(id, true);
+    paint();
+    if (!dialog.open) dialog.showModal();
+    refocus(act);
+    if (o) {
+      if (!o.has_deep_dive || full.get(id)?.item?.deep_dive) read(o);
+      else changed();
+    }
+  }
+
+  function refresh() {
+    if (!dialog || !now) return;
+    ask(now);
+    redraw();
+  }
+  function hide() { clearTimeout(timer); dialog?.remove(); dialog = null; now = null; }
+  function destroy() {
+    hide();
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+  }
+  return { show, hide, destroy, refresh, get id() { return now; }, get saves() { return saves; } };
+}
+
+// 给主页用：点开居中讲解层、翻条、标已读、后退键关掉、刷新后接着开
+export async function reader(root, alive, { data, changed = () => {}, api = realApi }) {
+  const host = h('div', { class: 'pg-radar k-app' }), nav = backing();
+  const all = () => data?.domains?.flatMap(d => d.items) || [];
+  let last = null, lastId = null, lastField = '';
+  const mark = (id, how) => history[`${how}State`](keepState({ radarModal: true, radarOpen: id }), '');
+  const hasPrevFor = o => {
+    const d = data?.domains?.find(x => x.items.includes(o));
+    if (!d) return true;
+    const peers = d.items.filter(x => x.source === o.source);
+    return peers.some(x => x.rank_prev != null);
+  };
+  const layer = readerLayer(host, {
+    api, alive, changed,
+    find: id => all().find(o => o.id === id),
+    where: o => { const d = data?.domains?.find(x => x.items.includes(o)); return d ? domainShort(d) : ''; },
+    hasPrev: hasPrevFor,
+    today: () => !!data?.as_of,
+    list: () => {
+      const top = data?.top?.id, xs = all().sort(byScore).map(o => o.id);
+      return xs.includes(top) ? [top, ...xs.filter(x => x !== top)] : xs;
+    },
+    turn: id => { mark(id, 'replace'); layer.show(id); },
+    leave: () => { if (nav.going) return; layer.hide(); nav.back(); },
   });
-  dlg.addEventListener('cancel', e => {
+  root.append(host);
+  const fieldOf = b => b?.querySelector('.k-field')?.textContent;
+  const restoreFocus = () => {
+    if (last?.isConnected) return last.focus({ preventScroll: true });
+    const card = root.querySelector('.hm-radar');
+    if (!card) return;
+    const same = [...card.querySelectorAll('[data-id]')].filter(b => b.dataset.id === lastId && b.checkVisibility());
+    (same.find(b => fieldOf(b) === lastField) || same[0] || card.querySelector('.k-lead, .k-item, a[href="#/radar"]'))?.focus({ preventScroll: true });
+  };
+  const onPop = e => {
+    if (!alive()) { layer.destroy(); host.remove(); return removeEventListener('popstate', onPop); }
+    const then = nav.done();
+    if (e.state?.radarModal && e.state.radarOpen) layer.show(e.state.radarOpen);
+    else { layer.hide(); restoreFocus(); }
+    then?.();
+  };
+  const onNavClick = e => {
+    if (!alive()) return document.removeEventListener('click', onNavClick, true);
+    if (!history.state?.radarModal) return;
+    const a = e.target.closest?.('#side a[href^="#/"], #rail a[href^="#/"]');
+    if (!a) return;
     e.preventDefault();
-    closeReader();
+    layer.hide();
+    location.replace(a.getAttribute('href'));
+  };
+  addEventListener('popstate', onPop);
+  document.addEventListener('click', onNavClick, true);
+  onLeave(() => {
+    removeEventListener('popstate', onPop);
+    document.removeEventListener('click', onNavClick, true);
+    layer.destroy();
+    host.remove();
   });
-  dlg.addEventListener('close', () => {
-    // close 事件是晚一步来的：来的时候可能又点开了一条，那就不关
-    if (!dlg.open && (activeId || pushedModal)) closeReader();
+  if (history.state?.radarModal && history.state.radarOpen) layer.show(history.state.radarOpen);
+  return {
+    open(id, from) {
+      nav.soon(() => {
+        if (layer.id === id) return;
+        last = from;
+        lastId = id;
+        lastField = fieldOf(from);
+        mark(id, layer.id ? 'replace' : 'push');
+        layer.show(id);
+      });
+    },
+    set(d) { data = d; layer.refresh(); },
+  };
+}
+
+export async function render(root, alive) {
+  const host = h('div', { class: 'pg-radar page scroll k-app' });
+  const body = h('div', { class: 'main broken' }), head = h('div', { class: 'head' });
+  host.append(head, body);
+  root.replaceChildren(host);
+
+  const asked = () => {
+    const [path, query] = location.hash.split('?'), at = new URLSearchParams(query);
+    let id = path.split('/').slice(2).join('/');
+    try { id = decodeURIComponent(id); } catch { /* 不是编码过的，照原样用 */ }
+    return { day: at.get('day') || null, domain: at.get('d') || null, open: id || at.get('open') || null };
+  };
+  const urlView = asked();
+  const stateView = history.state?.radar;
+  // URL 的 day / domain 始终以地址栏为准，open 以地址栏优先、否则沿用历史状态（刷新后接着开）
+  let view = {
+    day: urlView.day,
+    domain: urlView.domain,
+    open: urlView.open || (stateView && stateView.day === urlView.day && stateView.domain === urlView.domain ? stateView.open : null),
+  };
+  const restoreY = history.state?.radarY ?? null;
+  const restoreDomain = history.state?.radarFromDomain ?? null;
+  history.replaceState(keepState({ radar: view, radarY: null, radarFromDomain: null }), '');
+
+  let data = null, days = null, failed = null, daysErr = null, refreshErr = null;
+  let before = null, loading = false, only = savedOnly, weekBack = savedWeekBack;
+  let list = [], seq = 0, nextLine = null;
+
+  const items = () => data?.domains.flatMap(d => d.items) || [];
+  const find = id => items().find(o => o.id === id);
+  const domainOf = o => data?.domains.find(d => d.items.includes(o));
+  const shown = xs => xs.filter(o => !only || !o.is_read);
+  const todayStr = () => days?.today || localWall(Date.now()).slice(0, 10);
+  const latest = () => days?.latest || data?.date || todayStr();
+  const isToday = () => !data?.date || data.date === todayStr();
+  const when = () => (isToday() ? '今天' : '那天');
+
+  const same = (a, b) => ['day', 'domain', 'open'].every(k => a[k] === b[k]);
+  const urlFor = v => radarHash({ day: v.day, d: v.domain });
+
+  const go = (level, change) => pageNav.soon(() => {
+    const was = view, to = { ...view, ...change };
+    if (same(to, was)) return;
+    if (level === 'domain') {
+      history.replaceState(keepState({ radar: was, radarY: Math.round(scrollY), radarFromDomain: to.domain }), '');
+    }
+    view = to;
+    if (level === 'open') {
+      history.pushState(keepState({ radar: view, pushed: 'open' }), '');
+    } else {
+      history.pushState(keepState({ radar: view, pushed: level }), '', urlFor(view));
+    }
+    enter(was);
   });
 
-  // 历史停在阅读层那一层（浏览器前进、刷新）：把那一条重新打开，这样后退一次就关
-  function reopenFromHistory() {
-    if (!history.state?.radarModal) return false;
-    pushedModal = true;
-    if (activeId !== history.state.radarOpen) openDetail(history.state.radarOpen, { skipHistoryPush: true });
+  const swap = change => {
+    const was = view;
+    view = { ...view, ...change };
+    const hashChanged = was.day !== view.day || was.domain !== view.domain;
+    history.replaceState(keepState({ radar: view }), '', hashChanged ? urlFor(view) : undefined);
+    enter(was);
+  };
+
+  const leave = level => {
+    const was = view, to = { ...view, [level]: null };
+    if (pageNav.going || same(to, was)) return;
+    if (level === 'open') layer.hide();
+    if (history.state?.pushed === level) return pageNav.back();
+    view = to;
+    history.replaceState(keepState({ radar: view, pushed: null }), '', urlFor(view));
+    enter(was);
+  };
+
+  async function enter(was) {
+    if (view.open && view.day === was.day && view.domain === was.domain) return layer.show(view.open);
+    if (!view.open) layer.hide();
+    if (view.day !== was.day && !(await turnDay())) return;
+    const old = list;
+    draw();
+    if (view.open) layer.show(view.open);
+    else if (was.open) land(was.open, old);
+    else if (view.domain !== was.domain) {
+      if (view.domain) scrollTo(0, 0);
+      bring(body.querySelector(view.domain ? '.pill[aria-current=page]' : `.domain[data-domain="${was.domain}"] .k-link`) || body.querySelector('[data-id]'));
+    } else if (document.activeElement === document.body) bring(body.querySelector('.day[aria-current=page]'));
+  }
+
+  const bring = e => {
+    if (!e) return;
+    const see = () => { if (document.activeElement === e) e.scrollIntoView({ block: 'nearest' }); };
+    e.focus({ preventScroll: true });
+    see();
+    requestAnimationFrame(() => requestAnimationFrame(see));
+  };
+
+  const land = (id, old) => {
+    const cards = [...body.querySelectorAll('[data-id]')].filter(e => e.checkVisibility());
+    const at = old.indexOf(id);
+    const far = e => { const i = old.indexOf(e.dataset.id); return i < 0 ? 1e6 : Math.abs(i - at); };
+    const own = [...body.querySelectorAll('[data-id]')].find(e => e.dataset.id === id);
+    bring(cards.find(e => e.dataset.id === id)
+      || own?.closest('.domain')?.querySelector('[data-id]')
+      || cards.sort((a, b) => far(a) - far(b))[0]
+      || head.querySelector('.k-toggle[data-key=only]')
+      || body.querySelector('button, a')
+      || head.querySelector('button'));
+  };
+
+  const hasPrevFor = o => {
+    const d = domainOf(o);
+    if (!d) return true;
+    return d.items.filter(x => x.source === o.source).some(x => x.rank_prev != null);
+  };
+
+  const layer = readerLayer(host, {
+    api: realApi, alive, find,
+    where: o => { const d = domainOf(o); return d ? domainShort(d) : ''; },
+    hasPrev: hasPrevFor,
+    only: () => only,
+    today: isToday,
+    list: () => list,
+    under: () => [view.day, view.domain, !!body.querySelector('.blank')].join(),
+    turn: id => swap({ open: id }),
+    leave: () => leave('open'),
+    changed: () => draw(),
+  });
+
+  async function load(quiet = false) {
+    const mine = ++seq, saves = layer.saves, day = view.day;
+    if (!quiet) loading = true;
+    const [domRes, daysRes] = await Promise.allSettled([
+      realApi.domains(day || undefined, quiet ? '刷新没读到' : '前沿没读到'),
+      realApi.days(),
+    ]);
+    let last = null;
+    if (domRes.status === 'fulfilled' && daysRes.status === 'fulfilled') {
+      const d = domRes.value, ds = daysRes.value;
+      const none = !d.domains.some(x => x.items.length);
+      const prev = none && ds.days.find(x => x.total && x.day < (d.date || ds.today));
+      if (prev) {
+        const p = await realApi.domains(prev.day).catch(() => null);
+        last = { ...prev, top: p?.domains.flatMap(x => x.items).find(o => o.id === p.top?.id) };
+      }
+    }
+    if (mine !== seq || !alive()) return false;
+    if (domRes.status === 'fulfilled' && layer.saves !== saves) return load(quiet);
+    loading = false;
+
+    if (domRes.status === 'rejected') {
+      const raw = domRes.reason?.message;
+      const msg = hasZh(raw) ? raw : (quiet ? '刷新没读到：网络连接失败' : '前沿没读到：网络连接失败');
+      if (quiet && data) {
+        refreshErr = msg.startsWith('刷新没读到') ? msg : `刷新没读到：${msg}`;
+        draw();
+        return false;
+      }
+      failed = msg;
+      data = null;
+      days = null;
+      daysErr = null;
+      refreshErr = null;
+      before = null;
+      return true;
+    }
+
+    const first = !days;
+    failed = null;
+    refreshErr = null;
+    data = domRes.value;
+    if (daysRes.status === 'fulfilled') {
+      days = daysRes.value;
+      daysErr = null;
+    } else {
+      const raw = daysRes.reason?.message;
+      daysErr = hasZh(raw) ? raw : '日期没读到：网络连接失败';
+    }
+    before = last;
+
+    // 领域名写错时回总览并修正地址栏（保留 day）
+    if (view.domain && !data.domains.some(x => x.id === view.domain)) {
+      view = { ...view, domain: null };
+      history.replaceState(keepState({ radar: view }), '', urlFor(view));
+    }
+    if (first) {
+      weekBack = weekOf();
+      savedWeekBack = weekBack;
+    }
     return true;
   }
 
-  const onPopState = () => {
-    if (suppressNextPop) {
-      suppressNextPop = false;
-      if (pushAfterPop && activeId) noteHistory(activeId, true);
-      pushAfterPop = false;
-      return;
+  const weekOf = () => (view.day && days ? Math.max(0, Math.floor(daysApart(latest(), view.day) / 7)) : 0);
+
+  async function turnDay() {
+    if (days) {
+      weekBack = weekOf();
+      savedWeekBack = weekBack;
+      const old = body.querySelector('.days'), had = old?.contains(document.activeElement);
+      old?.replaceWith(daysCard());
+      if (had) body.querySelector('.day[aria-current=page]')?.focus({ preventScroll: true });
     }
-    if (reopenFromHistory()) return;
-    if (dlg.open || activeId) closeReader({ fromPop: true });
+    body.classList.add('busy');
+    return load();
+  }
+
+  // 「下次抓」那行跟着钟走：到点就撤，过了半夜「明天」改「今天」；数据没变也照改，别的不重画
+  function tellNext() {
+    if (!nextLine) return;
+    const text = nextText(data?.next_at);
+    if (!text) { nextLine.remove(); nextLine = null; } else if (nextLine.textContent !== text) nextLine.textContent = text;
+  }
+
+  async function refresh() {
+    if (loading) return;
+    if (failed) { if (await load()) { draw(); layer.refresh(); } return; }
+    const was = JSON.stringify([data, days, daysErr, refreshErr]);
+    if (!(await load(true))) return;
+    if (JSON.stringify([data, days, daysErr, refreshErr]) !== was) draw();
+    else tellNext();
+    layer.refresh();
+  }
+
+  function drawHead() {
+    const d = view.domain && data?.domains.find(x => x.id === view.domain);
+    const xs = shown(d ? d.items : items());
+    const today = todayStr();
+    const day = data?.as_of?.slice(0, 10);
+    const clock = day && `${day === today ? '' : `${monthDay(day, today)} `}${clockOf(data.as_of)}`;
+    const old = day && daysApart(today, day);
+    const count = data && `${dayText(data.date, today)}${only ? '没看' : ''} ${xs.length} 条`;
+    const fold = foldButton();
+    fold.dataset.key = 'fold';
+    const back = d && h('span', { class: 'flip' }, iconButton({ icon: 'go', label: '回总览', onClick: () => { hideTip(); leave('domain'); } }));
+    const seen = data && (items().length > 0 || only) && toggle({
+      label: '只看没看的', checked: only,
+      onChange: on => { only = on; savedOnly = on; draw(); },
+    });
+    if (seen) seen.dataset.key = 'only';
+    head.replaceChildren(topBar({
+      lead: [fold, back].filter(Boolean),
+      title: d ? domainShort(d) : '前沿',
+      note: data && (clock
+        ? h('span', null, h('span', { class: 'wide' }, `${count}，`), `更新于 ${clock}`)
+        : h('span', null, data.date ? count : '从没更新过')),
+      status: data?.stale && day && tag({ text: `${old > 0 ? `${old} 天没更新` : '这次没更新上'}，下面是旧的`, icon: 'alert', tone: 'accent' }),
+      actions: seen,
+    }));
+  }
+
+  function troubleBar(msg, kind) {
+    if (!msg) return null;
+    const retry = button({
+      label: '再试一次', icon: 'sync', small: true,
+      onClick: async () => { if (await load()) draw(); },
+    });
+    retry.dataset.act = 'retry';
+    return h('div', { class: `trouble ${kind}`, role: 'status' }, h('span', null, msg), retry);
+  }
+
+  function daysCard() {
+    if (!days?.days?.length || !data?.date) return null;
+    const today = todayStr();
+    const chosen = view.day || latest();
+    const listed = new Map(days.days.map(d => [d.day, d]));
+    const span = Math.ceil(Math.max(7, daysApart(latest(), days.days.at(-1).day) + 1) / 7) * 7;
+    const count = day => (day === data.date
+      ? { day, total: items().length, unread: items().filter(o => !o.is_read).length }
+      : listed.get(day) || { day, total: 0, unread: 0 });
+    const all = Array.from({ length: span }, (_, n) => count(dayBefore(latest(), n)));
+    const size = d => (only ? d.unread : d.total);
+    const top = Math.max(1, ...all.map(size));
+    const now = count(chosen);
+    const week = all.slice(weekBack * 7, weekBack * 7 + 7).reverse();
+    const flip = (label, name, step, off) => {
+      const b = iconButton({
+        icon: 'go', label, plain: true,
+        onClick: () => {
+          weekBack += step;
+          savedWeekBack = weekBack;
+          hideTip();
+          draw();
+          if (document.activeElement === document.body) body.querySelector('.days button:not(:disabled)')?.focus();
+        },
+      });
+      b.disabled = off;
+      b.dataset.key = label;
+      return h('span', { class: name }, b);
+    };
+    return h('section', { class: 'k-card days' },
+      h('header', { class: 'k-card-h' },
+        h('h2', null, only ? '每天没看几条' : '每天几条'),
+        h('span', { class: 'turn' }, flip('更早', 'flip', 1, (weekBack + 1) * 7 >= span), flip('更近', 'near', -1, !weekBack))),
+      h('p', { class: 'left' },
+        h('b', { class: 'k-num' }, String(now.unread)),
+        h('span', null, '条没看'),
+        !only && h('span', { class: 'all' }, `${dayText(chosen, today)} ${now.total} 条`)),
+      h('div', { class: 'cols' }, week.map(d => {
+        const label = `${dayText(d.day, today)}，${!d.total ? '没有新的' : only ? `没看 ${d.unread} 条` : `${d.total} 条，没看 ${d.unread} 条`}`;
+        const toDay = d.day === latest() ? null : d.day;
+        return h('a', {
+          class: 'day', href: radarHash({ day: toDay }), 'data-key': d.day,
+          'aria-current': d.day === chosen ? 'page' : null,
+          onclick: e => { if (!plainClick(e)) return; e.preventDefault(); hideTip(); go('day', { day: toDay }); },
+        },
+        h('span', { class: 'sr' }, label),
+        h('b', { 'aria-hidden': 'true' }, String(size(d))),
+        h('span', { class: 'bar', 'aria-hidden': 'true', vars: { v: size(d) / top } },
+          h('i', { class: 'todo', vars: { n: d.unread / top } }),
+          !only && h('i', { class: 'seen', vars: { n: (d.total - d.unread) / top } })),
+        h('span', { 'aria-hidden': 'true' }, d.day === today ? '今' : weekday(d.day)),
+        h('small', { 'aria-hidden': 'true' }, String(Number(d.day.slice(8)))));
+      })),
+      h('p', { class: 'key' },
+        !only && h('span', null, h('i', { class: 'seen' }), '看过'),
+        h('span', null, h('i', { class: 'todo' }), '没看')));
+  }
+
+  const open = o => go('open', { open: o.id });
+
+  function leadCard(o) {
+    const cov = coverOf(o), av = usableAvatar(o), headline = titleOf(o), desc = brief(o.desc, 90);
+    const dupDesc = desc && (desc === headline || desc.startsWith(headline) || headline.startsWith(desc));
+    const quote = !cov && !av && o.source === 'x' && (hasZh(o.desc) || !o.pick_reason) && brief(o.desc, 140);
+    const why = o.pick_reason || (!dupDesc ? desc : '');
+    return h('button', { class: cls('lead', !cov && 'bare', o.is_read && 'seen'), type: 'button', 'data-id': o.id, onclick: () => open(o) },
+      quote ? h('span', { class: 'art quote' }, h('span', null, quote)) : art(o, isToday()),
+      h('span', { class: 'lead-t' },
+        h('span', { class: 'line1' }, h('span', { class: 'field' }, domainShort(domainOf(o))), from(o), noZh(o) && zhBadge()),
+        h('b', { class: 't' }, phrase(headline)),
+        why && h('span', { class: 'why' }, o.pick_reason && h('small', null, '和我有什么关系'), h('span', null, why)),
+        h('span', { class: 'pulse' }, heat(o, true, isToday()))));
+  }
+
+  function itemCard(o, full) {
+    const cov = coverOf(o), said = o.source === 'x' && !cov, desc = brief(o.desc, 90), headline = titleOf(o);
+    const missingZh = noZh(o), descZh = hasZh(o.desc);
+    const dupDesc = desc && (desc === headline || desc.startsWith(headline) || headline.startsWith(desc));
+    const quote = said && !missingZh && (descZh || !o.pick_reason)
+      && (o.desc?.length < 140 ? o.desc : brief(o.desc?.split('\n')[0], 140));
+    const line = quote || o.pick_reason || ((o.source === 'github' || !missingZh) && !dupDesc ? desc : '');
+    const mine = !said && desc && descZh && desc !== line && !dupDesc ? desc : '';
+    const showNew = o.is_new && hasPrevFor(o);
+    return h('button', {
+      class: cls('item', said && 'said', o.is_read && 'seen'), type: 'button',
+      'data-id': o.id, 'data-deep': o.has_deep_dive || o.queued_for_deep_dive ? 'yes' : 'no',
+      onclick: () => open(o),
+    },
+    said
+      ? h('span', { class: 'who' }, face(o), h('span', null, h('b', null, o.author_name || nameOf(o)), h('small', null, nameOf(o))), h('i', { class: 'badge' }, icon('x')))
+      : art(o, isToday()),
+    h('span', { class: 'item-t' },
+      h('b', { class: 't' }, phrase(headline)),
+      missingZh && zhBadge(),
+      line && h('span', { class: 'line' }, line),
+      mine && h('span', { class: 'mine' }, mine),
+      full && h('span', { class: 'facts' }, [
+        o.score != null && `热度 ${o.score}`,
+        rankText(o),
+        showNew ? '新来的' : o.streak_days > 1 && `还在涨，第 ${o.streak_days} 天`,
+        postedAt(o),
+        ...extras(o),
+      ].filter(Boolean).map(t => h('span', null, t))),
+      full && marks(o).length > 0 && h('span', { class: 'marks' }, marks(o)),
+      h('span', { class: 'foot' }, !said && from(o), heat(o))));
+  }
+
+  const rowOf = o => h('button', {
+    class: cls('row', o.is_read && 'seen'), type: 'button',
+    'data-id': o.id, 'data-deep': o.has_deep_dive || o.queued_for_deep_dive ? 'yes' : 'no',
+    onclick: () => open(o),
+  }, mini(o), h('b', { class: 't' }, phrase(titleOf(o))), noZh(o) && zhBadge(), heat(o));
+
+  function domainCard(d, lead) {
+    const mine = shown(d.items), [first, ...rest] = mine.filter(o => o !== lead).sort(byScore);
+    if (!first) return null;
+    const short = domainShort(d);
+    const text = `${only ? '没看' : '全部'} ${mine.length} 条`;
+    return h('section', { class: 'k-card domain', 'data-domain': d.id },
+      h('header', { class: 'k-card-h' },
+        h('h2', null, short),
+        !only && cells({ done: d.items.filter(o => o.is_read).length, total: d.items.length, label: `${short}看过` }),
+        h('a', {
+          class: 'k-link', href: radarHash({ day: view.day, d: d.id }), 'data-key': `in-${d.id}`,
+          'aria-label': `${short}，看${text}`,
+          onclick: e => { if (!plainClick(e)) return; e.preventDefault(); go('domain', { domain: d.id }); },
+        }, h('span', null, text), icon('go'))),
+      d.note && h('p', { class: 'note' }, d.note),
+      itemCard(first),
+      rest.length > 0 && h('div', { class: 'rows' }, rest.map(rowOf)));
+  }
+
+  function home() {
+    const all = shown(items()), top = data.top && find(data.top.id), today = todayStr();
+    const nothing = (text, day, o, action) => {
+      const cov = coverOf(o);
+      return h('section', { class: cls('lead blank', !cov && 'bare') },
+        cov && art(o),
+        h('div', { class: 'lead-t' },
+          h('h2', { class: 't' }, text),
+          o && h('div', { class: 'why' }, h('small', null, `${dayText(day, today)}最值得看的`), h('span', null, titleOf(o))),
+          action));
+    };
+    const zero = ds => ds.length > 0 && h('p', { class: 'zero' }, ds.map(d => h('span', null, h('b', null, domainShort(d)), d.note || `${when()}没有够格的`)));
+    const state = new Map(data.domains.map(d => [d, sourceState(d)])), everyD = f => state.size > 0 && [...state.values()].every(f);
+    const trouble = data.domains.filter(d => state.get(d).failed || state.get(d).trouble);
+    const next = nextText(data.next_at), soon = nextLine = next && h('div', { class: 'why' }, next);
+    const errs = [troubleBar(refreshErr, 'refresh-err'), troubleBar(daysErr, 'days-err')].filter(Boolean);
+    if (!items().length) {
+      const n = before && (only ? before.unread : before.total), name = before && dayText(before.day, today);
+      const headline = everyD(s => s.unset) ? '来源还没配好'
+        : everyD(s => s.unset || s.failed) ? '这次没抓到'
+          : !data.date ? '还没抓过，抓完第一次就有了'
+            : `${when()}没有新的`;
+      return [
+        nothing(headline,
+          before?.day, before?.top,
+          !data.date ? soon : before && button({ label: n ? `看${name}${only ? '没看的' : '的'} ${n} 条` : `看${name}`, icon: 'go', onClick: () => go('day', { day: before.day }) })),
+        daysCard(),
+        ...errs,
+        zero(trouble),
+      ];
+    }
+    if (!all.length) {
+      return [
+        nothing(`${dayText(data.date, today)}的都看过了`, data.date, top, button({ label: '显示全部', onClick: () => { only = false; savedOnly = false; draw(); } })),
+        daysCard(),
+        ...errs,
+        zero(trouble),
+      ];
+    }
+    const lead = all.includes(top) ? top : [...all].sort(byScore)[0];
+    const cards = data.domains.map(d => domainCard(d, lead));
+    order([lead, ...data.domains.flatMap(d => shown(d.items).filter(o => o !== lead).sort(byScore))]);
+    return [leadCard(lead), daysCard(), ...cards, ...errs, zero(data.domains.filter((d, i) => !d.items.length || (d.note && !cards[i])))];
+  }
+
+  const order = xs => { if (!view.open || list.day !== data.date) { list = xs.map(o => o.id); list.day = data.date; } };
+
+  function domainView() {
+    const d = data.domains.find(x => x.id === view.domain) || data.domains[0];
+    const src = sourceState(d), mine = shown(d.items), of = s => mine.filter(o => o.source === s).sort(byScore);
+    const errs = [troubleBar(refreshErr, 'refresh-err'), troubleBar(daysErr, 'days-err')].filter(Boolean);
+    const group = (source, name) => {
+      const xs = of(source), read = only && d.items.some(o => o.source === source);
+      return h('section', { class: `group ${source}` },
+        h('header', null, h('h2', null, name), h('span', null, `${only ? '没看 ' : ''}${xs.length} 条`)),
+        xs.length ? xs.map(o => h('div', { class: 'k-card' }, itemCard(o, true)))
+          : h('div', { class: 'k-card' }, emptyState({
+            text: read ? '这里都看过了'
+              : src.why[source] ? src.why[source]
+                : src.never ? '还没抓过'
+                  : src.failed ? '这次没抓到'
+                    : `${name} ${when()}没有够格的`,
+          })));
+    };
+    order([...of('github'), ...of('x')]);
+    return [
+      ...errs,
+      h('div', { class: 'pills', role: 'group', 'aria-label': '换领域' }, data.domains.map(o => h('a', {
+        class: 'pill', href: radarHash({ day: view.day, d: o.id }), 'data-key': `pill-${o.id}`, 'data-domain': o.id,
+        'aria-current': o === d ? 'page' : null,
+        onclick: e => { if (!plainClick(e)) return; e.preventDefault(); if (o !== d) swap({ domain: o.id }); },
+      }, h('span', null, domainShort(o)), h('small', null, `${only ? '没看 ' : ''}${shown(o.items).length}`)))),
+      d.note && h('p', { class: 'note' }, d.note),
+      group('github', 'GitHub'),
+      group('x', 'X'),
+    ];
+  }
+
+  function draw() {
+    const at = document.activeElement;
+    const sel = host.contains(at) && !at.closest('dialog') && (at.dataset.id ? `[data-id=${JSON.stringify(at.dataset.id)}]` : at.dataset.key && `[data-key="${at.dataset.key}"]`);
+    drawHead();
+    body.className = cls('main', failed ? 'broken' : view.domain ? 'inside' : 'wall');
+    if (failed) {
+      delete body.dataset.state;
+      const box = errorState({
+        text: failed,
+        onRetry: async () => {
+          wait();
+          if (await load()) {
+            draw();
+            if (!failed) {
+              bring(body.querySelector('[data-id], button, a'));
+              if (view.open) layer.show(view.open);
+            }
+          }
+        },
+      });
+      box.querySelector('button')?.setAttribute('data-act', 'retry');
+      return body.replaceChildren(h('section', { class: 'k-card' }, box));
+    }
+    body.dataset.state = 'ready';
+    body.replaceChildren(...(view.domain ? domainView() : home()).filter(Boolean));
+    body.querySelectorAll('.art').forEach(dress);
+    fit();
+    if (sel) {
+      const target = [...host.querySelectorAll(sel)].find(e => e.checkVisibility() && !e.disabled);
+      if (target) target.focus({ preventScroll: true });
+      else if (sel.startsWith('[data-id=')) head.querySelector('.k-toggle[data-key=only]')?.focus({ preventScroll: true });
+    }
+  }
+
+  const wait = () => {
+    delete body.dataset.state;
+    body.className = 'main broken';
+    body.replaceChildren(h('section', { class: 'k-card' }, loadingState()));
   };
-  const onKeyDown = e => {
-    if (!dlg.open) return;
-    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
-    if (e.key === 'ArrowLeft') { e.preventDefault(); stepReader(-1); }
-    else if (e.key === 'ArrowRight') { e.preventDefault(); stepReader(1); }
-  };
-  const onResize = () => {
-    fitLeads();
-    fitOrig();
+
+  function fit() {
+    const lead = body.querySelector('.lead'), pulse = lead?.querySelector('.pulse');
+    lead?.classList.remove('tight');
+    if (pulse) lead.classList.toggle('tight', pulse.getBoundingClientRect().bottom > lead.getBoundingClientRect().bottom - 15);
+    for (const card of body.querySelectorAll('.domain')) {
+      const rows = [...card.querySelectorAll('.row')], box = card.querySelector('.rows'), pic = card.querySelector('.item .art:not(.face)');
+      if (pic) pic.style.width = '';
+      if (!box) continue;
+      for (const r of [box, ...rows]) r.hidden = false;
+      while (rows.length && box.getBoundingClientRect().bottom > card.getBoundingClientRect().bottom - 7) {
+        rows.pop().hidden = true;
+        box.hidden = !rows.length;
+      }
+      const ar = pic && +pic.style.getPropertyValue('--ar');
+      if (ar && pic.offsetWidth > pic.offsetHeight * ar + 2) pic.style.width = `${pic.offsetHeight * ar}px`;
+    }
+    for (const it of body.querySelectorAll('.domain .item:not(.said)')) {
+      const foot = it.querySelector('.foot'), y = () => foot.getBoundingClientRect().top;
+      it.classList.remove('roomy');
+      const was = y();
+      it.classList.add('roomy');
+      if (y() > was + 1) it.classList.remove('roomy');
+    }
+  }
+
+  const ro = new ResizeObserver(fit);
+  ro.observe(body);
+  body.addEventListener('load', fit, true);
+
+  const onPop = async e => {
+    if (!alive()) return;
+    const then = pageNav.done(), was = view;
+    if (!e.state?.radar) return;
+    view = e.state.radar;
+    await enter(was);
+    then?.();
   };
   const onDocNavClick = e => {
-    if (!pushedModal) return;
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const a = e.target?.closest?.('a[href^="#/"]');
-    if (!a || a.target === '_blank') return;
-    const href = a.getAttribute('href');
-    if (!href || href === '#/radar' || href.startsWith('#/radar?') || href.startsWith('#/radar/')) return;
+    if (!alive()) return;
+    if (history.state?.pushed !== 'open') return;
+    const a = e.target.closest?.('#side a[href^="#/"], #rail a[href^="#/"]');
+    if (!a) return;
     e.preventDefault();
-    closeReader({ restoreFocus: false, skipHistory: true });
-    try { history.replaceState(null, '', location.href); } catch { /* ignore */ }
-    location.replace(href);
+    layer.hide();
+    location.replace(a.getAttribute('href'));
   };
 
-  window.addEventListener('popstate', onPopState);
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('resize', onResize);
+  addEventListener('popstate', onPop);
   document.addEventListener('click', onDocNavClick, true);
+  live(['radar'], refresh);
+  every(tellNext, 1000);
   onLeave(() => {
-    window.removeEventListener('popstate', onPopState);
-    window.removeEventListener('keydown', onKeyDown);
-    window.removeEventListener('resize', onResize);
+    ro.disconnect();
+    body.removeEventListener('load', fit, true);
+    removeEventListener('popstate', onPop);
     document.removeEventListener('click', onDocNavClick, true);
-    closeReader({ restoreFocus: false, skipHistory: true });
+    layer.destroy();
+    if (!location.hash.startsWith('#/radar')) {
+      savedOnly = false;
+      savedWeekBack = 0;
+    }
   });
 
-  if (embed) {
-    const set = d => { data = d; if (activeId) paintReader(); };
-    set(embed.data);
-    reopenFromHistory();
-    return { set, open: (id, trigger) => openDetail(id, { trigger }) };
+  drawHead();
+  wait();
+  const ok = await load();
+  if (!ok || !alive()) return;
+  draw();
+  if (!view.domain && restoreY != null) {
+    scrollTo(0, restoreY);
+    requestAnimationFrame(() => scrollTo(0, restoreY));
+    if (restoreDomain) bring(body.querySelector(`.domain[data-domain="${restoreDomain}"] .k-link`));
   }
-
-  live(['radar'], () => {
-    detailCache.clear();
-    load();
-    if (activeId) openDetail(activeId, { force: true, silent: true });
-  });
-
-  paintPage();
-  if (view) scrollTo(0, 0);
-  await load();
-  if (!alive()) return;
-  const { radarY, ...rest } = history.state || {};
-  if (radarY != null && !view) {
-    scrollTo(0, radarY);
-    try { history.replaceState(rest, ''); } catch { /* ignore */ }
-  }
-  if (deepLinkPending) {
-    const openId = deepLinkPending;
-    deepLinkPending = null;
-    openDetail(openId, { skipHistoryPush: true });
-  } else {
-    reopenFromHistory();
-  }
+  const queued = pageNav.done();
+  if (queued) queued();
+  else if (view.open && !failed && host.isConnected) layer.show(view.open);
 }

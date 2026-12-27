@@ -46,7 +46,7 @@ export function pagesApi() {
 
 // 地址 → 只有这一页画好了才看得到的中文（不拿导航、标题里的字）、一定还在的法语
 export const PAGES = [
-  ['#/', '做完 0 / 4', ''], ['#/week', '阅读', ''], ['#/review', '编的一条复习', ''], ['#/gym', '下一次训练', ''], ['#/gym/train', '高位下拉', 'Tirage'], ['#/learn', '编的第一课', ''], ['#/radar', '编的头条', ''],
+  ['#/', '做完 0 / 4', ''], ['#/week', '阅读', ''], ['#/review', '编的一条复习', ''], ['#/gym', '下一次训练', ''], ['#/gym/train', '高位下拉', 'Tirage'], ['#/learn', '编的第一课', ''], ['#/radar', '编的一句话说明', ''],
   ['#/french', '在健身房', 'Tu fais encore beaucoup de séries ?'],
   ...local.PAGES,
 ];

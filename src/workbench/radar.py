@@ -22,6 +22,7 @@ import urllib.request
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from workbench import radar_media
 
@@ -1813,8 +1814,56 @@ def get_days(db: sqlite3.Connection, sources: dict[str, dict] | None = None, *, 
     return {"today": now_iso(now)[:10], "latest": latest, "days": [dict(r) for r in rows]}
 
 
+_FETCH_AT_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d", re.ASCII)
+
+
+def parse_fetch_at(raw) -> tuple[int, int] | None:
+    """解析 radar_fetch_at（24 小时制本地钟点，如 "08:30"）；合法返回 (时, 分)，否则 None。"""
+    if not isinstance(raw, str) or not _FETCH_AT_RE.fullmatch(raw):
+        return None
+    return int(raw[:2]), int(raw[3:5])
+
+
+def next_fetch_at(
+    fetch_at,
+    *,
+    now: datetime | None = None,
+    tz: str | ZoneInfo | None = None,
+) -> str | None:
+    """算出下一次 radar_fetch_at 的带时区 ISO 时间；没配或写错返回 None。跨夏令时按当地钟点重算偏移。"""
+    hm = parse_fetch_at(fetch_at)
+    if hm is None:
+        return None
+    hour, minute = hm
+    if isinstance(tz, ZoneInfo):
+        zone = tz
+    elif isinstance(tz, str) and tz:
+        try:
+            zone = ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            return None
+    else:
+        zone = datetime.now().astimezone().tzinfo
+    if now is None:
+        cur = datetime.now(zone)
+    elif now.tzinfo is None:
+        cur = now.replace(tzinfo=zone)
+    else:
+        cur = now.astimezone(zone)
+    cur_utc = cur.astimezone(timezone.utc)
+    base_day = cur.date()
+    for delta in (0, 1, 2):
+        d = base_day + timedelta(days=delta)
+        cand = datetime(d.year, d.month, d.day, hour, minute, 0, tzinfo=zone, fold=0)
+        cand_utc = cand.astimezone(timezone.utc)
+        if cand_utc > cur_utc:
+            return cand_utc.astimezone(zone).isoformat(timespec="seconds")
+    return None
+
+
 def get_domains(db: sqlite3.Connection, sources: dict[str, dict], *, candidates: bool = False,
-                day: str | None = None, now: datetime | None = None) -> dict:
+                day: str | None = None, now: datetime | None = None,
+                fetch_at=None, tz: str | ZoneInfo | None = None) -> dict:
     """7 个领域的推荐（candidates=True 时 items 换成全部候选）。sources 来自 load_domain_sources。
     给了 day 就是翻那一天上过页的。"""
     if day is not None:
@@ -1853,13 +1902,18 @@ def get_domains(db: sqlite3.Connection, sources: dict[str, dict], *, candidates:
             notes.append(NO_SOURCES)
         domains.append({"id": domain, "name": name, "picked": picked, "note": "；".join(notes) or None, "items": items})
     as_of = max(runs, default=None)
-    return {
+    out = {
         "date": max(days, default=None),
         "as_of": as_of,
         "stale": is_stale(as_of, now=now),
         "top": _top(domains),
         "domains": domains,
     }
+    if not candidates:
+        nxt = next_fetch_at(fetch_at, now=now, tz=tz)
+        if nxt is not None:
+            out["next_at"] = nxt
+    return out
 
 
 def _validate_picks(payload) -> list[tuple[str, str]]:

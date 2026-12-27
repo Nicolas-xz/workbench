@@ -26,6 +26,7 @@
   "radar_x_max_per_handle": 5,
   "radar_x_max_reads_per_run": 100,
   "radar_x_accounts_file": "C:/path/to/x-accounts.json",
+  "radar_fetch_at": "08:30",
   "radar_domains": {
     "ai_product": {"github": ["topic:ai-agents stars:>1000"]},
     "creator": {"github": ["topic:video-editing stars:>200"]},

@@ -1326,10 +1326,18 @@ def api_radar_queue():
 
 
 def _radar_domains(candidates: bool, day: str | None = None):
-    path = radar.path_for(load_config())
+    cfg = load_config()
+    path = radar.path_for(cfg)
     db = radar.connect(path)
     try:
-        return radar.get_domains(db, radar.load_domain_sources(path.parent), candidates=candidates, day=day)
+        return radar.get_domains(
+            db,
+            radar.load_domain_sources(path.parent),
+            candidates=candidates,
+            day=day,
+            fetch_at=None if candidates else cfg.radar_fetch_at,
+            tz=cfg.timezone,
+        )
     finally:
         db.close()
 
