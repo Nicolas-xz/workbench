@@ -71,7 +71,7 @@ const openGym = () => r.ev("[...document.querySelectorAll('.hm-today .k-row-t')]
 T('周日点清单里的名字：详情照样打开，没有「挪到明天」（明天在下一周）', async () => {
   r.weekday(7);
   await home();
-  assert.match(await text('.k-top'), /周日/);
+  assert.match(await r.ev("[...document.querySelectorAll('.k-top')].filter(e=>e.checkVisibility()).map(e=>e.innerText).join('｜')"), /星期日/); // 第一个 .k-top 是藏起来的旧页头
   await openGym();
   await r.until("/改时间、改文字、删掉/.test(document.querySelector('#scrim.on')?.innerText)", '详情弹窗');
   assert.doesNotMatch(await text('#scrim'), /挪到明天/);
@@ -204,7 +204,7 @@ for (const [name, size] of [['电脑', PC], ['矮笔记本', [1366, 768]], ['手
   assert.ok(a?.see, '不点「记一次体重」就看得到');
   assert.match(a.text, /差 6.5 kg/); // 编的：起点 333，目标 323 到 325，已经减了 1.5
   assert.ok(Math.abs(a.bar - .2) < .02 && a.w >= 20, JSON.stringify(a));
-  assert.match(await text('.hm-act'), /近期没记[\s\S]*上次 \d+ 月 \d+ 日/);
+  assert.match(await text('.hm-act'), /近期没记[\s\S]*上次 \d+\/\d+/);
   Object.assign(r.api['/api/body'], { lost: 8.4, progress: .93 });
   await home({}, size);
   await body();
@@ -548,17 +548,18 @@ for (const size of DIAL_SIZES)
       if (!d) bad.push(`${at}：没有圆环`);
       else if (d.lines !== LINES || d.parts.join() !== 'true,true') bad.push(`${at} 刻度线 ${d.lines} 条，大数字和千卡在不在：${d.parts}`);
       else if (d.gap < 2 || d.size < 11 || JSON.stringify(d.text) !== JSON.stringify(want) || (value == null && d.font !== '16px')) bad.push(`${at} 圆环 ${JSON.stringify(d)}`);
+      else if (size.join() === '1200,800' && value === 484 && parseFloat(d.font) < 25) bad.push(`${at} 大数字只有 ${d.font}`);
     }
     assert.deepEqual(bad, []);
   }, { timeout: 60_000 });
 
-// 看得见的字（量字身，不算行距；被祖先裁掉的、藏起来的不算）：不伸出自己那张卡，两处字不相压
+// 看得见的字（量字身，不算行距；藏起来的、被卡片里面的块裁掉的不算；被卡片自己裁掉的照样算伸出）：不伸出自己那张卡，两处字不相压
 const PRESS = `(()=>{const R=e=>e.getBoundingClientRect(),name=t=>'「'+t.slice(0,14)+'」',out=[],all=[];
   for(const card of document.querySelectorAll('.hm-grid>*')){if(!card.checkVisibility())continue;const c=R(card),w=document.createTreeWalker(card,4);
     while(w.nextNode()){const n=w.currentNode,p=n.parentElement,s=getComputedStyle(p),t=n.data.trim();if(!t||!p.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
       const z=parseFloat(s.fontSize)*.45,g=document.createRange();g.selectNodeContents(n);
       for(const q of g.getClientRects()){const b={l:q.left,r:q.right,t:(q.top+q.bottom)/2-z,b:(q.top+q.bottom)/2+z};
-        for(let e=p;e!==card.parentElement;e=e.parentElement){const k=getComputedStyle(e),x=R(e);if(k.clipPath!=='none'){b.r=b.l;break}if(k.overflowX!=='visible'){b.l=Math.max(b.l,x.left);b.r=Math.min(b.r,x.right)}if(k.overflowY!=='visible'){b.t=Math.max(b.t,x.top);b.b=Math.min(b.b,x.bottom)}}
+        for(let e=p;e!==card;e=e.parentElement){const k=getComputedStyle(e),x=R(e);if(k.clipPath!=='none'){b.r=b.l;break}if(k.overflowX!=='visible'){b.l=Math.max(b.l,x.left);b.r=Math.min(b.r,x.right)}if(k.overflowY!=='visible'){b.t=Math.max(b.t,x.top);b.b=Math.min(b.b,x.bottom)}}
         if(b.r-b.l<=1||b.b-b.t<=1)continue;all.push([n,t,b]);
         const far=Math.max(c.left-b.l,b.r-c.right,c.top-b.t,b.b-c.bottom);if(far>.5)out.push(name(t)+' 伸出卡片 '+far.toFixed(1))}}}
   all.forEach(([n,t,a],i)=>{for(const [m,u,b] of all.slice(i+1)){const w=Math.min(a.r,b.r)-Math.max(a.l,b.l),h=Math.min(a.b,b.b)-Math.max(a.t,b.t);if(m!==n&&w>1&&h>1)out.push(name(t)+' 和 '+name(u)+' 相压 '+w.toFixed(1)+'×'+h.toFixed(1))}});
@@ -576,6 +577,30 @@ for (const size of [[1200, 800], [1200, 900], [1280, 720], [1280, 800], [1280, 9
     }
     assert.deepEqual(bad, []);
   });
+
+T('量字的尺子：主卡自己裁掉的字也算伸出', async () => {
+  await home();
+  assert.deepEqual((await r.ev(PRESS)).out, []);
+  await r.ev("document.querySelector('.hm-now .now-left b').style.marginLeft='900px'");
+  assert.match((await r.ev(PRESS)).out.join(), /伸出卡片/);
+});
+
+// 图、名字、价格、涨跌的小卡：字不越过小格右边，也不相压。长价格直接改字，不用动数据
+const TILES = `(()=>[...document.querySelectorAll('.k-mtile')].filter(e=>e.checkVisibility()).map(m=>{const w=document.createTreeWalker(m,4);let x=-1e9;while(w.nextNode()){const g=document.createRange();g.selectNodeContents(w.currentNode);const b=g.getBoundingClientRect();if(b.width>1)x=Math.max(x,b.right)}return {over:+(x-m.getBoundingClientRect().right).toFixed(1),text:m.querySelector('b').textContent+' '+m.querySelector('small').textContent,font:Math.min(...[...m.querySelectorAll('b,small')].map(e=>parseFloat(getComputedStyle(e).fontSize)))}}))()`;
+for (const size of [[1150, 800], [1200, 800], [1200, 900], [1280, 720], [1280, 800], [1280, 900], [1366, 768], [1366, 900], PC, [1920, 1080], [560, 900], [700, 900], [768, 1024], [820, 1180]])
+  T(`小卡的价格和涨跌不越过小格、不相压，长价格也一样（${size.join('×')}）`, async () => {
+    const bad = [];
+    await home({}, size);
+    if (size[0] < 1150) { await r.ev("[...document.querySelectorAll('.hm-views button')].find(b=>/资讯/.test(b.textContent)).click()"); await r.ev('new Promise(k=>setTimeout(k,250))'); }
+    for (const price of ['', '¥4,347.35', '¥12,345.60']) {
+      if (price) await r.ev(`document.querySelectorAll('.k-mtile').forEach(m=>{m.querySelector('b').textContent='${price}';m.querySelector('small').textContent='−12.3%'})`);
+      const tiles = await r.ev(TILES);
+      assert.equal(tiles.length, 3);
+      for (const t of tiles) if (t.over > 0 || t.font < 11) bad.push(`${t.text} 越过小格 ${t.over}，字 ${t.font}`);
+      bad.push(...(await r.ev(PRESS)).out);
+    }
+    assert.deepEqual([...new Set(bad)], []);
+  }, OWN);
 
 // 前沿卡：旧的内容不说「今天」
 T('前沿是旧的：写明是哪天的，不说「今天」；当天的照旧', async () => {

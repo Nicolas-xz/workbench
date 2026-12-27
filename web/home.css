@@ -153,8 +153,7 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm .hm-now .k-btn { height: 32px; }
   .hm .k-body li { line-height: 18px; }
   .hm .k-dial > div > span { display: block; max-width: 56px; margin: 0 auto; font-size: 11px; text-wrap: balance; }
-  .hm .k-mtile > div { grid-template-columns: 60px 1fr auto; column-gap: 8px; }
-  .hm .k-mtile .k-thumb { height: 44px; }
+  .hm .k-mtile { --pic: 60px; }
   .hm .k-mtile > div { line-height: 16px; }
   .hm .k-well:has(.k-prog, .k-cells) { padding-block: 2px; }
   .hm .k-well:has(.k-cells) > .k-num { line-height: 26px; }

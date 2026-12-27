@@ -311,7 +311,7 @@ export const weekStrip = days => h('div', { class: 'k-week' }, days.map(d => tip
 // 图只给内容：封面、物件图。没有图就留一格浅底
 export const thumb = (src, contain) => h('span', { class: cls('k-thumb', contain && 'contain') }, src && h('img', { src, alt: '', loading: 'lazy', decoding: 'async' }));
 // 窄了竖着排，宽了横着排
-export const mediaTile = ({ img, title, value, change, foot }) => h('div', { class: 'k-mtile' }, h('div', null, thumb(img, true), h('span', null, title), h('b', null, value), change != null && h('small', { class: tone(change) }, signed(change, 1) + '%'), foot && h('p', { class: 'k-mtile-f' }, foot)));
+export const mediaTile = ({ img, title, value, change, foot }) => h('div', { class: 'k-mtile' }, h('div', null, thumb(img, true), h('span', null, title), h('div', { class: 'k-mtile-v' }, h('b', null, value), change != null && h('small', { class: tone(change) }, signed(change, 1) + '%'), foot && h('p', { class: 'k-mtile-f' }, foot))));
 export const ledgerRow = ({ label, note, value, text = signed(value), trend }) => h('li', { class: 'k-ledger' }, h('span', null, h('b', null, label), h('small', null, note)), sparkline(trend), h('b', { class: tone(value) || 'none' }, text));
 
 // ===== 前沿 =====

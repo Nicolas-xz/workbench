@@ -262,7 +262,7 @@ export async function render(root, alive) {
       k.well({ icon: 'drop', label: '喝水', value: cups && fmtNum(cups[0]), unit: cups && `/ ${fmtNum(cups[1])} 杯`, empty: '没定目标', action: cups && k.iconButton({ icon: 'plus', label: '加一杯', onClick: () => water('/api/body/water') }),
         foot: cups && k.cells({ done: Math.floor(cups[0]), total: Math.max(1, Math.ceil(cups[1])), label: '喝水' }) }),
       k.well({ icon: 'scale', label: '体重', value: kg == null ? null : fmtNum(kg), unit: 'kg', empty: '近期没记', action: k.iconButton({ icon: 'plus', label: '记一次体重', onClick: () => weigh(b) }),
-        foot: [aim(b), h('p', { class: 'k-note' }, b.last_weight_date ? (ago ? `上次 ${md(b.last_weight_date)}` : '今天记的') : '还没记过')] })));
+        foot: [aim(b), h('p', { class: 'k-note' }, b.last_weight_date ? (ago ? `上次 ${+b.last_weight_date.slice(5, 7)}/${+b.last_weight_date.slice(8)}` : '今天记的') : '还没记过')] })));
   });
 
   // ===== 健身 =====
