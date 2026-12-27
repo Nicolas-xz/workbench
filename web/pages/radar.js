@@ -400,10 +400,11 @@ export async function render(root, alive, q, embed = null) {
   // 页头只写一句最要紧的；出了什么事、报错原文写在正文最上面
   function paintTrouble() {
     const say = [];
-    if (loadErr && data) say.push(`<span>刚才没刷新成功，下面还是上次读到的内容，稍后会再试。<small>${escHtml(loadErr)}</small></span>`);
-    if (daysErr) say.push(`<span class="r-days-err">以前的日期没读到，暂时翻不了旧的，今天的照常能看。<small>${escHtml(daysErr)}</small></span>`);
+    if (loadErr && data) say.push(`<span>刚才没刷新成功，下面还是上次读到的内容。<small>${escHtml(loadErr)}</small></span>`);
+    if (daysErr) say.push(`<span class="r-days-err">以前的日期没读到，暂时翻不了旧的。<small>${escHtml(daysErr)}</small></span>`);
     const label = data && !day && !loadErr ? updatedLabel(data) : null;
     if (label?.stale) say.push(`<span>${data.as_of ? `前沿有一阵没更新了，下面是旧的内容（${escHtml(label.text)}）。` : '前沿还从没更新过，等第一次抓取跑完才有内容。'}</span>`);
+    if (data && (loadErr || daysErr)) say.push('<button type="button" class="r-retry" data-act="retry">再试一次</button>'); // 没内容时下面那块自己有
     const box = $('#rTrouble'), html = say.join('');
     box.hidden = !html;
     if (box.innerHTML !== html) box.innerHTML = html;
@@ -423,7 +424,7 @@ export async function render(root, alive, q, embed = null) {
     const box = $('#rView');
     if (!data) {
       box.innerHTML = loadErr
-        ? `<div class="r-err-box" role="alert"><p>前沿的内容没读到，等一会儿再试，或者点「重试」。<small>${escHtml(loadErr)}</small></p><button type="button" class="r-retry" data-act="retry">重试</button></div>`
+        ? `<div class="r-err-box" role="alert"><p>前沿的内容没读到。<small>${escHtml(loadErr)}</small></p><button type="button" class="r-retry" data-act="retry">再试一次</button></div>`
         : '<p class="r-loading">读取中…</p>';
       $('#rSum').hidden = true;
       $('#rHome').hidden = !view;
