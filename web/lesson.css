@@ -256,7 +256,8 @@
 /* ===== 上课页宽屏和学习流程（用户 12-11）=====
    ≥1180：左边正文卡，右边「本课流程」跟着滚；更窄时流程收成标题下一行胶囊。点了跳到那段，滚到哪亮哪，过关后全打勾。
    字：Noto Sans SC 只加载了 400/500/700，这里不用 600/800（会被换成 700/900，标题发黑） */
-.ls-lesson{max-width:880px;margin:0 auto}
+/* 卡片铺到和别的页同一条右边线，每行多长在卡里面限 */
+@media (min-width:821px){.ls-lesson>.ls-col{padding-inline:max(28px,(100% - 824px)/2)}}
 .ls-lesson>.ls-col{max-width:none;margin:0} /* 原 margin:0 auto 在 grid 里会把卡缩成内容宽 */
 .ls-side{display:none}
 .ls-lesson .ls-head h2{font:700 26px/1.35 var(--font);letter-spacing:-.01em}
@@ -299,8 +300,9 @@
 @media (hover:hover){.ls-step:not([aria-current]):hover{background:var(--well)}.ls-loop-step:not([aria-current]):hover{border-color:var(--line)}}
 
 @media (min-width:1180px){
- .ls-lesson{max-width:1240px;display:grid;grid-template-columns:minmax(0,1fr) 264px;gap:28px;align-items:start}
- .ls-lesson>.ls-col{padding:40px 56px 48px}
+ .ls-lesson{display:grid;grid-template-columns:minmax(0,1fr) 264px;gap:28px;align-items:start}
+ .ls-lesson>.ls-col:only-child{grid-column:1/-1} /* 没有流程那一栏时不空着 */
+ .ls-lesson>.ls-col{padding:40px max(56px,(100% - 1076px)/2) 48px}
  .ls-lesson .ls-head h2{font-size:30px}
  .ls-lesson .ls-loop{display:none}
  .ls-side{display:block;position:sticky;top:24px;padding:18px 12px 12px;border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow)}
@@ -351,7 +353,6 @@
  .ls-trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start;margin-top:32px}
  .ls-lesson .ls-trio>.ls-sec{margin:0}
 }
-@media (min-width:1440px){.ls-lesson{max-width:1480px}}
 @container (min-width:900px){
  .ls-pair-test{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
  .ls-finale{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:24px;align-items:start}

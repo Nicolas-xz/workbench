@@ -1,7 +1,7 @@
 import { closeModal, el, holdModal, failNote, onLive, liveState, openModal, showVersion } from './ui.js';
 import { extra } from './extra.js';
 import './chat.js';
-import { iconButton } from './kit.js';
+import { hideTip, iconButton } from './kit.js';
 
 // 以后加页面：往这里加一行，再放一个 pages/名字.js
 const routes = { '/': 'today', '/week': 'week', '/calendar': 'week', '/review': 'review', '/course': 'review', '/gym': 'gym', '/gym/train': 'train', '/learn': 'learn', '/lesson': 'lesson', '/project': 'project', '/note': 'note', '/french': 'french', '/radar': 'radar', ...extra.routes };
@@ -132,6 +132,7 @@ async function route() {
   stops.forEach(f => f());
   stops = [];
   closeModal();
+  hideTip();
   // 入场动画只在进页时放一次：页面第一次把数据画完后加 settled，之后实时刷新重画的卡不再重播（选择器见 style.css「只放一次」）
   document.body.classList.remove('settled');
   const [want, qs] = location.hash.slice(1).split('?');

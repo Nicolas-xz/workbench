@@ -80,7 +80,7 @@ details.nt-co:not([open])>summary.nt-ct{margin:0}
 .nt{display:grid;grid-template-columns:260px minmax(0,1fr);gap:32px;align-items:start}
 .nt-rail{position:sticky;top:20px;display:grid;gap:18px;max-height:calc(100dvh - 40px);overflow:auto;scrollbar-width:none}
 .nt-toc{flex-direction:column;margin:0 -12px}
-.nt-body{max-width:50em;padding:44px 60px 72px;border-radius:var(--r);background:var(--card);border:1px solid var(--edge);box-shadow:var(--shadow);font-size:16.5px}
+.nt-body{padding:44px max(60px,(100% - 50em + 120px)/2) 72px;border-radius:var(--r);background:var(--card);border:1px solid var(--edge);box-shadow:var(--shadow);font-size:16.5px}
 .nt-body section{scroll-margin-top:20px}
 .nt-body section+section{margin-top:2.4em}
 

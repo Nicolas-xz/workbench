@@ -40,8 +40,9 @@ function paint() {
   sync.querySelector('b').textContent = off ? '已断开' : bad ? '读取失败' : live ? '实时' : '读取中';
   sync.title = 'Obsidian：' + (off ? '已断开' : bad ? '读取失败' : live ? '实时' : '读取中') + ' · ' + (lastOk ? '上次读取成功：' + hm(lastOk) : '还没读到过') + (running ? ' · 正在跑 ' + running : '');
 }
-function synced(url, ok) {
-  url = url.split('?')[0];
+const asked = new Map(); // 每个接口问到第几次：先问的晚回来，不许盖掉后问的结果
+function synced(url, ok, n) {
+  if (n !== asked.get(url)) return;
   if (ok) { lastOk = new Date(); failing.delete(url); } else failing.add(url);
   paint();
 }
@@ -69,14 +70,16 @@ export function onLive(kinds, fn) {
 }
 
 export async function getJson(url, opt) {
+  const path = url.split('?')[0], n = (asked.get(path) || 0) + 1;
+  asked.set(path, n);
   try {
     const r = await fetch(url, { ...opt, signal: opt?.signal || AbortSignal.timeout(30000) }); // 没回音按失败算，页面才走得到自己的重试；给 30 秒：课程笔记第一次从 U 盘读，正常也要十几秒。调用方传了 signal 就用它的
     if (!r.ok) throw new Error(url + ' ' + r.status);
     const j = await r.json();
-    synced(url, true);
+    synced(path, true, n);
     return j;
   } catch (e) {
-    synced(url, false);
+    synced(path, false, n);
     throw e;
   }
 }
