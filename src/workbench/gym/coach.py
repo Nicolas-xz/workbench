@@ -217,9 +217,13 @@ class Down(Exception):
 PLAN_OK = "原计划照常能练。"
 
 
-def _calm(db, today: date, text: str) -> str:
+def _calm(db, today: date, down: Down, plan: dict | None) -> str:
     """急性伤还没好：没连上的提示也不能说照常能练。"""
-    return text.replace(PLAN_OK, "伤还没好，先别练。") if any(x["region"] == "acute" for x in store.coach_pains(db, today)) else text
+    if any(x["region"] == "acute" for x in store.coach_pains(db, today)):
+        return down.text.replace(PLAN_OK, "伤还没好，先别练。")
+    if down.state == "no_key" and plan and plan.get("coach", {}).get("mode") == "rest":
+        return down.text.replace(PLAN_OK, "这次先休息。")
+    return down.text
 
 
 _seen: tuple[int, str] | None = None  # 最近一次用这个 key 的结果（key 只留 hash，只在内存里）
@@ -514,7 +518,7 @@ def _say(cfg, db, today: date, text: str, kind: str | None, about: date | None) 
             if _missed_pain(said := _all_pain(text), set()):  # 没连上也先把疼的动作拿掉；这句留在对话里，连上以后教练看得到
                 _, card = _apply(cfg, db, today, kind, said, EMPTY, None)
                 return _finish(db, text, d.text.replace(PLAN_OK, "").rstrip("，。") + "。" + _pain_note(card), d.state, card, unheard=True)
-            return {"status": d.state, "text": _calm(db, today, d.text), "card": None}
+            return {"status": d.state, "text": _calm(db, today, d, p), "card": None}
         late = late or not knew <= {m["id"] for m in store.coach_memory(db)}
         stop = str(msg.stop_reason)
         try:
@@ -646,7 +650,7 @@ def view(cfg, db, today: date) -> dict:
         if _seen and _seen[0] == hash(key) and _seen[1] != "ok":
             state = _seen[1]
     except Down as d:
-        state, text = d.state, _calm(db, today, d.text)
+        state, text = d.state, _calm(db, today, d, P.next_session(cfg, db, today) if d.state == "no_key" else None)
     have = key or _key()
     ok = _seen[1] == "ok" if have and _seen and _seen[0] == hash(have) else None
     msgs = [{"id": i, "at": a, "who": w, "text": t, "card": c and json.loads(c)} for i, a, w, t, c in

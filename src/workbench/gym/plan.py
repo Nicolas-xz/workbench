@@ -4,6 +4,7 @@ import re
 import math
 import sqlite3
 from collections import Counter
+from functools import cache, partial
 from datetime import date, datetime, timedelta
 
 from workbench.config import Config
@@ -72,7 +73,7 @@ def _pain_by_muscle(db, ex) -> dict[str, list[bool]]:
     return {m: list(v.values())[:2] for m, v in per.items()}  # dict 保持插入顺序 = 最近在前
 
 
-def _item(it, ex, demos, db, unavailable, avoid, since, deload, today, banned=frozenset(), taken=frozenset()):
+def _item(it, banned=frozenset(), taken=frozenset(), *, ex, demos, history, unavailable, avoid, since, deload, today, alternatives):
     """banned：讨厌的、牵涉到疼的（教练记的）；taken：这一节已经有的动作，替补时不重复。"""
     e = ex[it["id"]]
     if e.id in unavailable:  # 店里没有：换同部位的替代动作；替代的也没有就这次不练
@@ -84,25 +85,28 @@ def _item(it, ex, demos, db, unavailable, avoid, since, deload, today, banned=fr
                   if a.primary == e.primary and a.id not in unavailable | banned | taken), None)
     if e is None or e.primary in avoid:
         return None
-    x = _build(e, it, demos, db, since, deload, today)
+    x = _build(e, it, demos, history, since, deload, today)
+    if not alternatives:
+        x["alts"] = []
+        return x
     # 换动作（11-26 器械被占，11-29 找不到器材）：同主练部位的全部动作；练过的（有自己的重量）排最前，再是店里的备选、同类动作
     pool = sorted((a for a in ex.values() if a.primary == e.primary and a.id != e.id and a.id not in unavailable | banned),
-                  key=lambda a: (not store.history(db, a.id, 1), a.id != e.alt, a.pattern != e.pattern))
-    x["alts"] = [_build(a, it, demos, db, since, deload, today) for a in pool]
+                  key=lambda a: (not history(a.id, None), a.id != e.alt, a.pattern != e.pattern))
+    x["alts"] = [_build(a, it, demos, history, since, deload, today) for a in pool]
     return x
 
 
-def _build(e, it, demos, db, since, deload, today):
+def _build(e, it, demos, history, since, deload, today):
     sets = max(1, math.ceil(it["sets"] / 2)) if deload else it["sets"]  # 减量周组数减半
     if it.get("reps"):
         lo, hi = it["reps"]
-        ld = next_load(e, Prescription(e.id, sets, lo, hi, 0), store.history(db, e.id, before=today), since, deload)  # 今天记的组不算「上次」
+        ld = next_load(e, Prescription(e.id, sets, lo, hi, 0), history(e.id, today), since, deload)  # 今天记的组不算「上次」
         weight, lo, hi, reason = ld.weight, ld.rep_low, ld.rep_high, ld.reason
     else:  # 「力竭」「做到还剩 2 次」这种没有次数区间的（都是自重动作）：沿用上次的附加重量
-        last = store.history(db, e.id, 1, before=today)
+        last = history(e.id, today)
         weight, lo, hi, reason = (max(x.weight for x in last[0]) if last else 0.0), None, None, ""
     demo = demos.get(e.id, {})
-    prev = store.history(db, e.id, 1, before=today)  # 上次每组做了多少（12-01 审核：Strong / Hevy 每组旁都有「上次」）
+    prev = history(e.id, today)  # 上次每组做了多少（12-01 审核：Strong / Hevy 每组旁都有「上次」）
     return {"last": [[s.weight, s.reps] for s in prev[0]] if prev else [], "id": e.id, "zh": e.zh, "fr": e.fr, "equipment": e.equipment, "sets": sets, "rep_low": lo, "rep_high": hi,
             "target": it.get("target"), "note": "减量周：不做技巧" if deload and it.get("note") else it.get("note", ""),
             "weight": weight, "reason": reason, "step_kg": e.step_kg, "primary": e.primary, "secondary": e.secondary,
@@ -158,12 +162,13 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
     if open_ and not any(g == today for g, _ in future):  # 今天没排也记了组：还停在今天这次
         future.insert(0, (today, ""))
     n = len(done) + len(future)
-    first = store.first_day(db)
-    strip = [{"day": (monday + timedelta(days=i)).isoformat(), "kind": None, "state": "rest"} for i in range(7)]
+    strip = [{"day": (monday + timedelta(days=i)).isoformat(), "kind": None, "state": "rest", "muscles": []} for i in range(7)]
     for g, k, _ in done:
-        strip[(g - monday).days].update(kind=k, state="done")
-    for g, _ in future:
-        strip[(g - monday).days]["state"] = "planned"
+        cell = strip[(g - monday).days]
+        cell.update(kind=k, state="done")
+    for g in dict.fromkeys(g for g, _, _ in done):
+        rows = (r for sid, _ in store.sessions_on(db, g) for r in store.session_sets(db, sid))
+        strip[(g - monday).days]["muscles"] = list(dict.fromkeys(ex[r.exercise_id].primary for r in rows if r.exercise_id in ex))
     last_done = store.last_done_kind(db, today)
     seen = store.last_day_by_kind(db, today)
     nxt = open_[1] if open_ else f"d{stalest(seen, last_done)['n']}"
@@ -180,55 +185,94 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
             "pain_unclear": "unknown" in pains,  # 今天说了疼、没说清哪里：页面拿部位给他点
             "pain_placed": "unknown" in pains and any(r in REGIONS and r != "other" for r in pained[pained.index("unknown"):])}  # 那以后又点了部位
     if named := sorted(pains - {"unknown", "other"}):
-        base["pains"] = [{"region": r, "zh": REGIONS[r][0] if r in REGIONS else "急性伤"} for r in named]
+        base["pains"] = [{"region": r, "zh": REGIONS[r][0] if r in REGIONS else "急性伤",
+                          "muscles": REGIONS[r][1] if r in REGIONS else []} for r in named]
     if rest := {k: store.session_sets(db, i) for i, k in store.sessions_on(db, today) if not open_ or i != open_[0]}:
         base["saved"] = {k: _logged(v) for k, v in rest.items()}  # 今天别的几份（结束了的）：训练页补存前拿来对，免得盖掉别的设备记的
     if kind and not future:  # 日程这周没排了，但用户选了练哪天：就今天练
         future = [(today, "")]
-    if not future:
-        return base
 
     deload = is_deload(db, today)
 
-    if open_ and future[0][0] == today:  # 没练完：还是这一天，「换一天练」也不换（页面那边也锁着）
+    if open_ and future and future[0][0] == today:  # 没练完：还是这一天，「换一天练」也不换（页面那边也锁着）
         kind = open_[1]
-    elif not kind and not preview and future[0][0] == today:  # 今天改的是哪一天，别的设备和 MCP 默认就看哪一天
+    elif not kind and not preview and future and future[0][0] == today:  # 今天改的是哪一天，别的设备和 MCP 默认就看哪一天
         try:
             kind = store.coach_kind(db, today)
         except sqlite3.OperationalError:
             pass
-    day = split["days"][int(kind[1]) - 1] if kind else pick_day(future[0][1], last_done, seen)
+    day = split["days"][int(kind[1]) - 1] if kind else pick_day(future[0][1], last_done, seen) if future else None
     k = day  # 本周剩下的几天：第一天就是这次算出的，往后照日程文字/轮转
     for g, t in future:
         k = k if g == future[0][0] else pick_day(t, f"d{k['n']}", seen)
         seen = {**seen, f"d{k['n']}": g}  # 排上的这天当作那天练过，后面几天接着绕开它
-        if strip[(g - monday).days]["state"] != "done":  # 今天已练过又手选了 kind：别把 done 盖成 planned
+        if strip[(g - monday).days]["state"] != "done" or (open_ and g == today):  # 今天已练过又手选了 kind：别把 done 盖成 planned；又开第二节没结束时照旧版显示第二节
             strip[(g - monday).days].update(kind=f"d{k['n']}", state="planned")
-            try:
-                if store.coach_edit(db, today, g, f"d{k['n']}", open_[0] if open_ and g == today else None):
-                    strip[(g - monday).days]["coached"] = True
-            except sqlite3.OperationalError:
-                pass
     avoid = pain_stop_muscles(_pain_by_muscle(db, ex))
     unavailable = store.unavailable(db)
     last_any = db.execute("SELECT MAX(day) FROM sessions").fetchone()[0]
     since = (today - date.fromisoformat(last_any)).days if last_any else None
-    here = future[0][0]
-    logged = Counter(s.exercise_id for s in store.session_sets(db, open_[0])) if open_ and here == today else Counter()
+    here = future[0][0] if future else today
     try:
         dislikes = [m for m in store.coach_memory(db) if m["kind"] == "dislike"]
-        edit = store.coach_edit(db, today, here, f"d{day['n']}", open_[0] if open_ else None)
     except sqlite3.OperationalError:
-        dislikes, edit = [], None
+        dislikes = []
     hated = {i for m in dislikes for i in m["avoid"]}
     old_hated = {i for m in dislikes if m["day"] < today.isoformat() for i in m["avoid"]}  # 早就记着的算原计划，今天才说的算改动
     sore = {m for r in pains if r in REGIONS for m in REGIONS[r][1]}
     banned = {e.id for e in ex.values() if e.id in hated or sore & {e.primary, *e.secondary}}
+    rd = _readiness(db, today) if here == today and not preview else None
+    rows = store.session_sets(db, open_[0]) if open_ else []
+    history = cache(lambda eid, before: store.history(db, eid, 3 if before else 1, before=before))
+    volumes = cache(lambda sid: volume(db, today, sid))
+
+    # 缓存只活在这次请求里。摘要不生成备选动作，也不把校验问题写回主计划。
+    @cache
+    def build(on, code):
+        current = on == here and day and code == f"d{day['n']}"
+        sid = open_[0] if open_ and on == today and code == open_[1] else None
+        try:
+            edit = store.coach_edit(db, today, on, code, sid)
+        except sqlite3.OperationalError:
+            edit = None
+        make = partial(_item, ex=ex, demos=demos, history=history, unavailable=unavailable, avoid=avoid,
+                       since=since, deload=deload, today=today, alternatives=bool(current))
+        workout = _workout(db, today, on, split, split["days"][int(code[1]) - 1], ex, make, edit, pains,
+                           banned, old_hated, avoid, unavailable, deload, rd if on == today else None,
+                           Counter(r.exercise_id for r in rows) if sid else Counter(),
+                           volumes(sid) if edit or "acute" in pains else None, problems if current else None)
+        return workout, bool(edit)
+
+    def summary(on, code):
+        workout, _ = build(on, code)
+        moves = _items(workout["pairs"])
+        return dict(muscles=list(dict.fromkeys(x["primary"] for x in moves)), items=len(moves), minutes=workout["minutes"])
+
+    for choice in base["days"]:
+        choice.update(summary(here, choice["kind"]))
+    if not future:
+        return base
+    if open_:
+        base["open"] = {"n": len(rows), "logged": _logged(rows)}
+    for on, _ in future:
+        cell = strip[(on - monday).days]
+        if cell["state"] == "done":
+            continue
+        workout, edited = build(on, cell["kind"])
+        if edited:
+            cell["coached"] = True
+        if on == today and workout.get("coach", {}).get("mode") == "rest":
+            cell["state"] = "stopped"
+            cell["muscles"] = list(dict.fromkeys(ex[r.exercise_id].primary for r in rows if r.exercise_id in ex))
+        else:
+            cell["muscles"] = summary(on, cell["kind"])["muscles"]
+    return {**base, **build(here, f"d{day['n']}")[0]}
+
+
+def _workout(db, today, here, split, day, ex, make, edit, pains, banned, old_hated, avoid, unavailable,
+             deload, rd, logged, vol, problems):
+    """选项、周历和训练页使用同一份动作、教练调整和计时规则。"""
     ids = {it["id"] for g in day["groups"] for it in g}
-
-    def make(it, out_=frozenset(), taken=frozenset()):
-        return _item(it, ex, demos, db, unavailable, avoid, since, deload, today, out_, taken)
-
     pairs, source = [], {}
     for g in day["groups"]:
         got = []
@@ -245,13 +289,9 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
         got = [[x for it in g if (x := make(it, old_hated, ids))] for g in day["groups"]]
         origin = {"pairs": [{"a": g[0], "b": g[1] if len(g) > 1 else None} for g in got if g]}
     _trim_alts(pairs)
-    if open_ and future[0][0] == today:
-        rows = store.session_sets(db, open_[0])
-        base["open"] = {"n": len(rows), "logged": _logged(rows)}
-    out = {**base, "minutes": 0, "day": future[0][0].isoformat(), "kind": f"d{day['n']}",
+    out = {"minutes": 0, "day": here.isoformat(), "kind": f"d{day['n']}",
            "title": f"第 {day['n']} 天 · {day['name']}", "about": day.get("about", ""), "deload": deload,
            "warmup": _warmup(split, pairs), "pairs": pairs, "stopped_muscles": sorted(avoid)}
-    rd = _readiness(db, today) if here == today and not preview else None
     if rd:  # 睡得差 / 静息心率高 / 上次说累：每项少一组，重量不超过上次用的
         out["tired"] = rd
         for o in (out, origin):
@@ -272,7 +312,7 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
     if edit:
         bad = _coached(out, edit, make, db, today, ex, source, unavailable, banned, logged,
                        origin["pairs"],
-                       deload, bool(rd), bool(vague), volume(db, today, open_[0] if open_ else None), problems)
+                       deload, bool(rd), bool(vague), vol, problems)
         if bad and problems is None:  # 存的时候合规、现在不合规了（比如后来组数堆高了）：回到原计划
             out["coach"] = {"mode": "train", "why": "", "edited": False, "cardio_min": None,
                             "note": "之前改的那版现在不合适了，先按原计划。"}

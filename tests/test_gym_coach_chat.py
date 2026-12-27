@@ -164,6 +164,50 @@ def test_rest_or_cardio_today(web, ai, mode, mins):
     assert say(c, "不想练")["card"]["mode"] == mode
     p = nxt(c)
     assert p["pairs"] == [] and p["warmup"] == [] and p["coach"]["mode"] == mode and p["minutes"] == (mins or 0)
+    assert p["week"]["days"][0]["state"] == ("stopped" if mode == "rest" else "planned")
+    assert p["week"]["done"] == 0 and p["week"]["days"][1]["state"] == "planned"
+    assert p["week"]["days"][0]["muscles"] == []
+    choice = next(x for x in p["days"] if x["kind"] == p["kind"])
+    assert (choice["muscles"], choice["items"], choice["minutes"]) == ([], 0, mins or 0)
+
+
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_choice_matches_selected_plan(web, monkeypatch, scheduled):
+    c, _, db = web
+    if not scheduled:
+        monkeypatch.setattr(plan, "gym_days", lambda *_: [])
+    with db:
+        db.execute("INSERT INTO health_daily VALUES(?,?,?)", (T.isoformat(), "sleep_min", 300))
+    tap(c, "shoulder")
+    choices = nxt(c)["days"]
+    assert len(choices) == 5
+    for choice in choices:
+        p = nxt(c, choice["kind"])
+        assert choice["items"] == len(items(p))
+        assert choice["minutes"] == p["minutes"]
+        assert choice["muscles"] == list(dict.fromkeys(x["primary"] for x in items(p)))
+
+
+def test_unavailable_survives_switch_back(web):
+    c, _, _ = web
+    gone = ids(nxt(c, "d1"))[0]
+    assert c.post("/api/gym/unavailable", json={"exercise_id": gone}).json()["ok"]
+    assert nxt(c, "d3")["kind"] == "d3"
+    back = nxt(c, "d1")
+    assert back["kind"] == "d1" and items(back)
+    assert gone not in [y["id"] for x in items(back) for y in [x, *x["alts"]]]
+
+
+def test_no_key_rest_message(web, ai, monkeypatch):
+    c, _, _ = web
+    ai(answer(today=session(nxt(c), lambda it: None, mode="rest")))
+    assert say(c, "不想练")["card"]["mode"] == "rest"
+    monkeypatch.setattr(coach, "_key", lambda: None)
+    expected = "教练还没接上，先在电脑上填一个 Claude 的 key。这次先休息。"
+    assert c.get("/api/gym/coach").json()["text"] == expected
+    assert say(c, "今天怎么办")["text"] == expected
+    c.post("/api/gym/coach/reset", json={})
+    assert c.get("/api/gym/coach").json()["text"] == expected.replace("这次先休息。", coach.PLAN_OK)
 
 
 def test_reset_and_undo(web, ai):
@@ -216,6 +260,9 @@ def test_rest_after_start_keeps_what_was_done(web, ai):
     ai(answer(today=session(nxt(c), lambda it: None, mode="rest")))
     say(c, "不行了，不练了")
     assert [(x["id"], x["sets"]) for x in items(nxt(c))] == [(a, 2)] and len(store.session_sets(db, sid)) == 2
+    week = nxt(c)["week"]
+    assert week["done"] == 0 and week["days"][0]["state"] == "stopped"
+    assert week["days"][0]["muscles"] == [EX[a].primary]
 
 
 # ---- 记忆 ----
@@ -266,7 +313,7 @@ def test_shoulder_pain_until_healed(web, ai):
     ai(answer("肩先歇着。", pain=["shoulder"]))
     r = say(c, "肩疼")
     p = nxt(c)
-    assert not touches(p, SHOULDER) and p["pains"] == [{"region": "shoulder", "zh": "肩"}]
+    assert not touches(p, SHOULDER) and p["pains"] == [{"region": "shoulder", "zh": "肩", "muscles": rules.REGIONS["shoulder"][1]}]
     assert r["status"] == "changed" and any(x["type"] == "pause" and "肩" in x["why"] for x in r["card"]["changes"])
     c.post("/api/gym/coach/reset", json={})
     assert not touches(nxt(c), SHOULDER)  # 回到原计划不恢复疼的部位
@@ -1248,6 +1295,9 @@ def test_never_says_train_as_planned_while_acute(web, ai, monkeypatch):
     ai()
     say(c, "手指发麻")
     monkeypatch.setattr(coach, "_key", lambda: None)
+    p = nxt(c)
+    assert p["week"]["days"][0]["state"] == "stopped" and p["week"]["done"] == 0
+    assert p["pains"] == [{"region": "acute", "zh": "急性伤", "muscles": []}]
     r = say(c, "那我今天怎么办")
     assert r["status"] == "no_key" and "照常能练" not in r["text"] and "先别练" in r["text"]
     assert "照常能练" not in c.get("/api/gym/coach").json()["text"]
@@ -1474,7 +1524,7 @@ def test_tapping_a_place_stops_it(web, ai, monkeypatch, region):
     before, spent = nxt(c), c.get("/api/gym/coach").json()["spend"]
     assert not clear_of(c, region)
     assert tap(c, region) == tap(c, region) == 200
-    assert clear_of(c, region) and nxt(c)["pains"] == [{"region": region, "zh": rules.REGIONS[region][0]}]
+    assert clear_of(c, region) and nxt(c)["pains"] == [{"region": region, "zh": rules.REGIONS[region][0], "muscles": rules.REGIONS[region][1]}]
     assert f.bodies == [] and c.get("/api/gym/coach").json()["spend"] == spent
     assert db.execute("SELECT COUNT(*) FROM coach_pain").fetchone()[0] == 1
     c.post("/api/gym/coach/heal", json={"region": region})
@@ -1563,7 +1613,7 @@ def test_week_without_training_still_shows_pain(web, ai, monkeypatch):
     say(c, "有点疼")
     tap(c, "knee")
     p = nxt(c)
-    assert p["day"] is None and p["pain_unclear"] is True and p["pains"] == [{"region": "knee", "zh": "膝盖"}]
+    assert p["day"] is None and p["pain_unclear"] is True and p["pains"] == [{"region": "knee", "zh": "膝盖", "muscles": ["quads", "hamstrings", "calves"]}]
 
 
 def sets(p):
@@ -1722,3 +1772,53 @@ def test_both_answers_broken_reads_the_whole_sentence(web, ai):
     ai(("end_turn", "{坏的"), ("end_turn", "{坏的"))
     assert say(c, "左肩、右膝都疼")["status"] == "blocked"
     assert sore(db) == {"shoulder", "knee"}
+
+
+def test_acute_and_later_rest_keep_future_days_planned(web, ai):
+    """急性伤或教练只让后面某天休息时，后面几天仍是可改期的 planned。"""
+    c, cfg, db = web
+    d3 = plan.next_session(cfg, db, T, "d3", preview=True)
+    ai(answer(later=[{"kind": "d3", **session(d3, lambda it: None, mode="rest")}]))
+    assert say(c, "明天休息")["status"] == "changed"
+    p = nxt(c)
+    assert p["week"]["days"][0]["state"] == "planned"
+    assert p["week"]["days"][1]["kind"] == "d3" and p["week"]["days"][1]["state"] == "planned"
+    assert p["week"]["days"][1]["coached"] is True
+    assert all(day["state"] != "stopped" for day in p["week"]["days"][1:])
+    say(c, "头晕")
+    p2 = nxt(c)
+    assert p2["coach"]["acute"] is True
+    assert p2["week"]["days"][0]["state"] == "stopped"
+    assert all(day["state"] == "planned" for day in p2["week"]["days"][1:])
+
+
+def test_other_day_bad_edit_does_not_pollute_problems(web):
+    """别的日子存着不合规改动时，不混进当前这节的 problems。"""
+    _, cfg, db = web
+    d3 = plan.next_session(cfg, db, T, "d3", preview=True)
+    bad_edit = {
+        "mode": "train", "why": "越界", "cardio_min": None, "notes": [],
+        "deload": False, "tired": False, "msg": 1,
+        "pairs": [{"a": {"id": ids(d3)[0], "sets": 9, "rep_low": 8, "rep_high": 12, "load": "plan"}, "b": None}],
+    }
+    with db:
+        store.add_coach_edit(db, T + timedelta(days=1), "d3", bad_edit)
+    problems = []
+    plan.next_session(cfg, db, T, kind="d2", problems=problems)
+    assert problems == []
+
+
+def test_later_day_edit_shows_coached_and_matches_choice(web, ai):
+    """非当前日有教练改动时，周历那格带 coached，选项的动作数、时长和肌群与真选那天一致。"""
+    c, cfg, db = web
+    d3_before = plan.next_session(cfg, db, T, "d3", preview=True)
+    edit_d3(c, cfg, db, ai)
+    p = nxt(c)
+    cell = next(day for day in p["week"]["days"] if day["kind"] == "d3")
+    assert cell["coached"] is True
+    choice = next(x for x in p["days"] if x["kind"] == "d3")
+    selected = nxt(c, "d3")
+    assert choice["items"] < len(items(d3_before))
+    assert choice["items"] == len(items(selected))
+    assert choice["minutes"] == selected["minutes"]
+    assert choice["muscles"] == list(dict.fromkeys(x["primary"] for x in items(selected)))

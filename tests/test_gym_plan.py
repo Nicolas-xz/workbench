@@ -444,7 +444,10 @@ def test_week_days_strip(tmp_path):
     r = plan.next_session(cfg, db, d(3))
     days = r["week"]["days"]
     assert len(days) == 7 and r["week"]["done"] == 1
-    assert days[1] == {"day": d(1).isoformat(), "kind": "d3", "state": "done"}
+    assert days[1] == {"day": d(1).isoformat(), "kind": "d3", "state": "done", "muscles": ["chest"]}
+    assert days[0]["muscles"] == []
+    assert days[3]["muscles"] == list(dict.fromkeys(x["primary"] for p in r["pairs"] for x in (p["a"], p["b"]) if x))
+    assert days[5]["muscles"] == next(x["muscles"] for x in r["days"] if x["kind"] == "d5")
     assert [x["state"] for x in days] == ["rest", "done", "rest", "planned", "rest", "planned", "rest"]
     assert days[3]["kind"] == r["kind"] == "d4"
     assert days[5]["kind"] == "d5"
@@ -473,4 +476,48 @@ def test_week_days_forced_kind_keeps_today_done(tmp_path):
     store.log_session(db, d(3), "d3", False, [SetLog("db_bench", 1, 20, 10, False)])
     store.finish(db, d(3))
     days = plan.next_session(cfg, db, d(3), kind="d2")["week"]["days"]
-    assert days[3] == {"day": d(3).isoformat(), "kind": "d3", "state": "done"}
+    assert days[3] == {"day": d(3).isoformat(), "kind": "d3", "state": "done", "muscles": ["chest"]}
+
+
+def test_week_days_second_open_session_replaces_done(tmp_path):
+    """今天练完一节又开第二节没结束时，周历今天照旧版显示正在练的那节；结束后仍是 done。"""
+    cfg = make_cfg(tmp_path, [d(3), d(5)])
+    db = store.connect(cfg.db_path)
+    store.log_session(db, d(3), "d1", False, [SetLog("db_bench", 1, 20, 10, False)])
+    store.finish(db, d(3))
+    store.log_session(db, d(3), "d2", False, [SetLog("lat_pulldown", 1, 40, 10, False)])
+    r = plan.next_session(cfg, db, d(3))
+    day_cell = r["week"]["days"][3]
+    assert day_cell["kind"] == "d2" and day_cell["state"] == "planned"
+    assert day_cell["muscles"] == list(dict.fromkeys(x["primary"] for x in _items(r)))
+    assert "coached" not in day_cell
+    first = _items(r)[0]
+    edit = {
+        "mode": "train", "why": "只留一个", "cardio_min": None, "notes": [],
+        "deload": False, "tired": False, "msg": 1,
+        "pairs": [{"a": {"id": first["id"], "sets": first["sets"], "rep_low": first["rep_low"],
+                         "rep_high": first["rep_high"], "load": "plan"}, "b": None}],
+    }
+    with db:
+        store.add_coach_edit(db, d(3), "d2", edit)
+    r2 = plan.next_session(cfg, db, d(3))
+    assert r2["week"]["days"][3]["kind"] == "d2"
+    assert r2["week"]["days"][3]["state"] == "planned"
+    assert r2["week"]["days"][3]["coached"] is True
+    store.finish(db, d(3))
+    assert plan.next_session(cfg, db, d(3))["week"]["days"][3]["state"] == "done"
+
+
+def test_next_session_drops_weight_after_two_missed_sessions(tmp_path):
+    """连续两次课有组没到次数下限，从 next_session 读出来应减 10%。"""
+    from workbench.gym.progress import _down
+    cfg = make_cfg(tmp_path, [d(0)])
+    db = store.connect(cfg.db_path)
+    first = next(x for x in _items(plan.next_session(cfg, db, d(0)))
+                 if x["rep_low"] and EX[x["id"]].equipment != "bodyweight")
+    eid, lo = first["id"], first["rep_low"]
+    store.log_session(db, d(-7), "d1", False, [SetLog(eid, 1, 20, lo - 1, False)])
+    store.log_session(db, d(-3), "d1", False, [SetLog(eid, 1, 20, lo - 1, False)])
+    got = _by_id(plan.next_session(cfg, db, d(0), kind="d1"))[eid]
+    assert got["weight"] == _down(20 * 0.9, EX[eid].step_kg)
+    assert got["weight"] < 20 and "减 10%" in got["reason"]
