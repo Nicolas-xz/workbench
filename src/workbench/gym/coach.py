@@ -26,7 +26,7 @@ MODEL = "claude-opus-5-6"
 PRICE = {"input_tokens": 4.0, "output_tokens": 20.0, "cache_read_input_tokens": 0.20, "cache_creation_input_tokens": 5.0}
 MAX_TOKENS, TIMEOUT = 12000, 120.0
 KEY = "ANTHROPIC_API_KEY"
-RESET = "回到原计划"
+RESET, RESET_TODAY = "回到原计划", "今天回到原计划"
 
 _NOT = r"(?<![不没])(?<!没有)(?<!不怎么)(?<!没那么)(?<!不太)"
 # 像急性伤：不问模型，直接停练。「麻烦」「不麻了」「消肿了」不算；「练麻了」「水肿」「眼睛哭肿」「没有觉得胸闷」先用 _FINE 去掉。主人定的：拿不准就停，所以宁可误停，别再加排除
@@ -168,9 +168,20 @@ def _sleep(db, today: date) -> dict[str, float]:
 
 def _talk(db, today: date) -> list[tuple[str, str]]:
     """最近两天的对话。忘掉过东西的，那之前的整段不发：后面几轮里的复述分不出来。"""
-    rows = db.execute("SELECT who, text FROM coach_msgs WHERE (who != 'note' OR text = ?) AND at >= ? AND id >= ? ORDER BY id DESC LIMIT 12",
-                      (RESET, (today - timedelta(days=2)).isoformat(), store.forgotten(db)[0]))
-    return [(who, "（点了「回到原计划」，前面的改动都撤了）" if who == "note" else text) for who, text in rows][::-1]
+    rows = db.execute(f"SELECT who, text, at, {_card('kind')} FROM coach_msgs WHERE (who != 'note' OR text IN (?, ?)) AND at >= ? AND id >= ? ORDER BY id DESC LIMIT 12",
+                      (RESET, RESET_TODAY, (today - timedelta(days=2)).isoformat(), store.forgotten(db)[0]))
+
+    def did(text, day, kind):
+        if text == RESET:
+            return "（点了「回到原计划」，前面的改动都撤了）"
+        when = f"今天（{_day(day)}）" if day == today.isoformat() else f" {_day(day)} "  # 隔天再看，「今天」就不是那天了
+        return f"（点了「今天回到原计划」：只撤了{when}{kind} 的改动，后面几天的照旧）"
+    return [(who, did(text, at[:10], kind) if who == "note" else text) for who, text, at, kind in rows][::-1]
+
+
+def _card(key: str) -> str:
+    """SQL：对话卡片里的一项。卡片坏了的当没有。"""
+    return f"CASE WHEN json_valid(card) THEN json_extract(card, '$.{key}') END"
 
 
 def _day(day: str) -> str:
@@ -607,11 +618,31 @@ def tired_reply(db) -> None:
 def reset(db, today: date, back: int = 0) -> dict:
     """回到原计划；back = 撤销第几次（上次返回的 undo）。记忆和疼不动。"""
     with db:
-        n, no = store.undo_coach(db, back)
-        if n and back:
-            db.execute("DELETE FROM coach_msgs WHERE id = (SELECT MAX(id) FROM coach_msgs WHERE who = 'note' AND text = ?)", (RESET,))
+        db.execute("BEGIN IMMEDIATE")  # 拿编号和写进去之间，别的设备插不进来
+        n, no = store.undo_coach(db, today, back)
+        if n and back:  # 只删那一次的提示
+            db.execute("DELETE FROM coach_msgs WHERE id = (SELECT MAX(id) FROM coach_msgs WHERE who = 'note' AND " + _card("undo") + " = ?)", (no,))
         elif n:
-            _log(db, "note", RESET)
+            _log(db, "note", RESET, {"undo": no})
+    return _was_reset(db, today, n, no)
+
+
+def reset_today(cfg, db, today: date, kind: str) -> dict:
+    """只退今天的 kind，撤销也走 reset。选了 kind 看到的不是今天这一节（已经练完、正在练别的）：没有可退的，一条不动。"""
+    t, n = today.isoformat(), 0
+    with db:
+        db.execute("BEGIN IMMEDIATE")  # 看的和改的是同一份
+        no = store.next_undo(db)  # 没有可退的也给真编号：页面把 0 传回来会变成整体退
+        p = P.next_session(cfg, db, today, kind)
+        if (p["day"], p["kind"]) == (t, kind):
+            own = P.next_session(cfg, db, today, preview=True)
+            n = store.undo_today(db, today, kind, own["kind"] if own["day"] == t else None, no)
+        if n:
+            _log(db, "note", RESET_TODAY, {"undo": no, "kind": kind})
+    return _was_reset(db, today, n, no)
+
+
+def _was_reset(db, today: date, n: int, no: int) -> dict:
     return {"ok": True, "n": n, "undo": no, "paused": [_zh(x["region"]) for x in store.coach_pains(db, today) if x["region"] not in ("unknown", "other")]}
 
 
@@ -639,6 +670,7 @@ def hurts(db, today: date, region: str) -> None:
 
 def healed(db, today: date, region: str) -> None:
     with db:
+        db.execute("BEGIN IMMEDIATE")
         _heal(db, today, region)
 
 
@@ -654,7 +686,8 @@ def view(cfg, db, today: date) -> dict:
     have = key or _key()
     ok = _seen[1] == "ok" if have and _seen and _seen[0] == hash(have) else None
     msgs = [{"id": i, "at": a, "who": w, "text": t, "card": c and json.loads(c)} for i, a, w, t, c in
-            db.execute("SELECT id, at, who, text, card FROM coach_msgs WHERE at >= ? ORDER BY id", (today.isoformat(),))]
+            db.execute(f"SELECT id, at, who, text, CASE WHEN json_valid(card) AND {_card('undo')} IS NULL THEN card END "  # 撤销编号只给程序找提示用
+                       "FROM coach_msgs WHERE at >= ? ORDER BY id", (today.isoformat(),))]
     return {"state": state, "text": text, "busy": _lock.locked(),
             "messages": msgs, "unheard": any((m["card"] or {}).get("unheard") for m in msgs),
             "memory": [{k: m[k] for k in ("id", "text", "day")} for m in reversed(store.coach_memory(db))],

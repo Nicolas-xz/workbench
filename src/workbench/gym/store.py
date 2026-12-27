@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS coach_memory(id INTEGER PRIMARY KEY, at TEXT, kind TE
                                         forgot TEXT);
 CREATE TABLE IF NOT EXISTS coach_pain(id INTEGER PRIMARY KEY, day TEXT, region TEXT, healed TEXT);
 CREATE TABLE IF NOT EXISTS coach_edits(id INTEGER PRIMARY KEY, at TEXT, day TEXT, kind TEXT, after_sid INTEGER,
-                                       body TEXT, undone INTEGER NOT NULL DEFAULT 0);  -- undone：第几次「回到原计划」撤掉的，0 = 还管用
+                                       body TEXT, undone INTEGER NOT NULL DEFAULT 0);  -- undone：第几次「回到原计划」撤掉的，0 = 还管用，-1 = 疼好了、作废
 CREATE TABLE IF NOT EXISTS coach_spend(id INTEGER PRIMARY KEY, at TEXT, model TEXT, input INTEGER, output INTEGER,
                                        cache_read INTEGER, cache_write INTEGER, usd REAL, outcome TEXT);
 """
@@ -163,9 +163,9 @@ def history(db: sqlite3.Connection, exercise_id: str, limit: int = 3,
         "WHERE session_id = ? AND exercise_id = ? ORDER BY set_no", (sid, exercise_id))] for sid in sids]
 
 
-def mark_unavailable(db: sqlite3.Connection, exercise_id: str) -> None:
+def mark_unavailable(db: sqlite3.Connection, exercise_id: str, undo: bool = False) -> None:
     with db:
-        db.execute("INSERT OR IGNORE INTO unavailable VALUES(?)", (exercise_id,))
+        db.execute("DELETE FROM unavailable WHERE exercise_id = ?" if undo else "INSERT OR IGNORE INTO unavailable VALUES(?)", (exercise_id,))
 
 
 def resume(db: sqlite3.Connection, muscle: str, day: date) -> None:
@@ -225,17 +225,25 @@ def feedback_due(db: sqlite3.Connection, today: date) -> dict | None:
 
 
 # ---- 教练：改动、记忆、疼。next_session 每次都读；写的那几个不自己提交，由 coach.py 一起提交或一起撤 ----
-def coach_edit(db: sqlite3.Connection, today: date, day: date, kind: str, open_sid: int | None) -> dict | None:
-    """这一节用哪份改动：认日期的只管那一天；没写日期的（后面几天）管到那天练完为止，休息和有氧另有到期日。"""
-    for eday, sid, at, text in db.execute(
-            "SELECT day, after_sid, at, body FROM coach_edits WHERE kind = ? AND undone = 0 ORDER BY id DESC", (kind,)):
+def coach_edit(db: sqlite3.Connection, today: date, day: date, kind: str, open_sid: int | None, ahead: bool = False) -> dict | None:
+    """这一节用哪份改动：最新的那份。ahead：拿今天的日期看后面的某一天，只在今天停用的那份照样算。"""
+    edit = next((e for _, _, e in _live(db, today, day, kind, open_sid, ahead)), None)
+    return edit and _hush(db, edit)
+
+
+def _live(db: sqlite3.Connection, today: date, day: date, kind: str, open_sid: int | None, ahead: bool = False):
+    """管得到这一节的改动 (id, 哪天说的, 内容)，新的在前：认日期的只管那一天；没写日期的（后面几天）管到那天练完为止，
+    休息和有氧另有到期日。skip = [[哪天停用, 第几次「只退今天」], …]，写在内容里；编号 0 = 已经撤销，只记着那天练的是原计划。"""
+    d = day.isoformat()
+    for i, eday, sid, at, text in db.execute(
+            "SELECT id, day, after_sid, at, body FROM coach_edits WHERE kind = ? AND undone = 0 ORDER BY id DESC", (kind,)):
         edit = json.loads(text)
         if eday:
-            if eday == day.isoformat():
-                return _hush(db, edit)
-        elif (open_sid is None or open_sid > sid) and day.isoformat() <= (edit.get("until") or "9") and not _used(db, today, kind, sid, at):
-            return _hush(db, edit)  # open_sid：正在练的这节开得更早，改动是给下一次的
-    return None
+            if eday == d:
+                yield i, at[:10], edit
+        elif (open_sid is None or open_sid > sid) and d <= (edit.get("until") or "9") and not _used(db, today, kind, sid, at, edit):
+            if ahead or not any(off == d and no for off, no in edit.get("skip", [])):
+                yield i, at[:10], edit  # open_sid：正在练的这节开得更早，改动是给下一次的
 
 
 def _hush(db: sqlite3.Connection, edit: dict) -> dict:
@@ -243,10 +251,11 @@ def _hush(db: sqlite3.Connection, edit: dict) -> dict:
     return {**edit, "why": "", "notes": []} if edit["msg"] < forgotten(db)[0] else edit
 
 
-def _used(db: sqlite3.Connection, today: date, kind: str, sid: int, at: str) -> bool:
-    # day >= at：断网补存进来的前几天号更大，但那时还没有这次改动
-    return db.execute(f"SELECT 1 FROM sessions WHERE kind = ? AND id > ? AND day >= ? AND {DONE}",
-                      (kind, sid, at[:10], today.isoformat())).fetchone() is not None
+def _used(db: sqlite3.Connection, today: date, kind: str, sid: int, at: str, edit: dict) -> bool:
+    # day >= at：断网补存进来的前几天号更大，但那时还没有这次改动。停用的那天练的是原计划，不算用过
+    off = [d for d, _ in edit.get("skip", [])]
+    return any(d not in off for d, in db.execute(f"SELECT day FROM sessions WHERE kind = ? AND id > ? AND day >= ? AND {DONE}",
+                                                 (kind, sid, at[:10], today.isoformat())))
 
 
 def coach_edited(db: sqlite3.Connection, today: date) -> bool:
@@ -256,7 +265,7 @@ def coach_edited(db: sqlite3.Connection, today: date) -> bool:
         if day:
             if day > t or day == t and not db.execute("SELECT 1 FROM sessions WHERE kind = ? AND day = ? AND finished = 1", (kind, t)).fetchone():
                 return True
-        elif t <= (json.loads(text).get("until") or "9") and not _used(db, today, kind, sid, at):
+        elif t <= ((edit := json.loads(text)).get("until") or "9") and not _used(db, today, kind, sid, at, edit):
             return True
     return False
 
@@ -288,19 +297,55 @@ def coach_pains(db: sqlite3.Connection, today: date) -> list[dict]:
 def heal(db: sqlite3.Connection, region: str, muscles: list[str], day: date) -> None:
     db.execute("UPDATE coach_pain SET healed = ? WHERE region = ? AND healed IS NULL", (day.isoformat(), region))
     db.executemany("INSERT OR REPLACE INTO resumed VALUES(?,?)", [(m, day.isoformat()) for m in muscles])  # 逐组勾的疼也一起清
-    # 疼的时候存的改动里没有那几个动作：一起撤掉，不然好了也回不来
-    held = [i for i, b in db.execute("SELECT id, body FROM coach_edits WHERE undone = 0").fetchall() if region in json.loads(b).get("held", [])]
-    db.executemany("UPDATE coach_edits SET undone = ? WHERE id = ?", [(n, i) for n in [_next_undo(db)] for i in held])
+    # 疼的时候存的改动里没有那几个动作：作废，不然好了也回不来。已经退掉的也算，免得再点撤销又放回来
+    db.execute("UPDATE coach_edits SET undone = -1 WHERE EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(body) THEN body ELSE '{}' END, '$.held') "
+               "WHERE value = ?)", (region,))
 
 
-def _next_undo(db: sqlite3.Connection) -> int:
-    return db.execute("SELECT COALESCE(MAX(undone), 0) + 1 FROM coach_edits").fetchone()[0]
+def next_undo(db: sqlite3.Connection) -> int:
+    """发一个撤销编号，要在拿着写锁的事务里。发过的不再发，不然旧请求重发会放回别人退的：撤销会把行里的编号清掉，
+    所以发到几号记在库文件头的 user_version 里（别的地方没用它，备份也带着）。"""
+    no = max(db.execute("PRAGMA user_version").fetchone()[0], db.execute("SELECT COALESCE(MAX(undone), 0) FROM coach_edits").fetchone()[0]) + 1
+    db.execute(f"PRAGMA user_version = {no}")
+    return no
 
 
-def undo_coach(db: sqlite3.Connection, back: int) -> tuple[int, int]:
+def undo_coach(db: sqlite3.Connection, today: date, back: int) -> tuple[int, int]:
     """回到原计划：没撤的改动全撤。back = 把第几次撤掉的放回来。返回（动了几条, 这次的编号）。"""
-    no = back or _next_undo(db)
-    return db.execute("UPDATE coach_edits SET undone = ? WHERE undone = ?", (0, no) if back else (no, 0)).rowcount, no
+    t = today.isoformat()
+    no = back or next_undo(db)
+    n = db.execute("UPDATE coach_edits SET undone = ? WHERE undone = ?", (0, no) if back else (no, 0)).rowcount
+    if back:  # 那次只在今天停用的
+        for i, kind, text in db.execute("SELECT id, kind, body FROM coach_edits WHERE undone >= 0 AND "
+                                        "CASE WHEN json_valid(body) THEN json_extract(body, '$.skip') END IS NOT NULL").fetchall():
+            edit = json.loads(text)
+            if no in [x for _, x in edit["skip"]]:
+                # 那天过去了、或者已经照原计划练完：日子还记着，不然那一节会被当成用掉了这份改动
+                trained = db.execute("SELECT 1 FROM sessions WHERE kind = ? AND day = ? AND finished = 1", (kind, t)).fetchone()
+                _put_skip(db, i, edit, [[d, 0 if x == no else x] for d, x in edit["skip"] if x != no or d != t or trained])
+                n += 1
+    return n, no
+
+
+def _put_skip(db: sqlite3.Connection, i: int, edit: dict, skip: list) -> None:
+    edit = {k: v for k, v in edit.items() if k != "skip"} | ({"skip": skip} if skip else {})
+    db.execute("UPDATE coach_edits SET body = ? WHERE id = ?", (json.dumps(edit, ensure_ascii=False), i))
+
+
+def undo_today(db: sqlite3.Connection, today: date, kind: str, due: str | None, no: int) -> int:
+    """只退今天的 kind，记成第 no 次，返回动了几条。due：不管教练和临时选的，今天本来轮到哪天。
+    写明今天的撤掉。没写日期的，今天正好轮到才撤；指着后面某天的（今天只是临时选了它练）留着，只在今天停用。"""
+    t = today.isoformat()
+    n = db.execute("UPDATE coach_edits SET undone = ? WHERE day = ? AND kind = ? AND undone = 0", (no, t, kind)).rowcount
+    mine, open_ = (coach_kind(db, today) or due) == kind, open_today(db, today)
+    for i, said, edit in list(_live(db, today, today, kind, open_[0] if open_ and open_[1] == kind else None)):
+        until = edit.get("until")
+        if until == t or not until and mine and said < t:  # 今天才说的「下次」指的是以后
+            db.execute("UPDATE coach_edits SET undone = ? WHERE id = ?", (no, i))
+        else:
+            _put_skip(db, i, edit, [*edit.get("skip", []), [t, no]])
+        n += 1
+    return n
 
 
 def forget(db: sqlite3.Connection, mid: int, back: bool = False) -> bool:

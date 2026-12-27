@@ -1010,11 +1010,21 @@ def api_gym_coach_say(b: CoachBody):
 
 class ResetBody(BaseModel):
     undo: int = Field(0, ge=0)  # 撤销第几次「回到原计划」
+    day: date | None = None  # day、kind 一起传：只退今天的这一天（d1–d5），后面几天的改动不动
+    kind: str | None = Field(None, pattern=r"^d[1-5]$")
 
 
 @app.post("/api/gym/coach/reset")
 def api_gym_coach_reset(b: ResetBody):
-    out = coach.reset(_gym_db(), date.today(), b.undo)
+    today = date.today()
+    if {"day", "kind"} & b.model_fields_set:  # 写了但值是空的也算：当成整体退会把后面几天也退掉
+        if not (b.day and b.kind) or "undo" in b.model_fields_set:
+            raise HTTPException(400, "只退今天要 day 和 kind 一起传，不能再带 undo")
+        if b.day != today:
+            raise HTTPException(400, "只能退今天的")
+        out = coach.reset_today(load_config(), _gym_db(), today, b.kind)
+    else:
+        out = coach.reset(_gym_db(), today, b.undo)
     events.publish("gym")
     return out
 
@@ -1085,13 +1095,14 @@ def api_gym_finish(b: FinishBody):
 
 class UnavailableBody(BaseModel):
     exercise_id: str
+    undo: bool = False  # True = 放回来；本来就不在单子上也算成
 
 
 @app.post("/api/gym/unavailable")
 def api_gym_unavailable(b: UnavailableBody):
     if b.exercise_id not in load_exercises():
         raise HTTPException(400, "未知动作")
-    store.mark_unavailable(_gym_db(), b.exercise_id)
+    store.mark_unavailable(_gym_db(), b.exercise_id, b.undo)
     events.publish("gym")
     return {"ok": True}
 

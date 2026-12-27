@@ -232,7 +232,7 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
         current = on == here and day and code == f"d{day['n']}"
         sid = open_[0] if open_ and on == today and code == open_[1] else None
         try:
-            edit = store.coach_edit(db, today, on, code, sid)
+            edit = store.coach_edit(db, today, on, code, sid, preview)
         except sqlite3.OperationalError:
             edit = None
         make = partial(_item, ex=ex, demos=demos, history=history, unavailable=unavailable, avoid=avoid,
@@ -261,7 +261,11 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
         workout, edited = build(on, cell["kind"])
         if edited:
             cell["coached"] = True
-        if on == today and workout.get("coach", {}).get("mode") == "rest":
+        c = workout.get("coach", {})
+        mode = c.get("mode", "train")
+        # 练了几组才改成休息、有氧的，整节的 minutes 还算着做过的组，这里不算
+        cell.update(mode=mode, minutes=workout["minutes"] if mode == "train" else c["cardio_min"] or 0)
+        if on == today and mode == "rest":
             cell["state"] = "stopped"
             cell["muscles"] = list(dict.fromkeys(ex[r.exercise_id].primary for r in rows if r.exercise_id in ex))
         else:
