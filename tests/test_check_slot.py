@@ -16,9 +16,30 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="只在 Windows 上排�
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 PY = getattr(sys, "_base_executable", sys.executable)  # .venv 的 python 是个外壳，会再起一层；要对 PID、要强杀，得直接起本体
-FAKE_MEMORY = "import sys; sys.path.insert(0, sys.argv.pop(1)); import check_slot; check_slot.memory_gb = lambda: (99, 99); "
+FAKE_MEMORY = ("import os, sys; sys.path.insert(0, sys.argv.pop(1)); import check_slot; "
+               "check_slot.memory_gb = lambda: tuple(map(float, os.environ.get('FAKE_GB', '99 99').split())); ")
 SLOT = [PY, "-c", FAKE_MEMORY + "sys.exit(check_slot.main())", str(TOOLS)]
 HOLD = [PY, "-c", "import os; print('在跑', os.getpid(), flush=True); input()"]  # 跑到有人往 stdin 写一行为止
+# 旧版脚本领名额的做法：不排号，挨个试锁，试到为止
+OLD = """import msvcrt, os, subprocess, sys, time
+kind, n, cmd = sys.argv[1], {"full": 1, "quick": 2}[sys.argv[1]], sys.argv[2:]
+home = os.environ["WORKBENCH_CHECK_DIR"]
+os.makedirs(home, exist_ok=True)
+def grab():
+    for i in range(n):
+        fd = os.open(os.path.join(home, f"{kind}-{i}.lock"), os.O_RDWR | os.O_CREAT | os.O_BINARY)
+        os.lseek(fd, 1 << 20, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            os.close(fd)
+            continue
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"旧区（PID {os.getpid()}，{time.strftime('%H:%M:%S')} 开始）".encode().ljust(512))
+        return True
+while not grab():
+    time.sleep(0.1)
+sys.exit(subprocess.run(cmd).returncode)"""
 
 
 def entry(script):
@@ -44,8 +65,9 @@ def start(tmp_path, env):
     (tmp_path / "甲区" / ".git").mkdir(parents=True)
     started = []
 
-    def go(*args, cmd=HOLD):
-        started.append(subprocess.Popen([*SLOT, *args, "--", *cmd], cwd=tmp_path / "甲区", env=env, encoding="utf-8",
+    def go(*args, cmd=HOLD, gb="99 99", old=False):
+        line = [PY, "-c", OLD, *args, *cmd] if old else [*SLOT, *args, "--", *cmd]
+        started.append(subprocess.Popen(line, cwd=tmp_path / "甲区", env={**env, "FAKE_GB": gb}, encoding="utf-8",
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         # 从正常优先级起：在 check.py 里跑时外层已经低了，不写这个，不降也测不出来
                                         creationflags=subprocess.NORMAL_PRIORITY_CLASS))
@@ -93,15 +115,108 @@ def test_second_full_waits_says_who_is_ahead_then_starts_right_after(start):
     assert time.monotonic() - t < 20
 
 
-def test_two_quick_together_third_waits_and_full_is_counted_apart(start):
-    a, b = start("quick"), start("quick")
-    running(a), running(b)
-    third = start("quick", "--wait", "0")
-    out = third.communicate()[0].splitlines()
-    assert third.returncode == 75
-    assert len(out) == 2 and f"PID {a.pid}，" in out[0] and f"PID {b.pid}，" in out[0]
+def test_three_quick_together_fourth_waits_and_full_is_counted_apart(start):
+    three = [start("quick") for _ in range(3)]
+    for p in three:
+        running(p)
+    fourth = start("quick", "--wait", "0")
+    out = fourth.communicate()[0].splitlines()
+    assert fourth.returncode == 75
+    assert len(out) == 2 and all(f"PID {p.pid}，" in out[0] for p in three)
     assert_gave_up(out[1], 0)
     running(start("full", "--wait", "0"))
+
+
+def queued(p):
+    """等到它说在排队，返回那一行：这时号已经拿到了。"""
+    line = p.stdout.readline()
+    assert line.startswith("排队："), line
+    return line
+
+
+def test_first_come_first_served_and_a_killed_or_expired_one_does_not_block(start):
+    holder = start("full")
+    running(holder)
+    killed = start("full")
+    assert "在排" not in queued(killed)
+    expired = start("full", "--wait", "5")
+    assert "前面还有 1 份在排" in queued(expired)
+    third = start("full", "--wait", "20")
+    assert "前面还有 2 份在排" in queued(third)
+    fourth = start("full", "--wait", "20")
+    assert "前面还有 3 份在排" in queued(fourth)
+    expired.wait()
+    assert expired.returncode == 75
+    killed.kill()  # 强杀队首
+    killed.wait()
+    holder.kill()  # 强杀正在跑的
+    holder.wait()
+    running(third)
+    late = start("full", "--wait", "0")
+    assert "前面还有 1 份在排" in queued(late)  # 第四份还在排，没越过第三份
+    third.communicate("\n")
+    running(fourth)
+
+
+def test_head_short_of_memory_is_not_overtaken(start):
+    head = start("quick", gb="1 1")
+    assert "内存不够" in queued(head)
+    later = start("quick", "--wait", "2")
+    out = later.communicate()[0].splitlines()
+    assert later.returncode == 75 and "前面还有 1 份在排" in out[0], out
+    running(start("full", "--wait", "0"))  # 整套另排
+    head.kill()
+    head.wait()
+    running(start("quick", "--wait", "0"))
+
+
+def test_started_together_only_as_many_as_memory_holds(start):
+    """读数够 3 份的门槛，但刚开跑的还没用上内存：只能放 2 份。"""
+    together = [start("quick", "--wait", "1", gb="6 8") for _ in range(4)]
+    first = [p.stdout.readline() for p in together]
+    went = [p for p, line in zip(together, first) if line.startswith("在跑")]
+    gave_up = [p for p in together if p not in went and p.wait(timeout=30) == 75]
+    assert (len(went), len(gave_up)) == (2, 2), first
+
+
+def test_killed_while_holding_the_gate_does_not_block(start, env):
+    running(start("full"))  # 先把目录建好
+    code = ("import msvcrt, os, sys; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT); "
+            "msvcrt.locking(fd, msvcrt.LK_NBLCK, 1); print('锁上了', flush=True); input()")
+    p = subprocess.Popen([PY, "-c", code, os.path.join(env["WORKBENCH_CHECK_DIR"], "queue.lock")], env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+    try:
+        assert p.stdout.readline() == "锁上了\n"
+        waiting = start("quick")
+        assert "别人正在领名额" in queued(waiting)
+    finally:
+        p.kill()
+        p.communicate()
+    running(waiting)
+
+
+def test_old_and_new_scripts_mixed_all_finish_and_never_share_a_slot(start):
+    """各自打印起止时刻，不写公共文件：Windows 上几个进程同时追加会互相盖掉。"""
+    code = "import time; a = time.time_ns(); time.sleep(0.2); print('段', a, time.time_ns())"
+    procs = [start("quick", cmd=[PY, "-c", code], old=i % 2 == 0) for i in range(10)]
+    outs = [p.communicate(timeout=60)[0] for p in procs]
+    assert [p.returncode for p in procs] == [0] * 10
+    spans = [tuple(map(int, re.search(r"段 (\d+) (\d+)", o).groups())) for o in outs]
+    assert max(sum(a <= t < b for a, b in spans) for t, _ in spans) <= 3
+
+
+def test_waits_for_an_old_holder_and_old_waits_for_a_new_one(start):
+    old = start("full", old=True)
+    running(old)
+    new = start("full")
+    assert f"前面是 旧区（PID {old.pid}，" in queued(new)
+    old.communicate("\n")
+    running(new)
+    old = start("full", old=True)
+    time.sleep(0.5)
+    assert old.poll() is None
+    new.communicate("\n")
+    running(old)
 
 
 def test_killed_holder_frees_the_slot_even_if_its_child_lives_on(start):
@@ -161,6 +276,63 @@ def test_needs_4g_of_free_physical_memory(slot, monkeypatch, capsys):
     os.close(slot.claim("full", "甲区", 0))
 
 
+def claims(slot, monkeypatch, kind, gb):
+    monkeypatch.setattr(slot, "memory_gb", lambda: gb)
+    try:
+        return slot.claim(kind, "甲区", 0)
+    except SystemExit as e:
+        assert e.code == 75
+        return None
+
+
+def test_third_quick_needs_spare_memory_even_when_a_lower_slot_is_free(slot, monkeypatch, capsys):
+    monkeypatch.setattr(slot, "RAMP", 0)
+    fds = [claims(slot, monkeypatch, "quick", (4, 5)) for _ in range(2)]
+    assert None not in fds
+    assert claims(slot, monkeypatch, "quick", (5.9, 99)) is None
+    assert "空闲 5.9G（要 6G）、还能提交 99.0G（要 8G）" in capsys.readouterr().out
+    assert claims(slot, monkeypatch, "quick", (99, 7.9)) is None
+    fds.append(claims(slot, monkeypatch, "quick", (6, 8)))
+    assert fds[2] is not None
+    os.close(fds[0])  # 空出来的是 quick-0，但还有两份在跑
+    assert claims(slot, monkeypatch, "quick", (5.9, 7.9)) is None
+    os.close(fds[1])
+    os.close(claims(slot, monkeypatch, "quick", (4, 5)))
+    os.close(fds[2])
+
+
+def test_just_started_ones_keep_their_peak_reserved(slot, monkeypatch, capsys):
+    full = claims(slot, monkeypatch, "full", (4, 5))
+    assert claims(slot, monkeypatch, "quick", (5.2, 99)) is None
+    assert "空闲 3.9G（要 4G）" in capsys.readouterr().out
+    assert claims(slot, monkeypatch, "quick", (99, 7.1)) is None
+    os.close(claims(slot, monkeypatch, "quick", (5.4, 7.3)))
+    monkeypatch.setattr(slot, "RAMP", 0)  # 过了预留时间，读数里已经有它了
+    os.close(claims(slot, monkeypatch, "quick", (4, 5)))
+    os.close(full)
+
+
+@pytest.mark.parametrize("now, info, fresh", [
+    ("12:00:30", "甲区（PID 1，12:00:00 开始）", True), ("12:02:00", "甲区（PID 1，12:00:00 开始）", False),
+    ("00:00:10", "甲区（PID 1，23:59:50 开始）", True), ("12:00:00", "刚开始的一份", True)])
+def test_start_time_is_read_from_the_lock_file(slot, monkeypatch, now, info, fresh):
+    monkeypatch.setattr(slot.time, "localtime", lambda: time.strptime(now, "%H:%M:%S"))
+    assert slot._just_started(info) is fresh
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_number_is_given_up_when_waiting_breaks_off(slot, monkeypatch, error):
+    """排着队出错会不排队直接跑，进程还在：号不放，后面的要等它整份跑完。"""
+    def broken(_s):
+        raise error
+    with monkeypatch.context() as m:
+        m.setattr(slot, "memory_gb", lambda: (0, 0))
+        m.setattr(slot.time, "sleep", broken)
+        with pytest.raises(error):
+            slot.claim("quick", "甲区", 60)
+    os.close(claims(slot, monkeypatch, "quick", (99, 99)))
+
+
 def test_low_memory_until_the_limit_is_also_75_with_the_reason(slot, monkeypatch, capsys):
     monkeypatch.setattr(slot, "memory_gb", lambda: (0.5, 0.5))
     with pytest.raises(SystemExit) as e:
@@ -186,7 +358,7 @@ def _raise(*_a):
     raise OSError("坏了")
 
 
-@pytest.mark.parametrize("broken", ["目录建不了", "没有 LOCALAPPDATA", "锁文件打不开", "锁文件写不进", "读内存失败"])
+@pytest.mark.parametrize("broken", ["目录建不了", "没有 LOCALAPPDATA", "锁文件打不开", "排号文件打不开", "锁文件写不进", "读内存失败"])
 def test_queue_errors_are_one_line_and_the_check_goes_on(slot, monkeypatch, capsys, tmp_path, broken):
     lowered = []
     monkeypatch.setattr(slot, "memory_gb", _raise if broken == "读内存失败" else lambda: (99, 99))
@@ -198,6 +370,8 @@ def test_queue_errors_are_one_line_and_the_check_goes_on(slot, monkeypatch, caps
         monkeypatch.delenv("LOCALAPPDATA")
     elif broken == "锁文件打不开":  # 也是 PermissionError，不能当成被别人锁着
         (tmp_path / "slots" / "full-0.lock").mkdir(parents=True)
+    elif broken == "排号文件打不开":
+        (tmp_path / "slots" / "queue.lock").mkdir(parents=True)
     elif broken == "锁文件写不进":
         monkeypatch.setattr(slot.os, "write", _raise)
     monkeypatch.setenv("WORKBENCH_CHECK_SLOT", "")  # enter 会改它，测完还原
@@ -227,7 +401,7 @@ def fake_repo(tmp_path):
 
 @pytest.mark.parametrize("script, kind", [("check.py", "full"), ("check_quick.py", "quick")])
 def test_both_checks_queue_at_the_command_line(start, env, fake_repo, script, kind):
-    holders = [start(kind) for _ in range(2 if kind == "quick" else 1)]
+    holders = [start(kind) for _ in range(3 if kind == "quick" else 1)]
     for h in holders:
         running(h)
     r = subprocess.run([*entry(script), "--wait", "0"], cwd=fake_repo, env=env, capture_output=True, encoding="utf-8")

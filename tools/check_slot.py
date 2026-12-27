@@ -1,25 +1,33 @@
-"""检查排队：全机同时只跑 1 份整套、2 份快速，多的等；领到名额就降成低优先级，免得抢正在用的窗口。只在 Windows 上排，别的系统直接跑。
+"""检查排队：全机同时只跑 1 份整套、2 份快速（内存宽裕时 3 份），多的等，先来先跑；领到名额就降成低优先级，免得抢正在用的窗口。只在 Windows 上排，别的系统直接跑。
 别的仓库也可能用它排队：改路径、参数或退出码 75 之前，先告诉用它的人。
 
 tools/check.py 和 tools/check_quick.py 的命令行自己会领。别的命令包着跑：
   python tools/check_slot.py full|quick [--wait 秒] -- <命令>
 退出码：那条命令的原样传回；75 等到上限也没轮到，没查，不算过也不算没过；64 参数不对；127 命令起不来。
 
-名额是系统文件锁，由领到的进程自己拿着，子进程继承不到：进程没了（包括被强杀）系统马上放掉，它起的浏览器还活着也不占。
-shortcut: 不按先来后到，空出来时谁先看到归谁；真有人一直抢不到，再加排号。
+名额和排的号都是系统文件锁，由那个进程自己拿着，子进程继承不到：进程没了（包括被强杀）系统马上放掉，它起的浏览器还活着也不占。
+整套、快速各排各的。轮到了但内存不够，队首等着，后面的不越过。等到上限退出的号就没了，再来要重新排。
+shortcut: 旧版脚本不认号，会插队，也不看第 3 份的门槛；各工作区都换成新版就没有了。
+shortcut: 队首被挂起（不是退出）时后面的跟着等，到各自的上限退出 75；拿着闸门的那份被挂起也一样，整套和快速都会等着。真碰上再给号加心跳。
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import time
 
-SLOTS = {"full": 1, "quick": 2}
+SLOTS = {"full": 1, "quick": 3}  # 第 3 份快速要内存宽裕才放，见 MEMORY_THIRD
 WAIT = {"full": 3600, "quick": 600}  # 秒
 # 开跑前至少要有的 (空闲物理内存, 还能提交多少)，单位 G，两种共用。2026-12-22 实测一份的峰值（每 2 秒采一次整棵进程树）：
 # 整套 1.3 / 2.2，快速 1.5 / 2.7；至少再留 2.5 / 2.3 给正在用的窗口。提交只剩 4.4G 的那天下午电脑已经卡了。
 # 空闲物理内存的 4G 是 2026-12-22 主控定的（原来 3G），为了给主人正在用的窗口多留一点
 MEMORY = (4, 5)
+MEMORY_THIRD = (6, 8)  # 已经有两份快速在跑时：上面的门槛再留出一份快速的峰值
+PEAK = {"full": (1.3, 2.2), "quick": (1.5, 2.7)}
+# 秒。刚开跑的还没用上内存，读数看着是空的：这段时间里按 PEAK 从读数里扣掉
+# shortcut: 60 是估的（2026-12-27 看两份快速，提交在 10～30 秒升到 1G 左右），一分钟后才到峰值的那部分没留；真碰上再按实际用量扣
+RAMP = 60
 EXIT_NO_TURN = 75
 EXIT_USAGE = 64  # argparse 默认的 2 和 check.py 的「必查项被跳过」撞了
 MARK = "WORKBENCH_CHECK_SLOT"  # 领到的进程给子进程带上：测试里又起一份检查时不再领，不然自己等自己
@@ -28,6 +36,11 @@ POLL = 1
 SAY_EVERY = 60
 INFO_LEN = 512
 LOCK_AT = 1 << 20  # 锁远处的一个字节：Windows 的锁连读也拦，「谁在跑」写在开头才读得到
+# queue.lock 里一个字节一个号，锁着就是还在排，不写内容，所以没有残号。第 0 个字节是闸门：排号、看内存、领名额都要先锁上它。
+# 闸门和号用同一个文件描述符：被强杀时一起放掉
+GATE = 0
+TICKETS = {"full": 1, "quick": 1 << 30}  # 各自从哪个字节排起
+SPAN = 1 << 29
 
 
 class Parser(argparse.ArgumentParser):
@@ -60,53 +73,130 @@ def memory_gb() -> tuple[float, float]:
     return s.free_phys / 2**30, s.free_commit / 2**30
 
 
-def _grab(kind: str, workspace: str) -> tuple[int | None, str]:
-    """领到就返回锁着的文件描述符（一直开着，进程退出才放）；没领到返回前面是谁。"""
-    import msvcrt
-
+def _open(name: str) -> int:
     home = os.environ.get(DIR) or os.path.join(os.environ["LOCALAPPDATA"], "workbench-check")
     os.makedirs(home, exist_ok=True)
-    ahead = []
-    for i in range(SLOTS[kind]):
-        fd = os.open(os.path.join(home, f"{kind}-{i}.lock"), os.O_RDWR | os.O_CREAT | os.O_BINARY)  # os.open 开的默认不给子进程继承
-        os.lseek(fd, LOCK_AT, os.SEEK_SET)
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except PermissionError:  # 被别的进程锁着
-            os.lseek(fd, 0, os.SEEK_SET)
-            ahead.append(os.read(fd, INFO_LEN).decode("utf-8", "replace").strip() or "刚开始的一份")
+    return os.open(os.path.join(home, name), os.O_RDWR | os.O_CREAT | os.O_BINARY)  # os.open 开的默认不给子进程继承
+
+
+def _lock(fd: int, at: int, n: int = 1) -> bool:
+    """锁上从 at 起的 n 个字节；有一个被别人锁着就不锁，返回 False。"""
+    import msvcrt
+
+    os.lseek(fd, at, os.SEEK_SET)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, n)
+    except PermissionError:
+        return False
+    return True
+
+
+def _unlock(fd: int, at: int, n: int = 1) -> None:
+    import msvcrt
+
+    os.lseek(fd, at, os.SEEK_SET)
+    msvcrt.locking(fd, msvcrt.LK_UNLCK, n)
+
+
+def _tickets(fd: int, lo: int, hi: int) -> list[int]:
+    """[lo, hi) 里还有人拿着的号。没人的一整段锁一下就知道，一次跳过。要先拿着闸门。"""
+    if _lock(fd, lo, hi - lo):
+        _unlock(fd, lo, hi - lo)
+        return []
+    if hi - lo == 1:
+        return [lo]
+    mid = (lo + hi) // 2
+    return _tickets(fd, lo, mid) + _tickets(fd, mid, hi)
+
+
+def _running() -> dict[tuple[str, int], str]:
+    """现在被占着的名额和里面写的「谁在跑」。只读不锁，不然旧版脚本正好来领会以为满了。"""
+    found = {}
+    for kind, n in SLOTS.items():
+        for i in range(n):
+            fd = _open(f"{kind}-{i}.lock")
+            try:
+                os.lseek(fd, LOCK_AT, os.SEEK_SET)
+                try:
+                    os.read(fd, 1)
+                except PermissionError:  # 被别的进程锁着
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    found[kind, i] = os.read(fd, INFO_LEN).decode("utf-8", "replace").strip() or "刚开始的一份"
+            finally:
+                os.close(fd)
+    return found
+
+
+def _just_started(info: str) -> bool:
+    """从「谁在跑」里的开始时间算，旧版写的也认。"""
+    m = re.search(r"(\d\d):(\d\d):(\d\d) 开始）$", info)
+    if not m:
+        return True
+    h, mi, s = map(int, m.groups())
+    now = time.localtime()
+    return (now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec - h * 3600 - mi * 60 - s) % 86400 < RAMP  # 跨零点也对
+
+
+def _try(queue: int, ticket: int | None, kind: str, workspace: str) -> tuple[int | None, int, str]:
+    """拿着闸门时调：没号先排号，轮到了、有名额、内存够就领。返回 (领到的文件描述符或 None, 号, 为什么还没轮到)。"""
+    base = TICKETS[kind]
+    if ticket is None:
+        ticket = max(_tickets(queue, base, base + SPAN), default=base - 1) + 1
+        if not _lock(queue, ticket):
+            raise RuntimeError("排不上号")
+    ahead = len(_tickets(queue, base, ticket)) if ticket > base else 0
+    running = _running()
+    mine = [i for k, i in running if k == kind]
+    why = []
+    if mine:
+        why.append("前面是 " + "、".join(running[kind, i] for i in mine))
+    if ahead:
+        why.append(f"前面还有 {ahead} 份在排")
+    elif len(mine) < SLOTS[kind]:
+        need_phys, need_commit = MEMORY_THIRD if len(mine) >= 2 else MEMORY
+        fresh = [PEAK[k] for (k, _), info in running.items() if _just_started(info)]
+        phys, commit = memory_gb()
+        phys, commit = phys - sum(p for p, _ in fresh), commit - sum(c for _, c in fresh)
+        if phys >= need_phys and commit >= need_commit:
+            fd = _open(f"{kind}-{min(set(range(SLOTS[kind])) - set(mine))}.lock")
+            if _lock(fd, LOCK_AT):
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, f"{workspace}（PID {os.getpid()}，{time.strftime('%H:%M:%S')} 开始）".encode().ljust(INFO_LEN))
+                return fd, ticket, ""
             os.close(fd)
-            continue
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.write(fd, f"{workspace}（PID {os.getpid()}，{time.strftime('%H:%M:%S')} 开始）".encode().ljust(INFO_LEN))
-        return fd, ""
-    return None, "、".join(ahead)
+            why.append("名额刚被旧版脚本领走")
+        else:
+            why.append(f"内存不够，空闲 {phys:.1f}G（要 {need_phys}G）、还能提交 {commit:.1f}G（要 {need_commit}G）"
+                       + (f"，已扣掉给刚开跑的 {len(fresh)} 份留的" if fresh else ""))
+    return None, ticket, "；".join(why)
 
 
 def claim(kind: str, workspace: str, wait: float) -> int:
-    """内存够、又有名额才返回；等满 wait 秒还不行就以 75 退出。
-    shortcut: 内存只在开跑前看一次，几份同一刻开跑会都以为够：一份整套加两份快速，提交峰值合计约 7.6G，
-    超过阈值，余量兜不住；真碰上再改成给刚开跑的预留。"""
-    need_phys, need_commit = MEMORY
-    start, said = time.monotonic(), None
-    while True:
-        phys, commit = memory_gb()
-        if phys < need_phys or commit < need_commit:
-            why = f"内存不够，空闲 {phys:.1f}G（要 {need_phys}G）、还能提交 {commit:.1f}G（要 {need_commit}G）"
-        else:
-            fd, ahead = _grab(kind, workspace)
-            if fd is not None:
-                return fd
-            why = f"前面是 {ahead}"
-        waited = time.monotonic() - start
-        if said is None or waited - said >= SAY_EVERY or waited >= wait:
-            print(f"排队：{why}，已等 {int(waited)} 秒", flush=True)
-            said = waited
-        if waited >= wait:
-            # 收工钩子认这句原文，不要改字
-            print(f"没轮到，这次没查（退出码 {EXIT_NO_TURN}）：等了 {int(waited)} 秒。不算通过，也不算没过", flush=True)
-            sys.exit(EXIT_NO_TURN)
-        time.sleep(min(POLL, wait - waited))
+    """轮到了、内存够、又有名额才返回锁着的文件描述符（一直开着，进程退出才放）；等满 wait 秒还不行就以 75 退出。"""
+    start, said, ticket = time.monotonic(), None, None
+    queue = _open("queue.lock")
+    try:
+        while True:
+            why = "别人正在领名额"
+            for _ in range(100):  # 每人只拿着闸门几毫秒，一会儿就到
+                if _lock(queue, GATE):
+                    fd, ticket, why = _try(queue, ticket, kind, workspace)
+                    if fd is not None:
+                        return fd
+                    _unlock(queue, GATE)
+                    break
+                time.sleep(0.02)
+            waited = time.monotonic() - start
+            if said is None or waited - said >= SAY_EVERY or waited >= wait:
+                print(f"排队：{why}，已等 {int(waited)} 秒", flush=True)
+                said = waited
+            if waited >= wait:
+                # 收工钩子认这句原文，不要改字
+                print(f"没轮到，这次没查（退出码 {EXIT_NO_TURN}）：等了 {int(waited)} 秒。不算通过，也不算没过", flush=True)
+                sys.exit(EXIT_NO_TURN)
+            time.sleep(min(POLL, wait - waited))
+    finally:
+        os.close(queue)  # 闸门和号一起放：领到了、到点了、出错了都不能再挡着后面的
 
 
 def lower_priority() -> None:
