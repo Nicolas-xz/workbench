@@ -112,7 +112,7 @@ test('接口全读不到：每一页的左栏、收放钮、标题都还在，�
   await me.open([1440, 900]);
   const home = await me.ev(SEEN);
   me.api = { '/api/version': { web: 'test' } };
-  for (const h of [...HASHES.slice(1), ...SUBS.map(x => x[0])]) {
+  for (const h of [...HASHES.slice(1), ...SUBS.map(x => x[0]), '#/']) {
     await me.ev(`location.hash=${JSON.stringify(h)}`);
     await me.until("document.body.classList.contains('settled')", h, 9000);
     await me.ev('new Promise(r=>setTimeout(r,150))');
