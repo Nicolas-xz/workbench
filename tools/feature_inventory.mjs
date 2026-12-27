@@ -296,7 +296,8 @@ async function runHomeChecks(cdp) {
       if (!route.error) {
         const core = route.weeks.filter(w => !w.optional), on = core.filter(w => w.total && w.done >= w.total).length;
         if (ui.weeks !== core.length || ui.weeksOn !== on) errs.push(`AI 路线该有 ${core.length} 格、${on} 格上色，实际 ${ui.weeks} 格、${ui.weeksOn} 格上色`);
-        if (!ui.head.includes(`共 ${route.weeks.length} 周`)) errs.push(`AI 路线该写共 ${route.weeks.length} 周，实际「${ui.head}」`);
+        const total = route.weeks.at(-1).n; // 只有编码课的周不给，数格子会少
+        if (!ui.head.includes(`共 ${total} 周`)) errs.push(`AI 路线该写共 ${total} 周，实际「${ui.head}」`);
         if (route.next && !ui.next.includes(route.next.title)) errs.push(`AI 路线下一步该是「${route.next.title}」，实际「${ui.next}」`);
       }
       const wt = Object.fromEntries(weights.map(w => [w.name, w.weight]));

@@ -91,6 +91,15 @@ T('AI 路线：第几周、这周做什么、能点过去', async () => {
   assert.match(await text('.hm-study'), /AI 路线[\s\S]*第 3 周，共 6 周[\s\S]*编的第 2 课/);
   assert.ok(await seen('.hm-study a[href="#/learn"]'));
 });
+T('AI 路线：第 1、3 周只有编码课，后端不给，总周数照最后一周的号写', async () => {
+  const rt = r.api['/api/route'];
+  r.api['/api/route'] = { ...rt, week: 2, weeks: rt.weeks.filter(w => w.n === 2) };
+  await home();
+  assert.match(await text('.hm-study'), /第 2 周，共 2 周/);
+  r.api['/api/route'] = { ...rt, week: null, next: null, weeks: rt.weeks.filter(w => w.n === 2) };
+  await home();
+  assert.match(await text('.hm-study'), /AI 路线\s*共 2 周/);
+});
 // 侧栏最下面那格的同步状态：字的框、侧栏、下一个按钮、压到的正文，还有字和底的对比
 const syncBox = () => r.ev(`(()=>{const q=s=>document.querySelector(s),b=q('#sync b'),R=e=>{const x=e.getBoundingClientRect();return [x.left,x.top,x.right,x.bottom]},g=document.createRange();g.selectNodeContents(b);const t=R(g),s=R(q('.shell')),c=document.createElement('canvas').getContext('2d',{willReadFrequently:true}),L=v=>{c.fillStyle=v;c.fillRect(0,0,1,1);const d=[...c.getImageData(0,0,1,1).data].slice(0,3).map(x=>(x/=255)<=.04045?x/12.92:((x+.055)/1.055)**2.4);return .2126*d[0]+.7152*d[1]+.0722*d[2]},st=getComputedStyle(b),[lo,hi]=[L(st.color),L(getComputedStyle(q('.shell')).backgroundColor)].sort((x,y)=>x-y);
   return {word:b.textContent,mark:getComputedStyle(b,'::before').content,text:t,box:R(b),shell:s,dot:R(q('#sync i')),next:R(q('.rail>.chat-fab')),hit:[...document.querySelectorAll('.hm .k-card,.hm .k-top>*')].filter(e=>{const x=R(e),y=R(b);return e.checkVisibility()&&x[0]<y[2]&&y[0]<x[2]&&x[1]<y[3]&&y[1]<x[3]}).map(e=>e.className),lines:new Set([...g.getClientRects()].map(x=>Math.round(x.top))).size,size:st.fontSize,bg:st.backgroundColor,opacity:st.opacity,contrast:(hi+.05)/(lo+.05)}})()`);

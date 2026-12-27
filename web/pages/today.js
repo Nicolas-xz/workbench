@@ -319,7 +319,7 @@ export async function render(root, alive) {
     if (!rt) throw new Error('学习路线没读到');
     if (rt.error) return aiP.put(h('p', { class: 'k-note', role: 'status' }, `学习路线读不懂：${rt.error}`));
     const core = rt.weeks.filter(w => !w.optional), n = rt.next, w = rt.weeks.find(x => x.n === rt.week);
-    aiP.put(h('p', { class: 'ro-h' }, 'AI 路线', h('small', null, w ? `第 ${w.n} 周，共 ${rt.weeks.length} 周` : `共 ${rt.weeks.length} 周`)),
+    aiP.put(h('p', { class: 'ro-h' }, 'AI 路线', h('small', null, `${w ? `第 ${w.n} 周，` : ''}共 ${rt.weeks.at(-1).n} 周`)),
       k.cells({ done: core.filter(x => x.total && x.done >= x.total).length, total: core.length, label: 'AI 路线学完几周' }),
       h('p', { class: 'k-note ro-n' }, n ? h('a', { href: noCode(n.href) }, `下一步：${n.title}`) : rt.stuck ? '后面的课还没写好' : '整条路线走完了'));
   });

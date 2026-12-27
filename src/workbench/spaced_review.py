@@ -1,8 +1,8 @@
 """每日 10 分钟间隔回测引擎（2026-12-02，依据 Dunlosky 2013 提取练习 + 间隔重复 + Rohrer 跨章混考）：
-自动从三个真实来源抽取待回测卡片，零手工建卡：
-1. 04-AI学习/AI学习课/学习记录.md 里所有「第一次答错 / 先猜后看第一次猜错」的错题；
+自动从两个真实来源抽取待回测卡片，零手工建卡：
+1. 04-AI学习/AI学习课/学习记录.md 里 AI 课「第一次答错 / 先猜后看第一次猜错」的错题；
 2. 已过关 AI 课（含全对课）的核心「费曼反诘」回测卡，确保看完视频就算当天全对也按 D+1/3/7/14/30 复测；
-3. data/practice-peek.json 里所有「看过答案的实验」（提示闭卷重写）。
+编码课的错题和看过答案的实验 12-27 起不进来（用户不要编码课了），存过的进度留着不动。
 状态存在 data/spaced-review.json，按 D+1 → D+3 → D+7 → D+14 → D+30 排期，跨章交错洗牌。"""
 import hashlib
 import json
@@ -10,7 +10,7 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 
-from workbench import lessons, practice
+from workbench import lessons
 from workbench.config import load_config
 from workbench.schedule_edit import _write_atomic
 
@@ -64,14 +64,14 @@ def _parse_record(cfg) -> list[dict]:
             continue
         if in_miss and (m := _MISS.match(raw)):
             q, wrong, right = m.groups()
-            if not lid or not q.strip():
+            if kind != "lesson" or not q.strip():
                 continue
             items.append({
                 "id": _cid(kind, lid, q.strip()),
                 "kind": kind,
                 "source_id": lid,
                 "source_title": title or lid,
-                "href": f"#/{'code' if kind == 'code' else 'lesson'}?id={lid}",
+                "href": f"#/lesson?id={lid}",
                 "logged": logged or date.today().isoformat(),
                 "mode": "recall",
                 "q": q.strip(),
@@ -87,15 +87,14 @@ def _parse_record(cfg) -> list[dict]:
 
 
 def _enrich_mcq(cfg, items: list[dict]) -> None:
-    """尽量把学习记录里的错题还原成原课（AI 原理课 + 编码课）里的完整题干/代码块+选项+解析。"""
-    from workbench import code_course
-    by_key: dict[tuple[str, str], list[dict]] = {}
+    """尽量把学习记录里的错题还原成原课里的完整题干/代码块+选项+解析。"""
+    by_key: dict[str, list[dict]] = {}
     for it in items:
-        if it["kind"] in ("lesson", "code"):
-            by_key.setdefault((it["kind"], it["source_id"]), []).append(it)
-    for (kind, lid), group in by_key.items():
+        if it["kind"] == "lesson":
+            by_key.setdefault(it["source_id"], []).append(it)
+    for lid, group in by_key.items():
         try:
-            l = lessons.get(lid, cfg) if kind == "lesson" else code_course.get(lid, cfg, [])
+            l = lessons.get(lid, cfg)
         except Exception:
             continue
         quiz = l.get("quiz") or []
@@ -169,42 +168,6 @@ def _passed_feynman(cfg) -> list[dict]:
     return out
 
 
-def _peeked_labs(cfg) -> list[dict]:
-    try:
-        peek = practice.record(cfg, "practice-peek.json")
-    except (OSError, ValueError):
-        return []
-    if not peek:
-        return []
-    exps = {e["id"]: e for e in practice.exps(cfg)}
-    out = []
-    for pid, dt in peek.items():
-        if not isinstance(dt, str):
-            continue
-        e = exps.get(pid)
-        lid = (e or {}).get("lesson") or ""
-        title = (e or {}).get("title") or pid
-        href = f"#/project?id={pid.split('-')[0]}-{pid.split('-')[1]}" if pid.startswith("pj") and len(pid.split("-")) >= 2 else (f"#/code?id={lid}&ex={pid}" if lid else "#/code")
-        out.append({
-            "id": _cid("lab", lid or pid, pid),
-            "kind": "lab",
-            "source_id": lid or pid,
-            "source_title": f"看过答案的实验 · {title}",
-            "href": href,
-            "lab": pid,  # 回测卡上直接打开实验文件用
-            "files": (e or {}).get("files") or [],
-            "logged": dt,
-            "mode": "lab",
-            "q": f"你曾在 {dt} 看过答案才通过实验「{title}」。现在合上答案，能否说出核心写法与最容易踩的坑？",
-            "wrong_before": "",
-            "answer": "点「去空白重写」打开对应实验，不看提示独立跑绿即算真正掌握。",
-            "explain": "看过答案的实验 3 天后极易遗忘，闭卷重敲一遍才能把语法和逻辑刻成肌肉记忆。",
-            "choices": None,
-            "correct_idx": None,
-        })
-    return out
-
-
 def _interleave(cards: list[dict], seed: str) -> list[dict]:
     """跨章交错排布（Rohrer Interleaving）：同一课的错题绝不相邻出现，按日期确定性轮转。"""
     buckets: dict[str, list[dict]] = {}
@@ -223,7 +186,7 @@ def due_queue(cfg=None, limit: int = 6, today: date | None = None) -> dict:
     cfg = cfg or load_config()
     today = today or date.today()
     st = _load_state(cfg)
-    raw = _parse_record(cfg) + _passed_feynman(cfg) + _peeked_labs(cfg)
+    raw = _parse_record(cfg) + _passed_feynman(cfg)
     # 按 id 去重
     uniq = list({x["id"]: x for x in raw}.values())
     _enrich_mcq(cfg, uniq)

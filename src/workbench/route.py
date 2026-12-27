@@ -1,13 +1,16 @@
 """学习路线（用户 11-28）：一周一块，几周看笔记里写了几个周头，写在库里 04-AI学习/学习路线.md。
 周头「## 第N周 ｜ 标题 ｜ YYYY-MM-DD」（竖线中英文都认），第一步之前可写「目标：…」和「短名：…」（主页站名）；别的都是给人看的话。标题以「选学」开头的周不算进 core_done / core_total。
-每周只认四种步：「- code:<课号>」编码课、「- ai:<课号>」AI 课、「- wf:<id> 说明（分钟）」工作流实战、「- iv:<id> 说明（分钟）」面试题。
-默认分钟：code 60、ai 25、wf/iv 30；课笔记里写了 min 就用它。每天预算：周一到周五 120，周六日 240。
-完成：编码课看 code-course.json，AI 课看训练进度，wf/iv 手动打勾（存在 route-checks.json）。课还没写好的步算「待补」，跳过、不当下一步。
+每周只认四种步：「- code:<课号>」编码课（12-27 起不要了：写着也跳过，不算进度；整周只有它的那周不列）、「- ai:<课号>」AI 课、「- wf:<id> 说明（分钟）」工作流实战、「- iv:<id> 说明（分钟）」面试题。
+默认分钟：ai 25、wf/iv 30；课笔记里写了 min 就用它。今天的清单：最多 3 步，时间够了就停（周一到周五 60 分钟，周六日 90）；
+当天第一次打开就定下来（route-today.json），做完一步不再补，隔天重挑。只有 open_day 会存，status 只读。
+完成：AI 课看训练进度，wf/iv 手动打勾（存在 route-checks.json）。课还没写好的步算「待补」，跳过、不当下一步。
 wf 是项目步（用户 11-29：Wayfinder 先停，项目以本机工作台为主）：id 以 pj 开头的对应练习场里「<id>-名字」那个实验，
 链到 #/project?id=<id>，实验检查绿了就算做完；实验还没出算待补。别的 wf 照旧手动打勾。
 第一个周头之前的步进 stray，不算数。"""
 import json
+import os
 import re
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -24,6 +27,7 @@ YT_LINK = re.compile(r"(?:https?://)?youtu\.be/([A-Za-z0-9_-]{11})")
 TS_START = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?\s*[–—-]")
 DEFAULT_MIN = {"code": 60, "ai": 25, "wf": 30, "iv": 30}
 BUDGET_WEEKDAY, BUDGET_WEEKEND, MAX_TODAY_STEPS = 60, 90, 3
+_LOCK = threading.Lock()  # shortcut: 只防同一个进程里的请求同时存，工作台要是开多个进程再换文件锁
 
 
 def _video_url(note: str) -> str:
@@ -65,10 +69,18 @@ def checks_path(cfg) -> Path:
     return Path(cfg.db_path).with_name("route-checks.json")
 
 
+def _json(p: Path):
+    """坏了一律抛 ValueError：嵌套太深时 json 抛的是 RecursionError，不转就成了 500"""
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except RecursionError:
+        raise ValueError(f"{p.name} 嵌套太深") from None
+
+
 def _checks(cfg, strict: bool = False) -> dict:
     """strict（打勾前读）：还没有文件才当空；读不了抛 OSError、坏了抛 ValueError，不能当空再整份覆盖。"""
     try:
-        d = json.loads(checks_path(cfg).read_text(encoding="utf-8-sig"))
+        d = _json(checks_path(cfg))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
@@ -79,6 +91,21 @@ def _checks(cfg, strict: bool = False) -> dict:
         if strict:
             raise ValueError("route-checks.json 不是一个对象")
         return {}
+    return d
+
+
+def today_path(cfg) -> Path:
+    return Path(cfg.db_path).with_name("route-today.json")
+
+
+def saved_today(cfg) -> dict | None:
+    """存着的那天的清单 {day, ids}；还没有是 None。读不了抛 OSError，坏了抛 ValueError。"""
+    try:
+        d = _json(today_path(cfg))
+    except FileNotFoundError:
+        return None
+    if not (isinstance(d, dict) and isinstance(d.get("day"), str) and isinstance(d.get("ids"), list) and all(isinstance(i, str) for i in d["ids"])):
+        raise ValueError("route-today.json 不是 {day, ids}")
     return d
 
 
@@ -136,7 +163,7 @@ def toggle(cfg, sid: str, day: date) -> bool:
 
 def _empty(error: str) -> dict:
     return {"error": error, "weeks": [], "steps": [], "stray": [], "done": 0, "total": 0, "core_done": 0, "core_total": 0, "next": None, "week": None,
-            "stuck": False, "missing": [], "dup": [], "today": [], "budget": 120,
+            "stuck": False, "missing": [], "dup": [], "today": [], "today_done": False, "budget": 120,
             "code": {"passed": 0, "total": 0, "labs": 0, "levels": []},
             "feedback": {"ahead": 0, "hard": [], "passed": 0, "peeked": 0}}
 
@@ -155,28 +182,83 @@ def _feedback(weeks: list[dict], flat: list[dict], code: dict, exps: list[dict],
             "peeked": len({e.get("lesson") for e in exps if e.get("peeked") and e.get("lesson") in passed})}
 
 
+def _pick(flat: list[dict], ids: list[str], ticked, budget: int) -> tuple[list[dict], list[str]]:
+    """今天的清单：返回（要显示的步，要存的课号）。ids 是今天存过的，没存过是空的。
+    存过的照旧，做完也不补；没做完就从路线里删掉、换掉的，拿掉几步最多补几步。
+    还在路线里、只是课的笔记暂时读不到的先不显示，位置留着；一步都显示不了就临时另挑，不存。"""
+    live = {s["id"] for s in flat}
+    if not any(i in live for i in ids):
+        ids = []
+    plan = [s for s in flat if s["id"] in ids and (s["ready"] or s["done"])]
+    gone = [i for i in ids if i not in live and not ticked(i)]
+    room, used, new = len(gone) or (0 if plan else MAX_TODAY_STEPS), sum(s["min"] for s in plan), []
+    for s in flat:
+        if len(new) >= room or ((plan or new) and used >= budget):
+            break
+        if s["ready"] and not s["done"] and s["id"] not in ids:
+            new.append(s)
+            used += s["min"]
+    keep = ids if ids and not gone else [i for i in ids if i not in gone] + [s["id"] for s in new]
+    return [s for s in flat if s in plan or s in new], keep
+
+
 def status(cfg, exps: list[dict], today: date | None = None) -> dict:
-    """exps：practice.list_all 的结果，编码课列课时要用。"""
+    """只读：今天的清单存过就用存的，没存过现算，不存。exps：practice.list_all 的结果，编码课列课时要用。"""
     today = today or date.today()
+    try:
+        d = saved_today(cfg)
+    except (OSError, ValueError):
+        d = None
+    return _build(cfg, exps, today, d)[0]
+
+
+def open_day(cfg, exps: list[dict], today: date | None = None) -> dict:
+    """和 status 一样，另外把今天的清单定下来。存不了、文件正被占着都照样显示；坏的改名留底（只留最近一份）再重新存。打勾记录读不出来时只显示、不存。"""
+    with _LOCK:
+        today, p, d = today or date.today(), today_path(cfg), None
+        try:
+            d = saved_today(cfg)
+        except OSError:
+            return _build(cfg, exps, today, None)[0]
+        except ValueError:
+            try:
+                os.replace(p, p.with_name(p.name + ".bad"))
+            except OSError:
+                return _build(cfg, exps, today, None)[0]
+        out, ids = _build(cfg, exps, today, d)
+        if ids and d != (new := {"day": today.isoformat(), "ids": ids}):
+            try:
+                _write_atomic(p, json.dumps(new, ensure_ascii=False), False)
+            except OSError:
+                pass  # 下次打开再存
+        return out
+
+
+def _build(cfg, exps: list[dict], today: date, saved: dict | None) -> tuple[dict, list[str]]:
+    """返回（给页面的整份，今天要存的课号；没有要存的是空的）"""
     try:
         weeks, stray, dup = _scan(path(cfg).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        return _empty(f"还没有学习路线：在库里写 04-AI学习/{FILE}")
+        return _empty(f"还没有学习路线：在库里写 04-AI学习/{FILE}"), []
     if not weeks:
-        return _empty("学习路线里没有认得的周头（## 第N周 ｜ 标题 ｜ YYYY-MM-DD）")
+        return _empty("学习路线里没有认得的周头（## 第N周 ｜ 标题 ｜ YYYY-MM-DD）"), []
+    had = [bool(w["steps"]) for w in weeks]
+    for w in weeks:
+        w["steps"] = [s for s in w["steps"] if s["kind"] != "code"]
+    weeks = [w for w, h in zip(weeks, had) if w["steps"] or not h]
+    if not weeks:
+        return _empty("学习路线里只有编码课，没有别的步"), []
     code = {l["id"]: l for l in code_course.list_all(cfg, exps)}
-    done_ai, checked = lessons._done(cfg), _checks(cfg)
+    done_ai, sure = lessons._done(cfg), True
+    try:
+        checked = _checks(cfg, strict=True)
+    except (OSError, ValueError):
+        checked, sure = {}, False  # 当没打过勾算的，别定成今天的清单
     for w in weeks:
         for s in w["steps"]:
             k, lid = s["kind"], s["id"]
             s.update(tag="", href="")
-            if k == "code":
-                l = code.get(lid)
-                s.update(ready=l is not None, title=l["title"] if l else lid, done=bool(l and l["status"] == "passed"),
-                         href=f"#/code?id={lid}", level=l["level"] if l else "", min=s["min"] or (l or {}).get("min") or DEFAULT_MIN[k])
-                if s["level"] and re.sub(r"\D", "", s["level"]) in ("6", "7"):
-                    s["tag"] = "面试题型"
-            elif k == "ai":
+            if k == "ai":
                 try:
                     l = lessons.get(lid, cfg)
                     s.update(ready=True, title=l["title"], min=l.get("min") or DEFAULT_MIN[k])
@@ -199,16 +281,11 @@ def status(cfg, exps: list[dict], today: date | None = None) -> dict:
         w["by_kind"] = {k: [sum(s["min"] for s in steps if s["kind"] == k and s["done"]), sum(s["min"] for s in steps if s["kind"] == k)]
                         for k in DEFAULT_MIN}
     flat = [s for w in weeks for s in w["steps"]]
-    for s in flat:
-        s.pop("level", None)
-    nxt, done = next((s for s in flat if s["ready"] and not s["done"]), None), sum(s["done"] for s in flat)
-    budget, plan, used = (BUDGET_WEEKEND if today.weekday() >= 5 else BUDGET_WEEKDAY), [], 0
-    for s in flat[flat.index(nxt):] if nxt else []:
-        if len(plan) >= MAX_TODAY_STEPS or (plan and used >= budget):
-            break
-        if s["ready"] and not s["done"]:
-            plan.append(s)
-            used += s["min"]
+    budget = BUDGET_WEEKEND if today.weekday() >= 5 else BUDGET_WEEKDAY
+    plan, ids = _pick(flat, saved["ids"] if saved and saved["day"] == today.isoformat() else [],
+                      lambda i: done_ai.get(i) or i in checked or any(e["id"].startswith(i + "-") and e.get("done") and not e.get("redo") for e in exps), budget)
+    # 先走完今天的清单：当天在前面插进来的新课，不把「下一步」带到清单外面
+    nxt, done = next((s for s in plan + flat if s["ready"] and not s["done"]), None), sum(s["done"] for s in flat)
     # 编码能力（11-30 审查）：和 #/code 路线图同一份——整门编码课的全部课、全部级，不只路线里排到的那些
     levels = [{"n": v["n"], "passed": v["n_passed"], "total": len(v["lessons"])} for v in code_course.levels(cfg, exps)]
     core = [w for w in weeks if not w["optional"]]
@@ -216,7 +293,9 @@ def status(cfg, exps: list[dict], today: date | None = None) -> dict:
             "core_done": sum(w["done"] for w in core), "core_total": sum(w["total"] for w in core),
             "week": nxt["week"] if nxt else None,
             "stuck": nxt is None and done < len(flat),  # 没走完，但剩下的课都还没写
-            "missing": [s["id"] for s in flat if not s["ready"]], "dup": dup, "today": plan, "budget": budget,
+            "missing": [s["id"] for s in flat if not s["ready"]], "dup": dup, "today": plan,
+            # 清单里暂时读不到、没显示出来的步也得做完才算
+            "today_done": bool(plan) and all(s["done"] for s in flat if s["id"] in ids or s in plan), "budget": budget,
             "code": {"passed": sum(l["status"] == "passed" for l in code.values()), "total": len(code),
                      "labs": sum(bool(e.get("done")) for e in exps), "levels": levels},
-            "feedback": _feedback(weeks, flat, code, exps, cfg, today)}
+            "feedback": _feedback(weeks, flat, code, exps, cfg, today)}, ids if sure else []

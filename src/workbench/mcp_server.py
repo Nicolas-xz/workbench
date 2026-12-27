@@ -138,7 +138,7 @@ def _week(out: dict) -> dict | None:
 
 @mcp.tool()
 def learning_progress() -> dict:
-    """大模型学习路线的进度：week 现在第几周、goal 这周目标、done/total 路线上做完几步/一共几步、code 是编码课通过数（passed/total/labs/levels）。"""
+    """大模型学习路线的进度：week 现在第几周、goal 这周目标、done/total 路线上做完几步/一共几步（不算编码课）、code 是编码课通过数（passed/total/labs/levels）。"""
     try:
         out = _route()
     except OSError:
@@ -150,8 +150,9 @@ def learning_progress() -> dict:
 
 @mcp.tool()
 def learning_route() -> dict:
-    """学习路线今天要走的几步。清晨排程用：日程里写「学习路线：<today 第一步标题>（<课号>）（2 小时）」，弹窗会链到这一课；
-    周六日 budget 是 240（4 小时），可拆成两段；都放在早上 8:00 以后。today 每步有 kind、id、title、min（分钟）。
+    """学习路线今天要走的几步，当天固定：做完的留在 today 里（done 为 true），排的时候跳过；today_done 为 true 是今天学完了。
+    清晨排程用：日程里写「学习路线：<today 第一步标题>（<课号>）（2 小时）」，弹窗会链到这一课；
+    budget 是一天的分钟数，周一到周五 60、周六日 90，可拆成两段；都放在早上 8:00 以后。today 每步有 kind、id、title、min（分钟）、done。
     next 为 None 且 stuck 为 false 才是走完了；stuck 为 true 是剩下的课都还没写（看 missing），先排别的。"""
     try:
         out = _route()
@@ -160,7 +161,8 @@ def learning_route() -> dict:
     n, w = out["next"], _week(out)
     return {**({"error": out["error"]} if "error" in out else {}),
             "week": {k: w[k] for k in ("n", "title", "goal", "start")} if w else None,
-            "today": [{k: t[k] for k in ("kind", "id", "title", "min")} for t in out.get("today", [])], "budget": out.get("budget"),
+            "today": [{k: t[k] for k in ("kind", "id", "title", "min", "done")} for t in out.get("today", [])],
+            "today_done": out.get("today_done", False), "budget": out.get("budget"),
             "next": {k: n[k] for k in ("kind", "id", "title")} if n else None,
             "done": out["done"], "total": out["total"], "stuck": out.get("stuck", False), "missing": out["missing"]}
 

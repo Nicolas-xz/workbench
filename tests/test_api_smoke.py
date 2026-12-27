@@ -50,8 +50,8 @@ def test_route_endpoint(tmp_path, monkeypatch):
     from workbench import route
     cfg = Config(tmp_path / "none.json", tmp_path / "m.html", tmp_path / "courses", tmp_path / "w.db", "V", map_progress_json=tmp_path / "mp.json")
     monkeypatch.setattr(api, "load_config", lambda: cfg)
-    fake = {"steps": [], "done": 3, "total": 9, "next": {"kind": "code", "id": "py04", "title": "运算"}, "missing": [], "dup": []}
-    monkeypatch.setattr(route, "status", lambda cfg, exps: fake)
+    fake = {"steps": [], "done": 3, "total": 9, "next": {"kind": "ai", "id": "p4", "title": "运算"}, "missing": [], "dup": []}
+    monkeypatch.setattr(route, "open_day", lambda cfg, exps: fake)
     r = TestClient(api.app).get("/api/route")
     assert r.status_code == 200 and r.json() == fake
 

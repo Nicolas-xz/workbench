@@ -180,6 +180,14 @@ def test_route_skips_code_and_ai_steps(tmp_path):
     assert "py01" not in route_sec and "p1" not in route_sec
 
 
+def test_skill_list_never_saves_todays_list(tmp_path):
+    c = _cfg(tmp_path)
+    _put_route(tmp_path, "## 第1周 ｜ 甲 ｜ 2026-11-30\n- wf:a 甲（30）\n- wf:b 乙（30）\n", {"a": "2026-11-29"})  # b 没做，今天有清单可存
+    assert "- 甲 · 第 1 周 · 2026-11-29" in skills.build(c, [])
+    assert skills.mirror(c, []) is None
+    assert not list(tmp_path.glob("route-today*"))
+
+
 def test_review_strips_wikilinks(tmp_path):
     c = _cfg(tmp_path)
     _put_review(

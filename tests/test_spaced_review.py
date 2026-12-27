@@ -1,3 +1,4 @@
+import json
 from datetime import date
 
 from workbench import spaced_review
@@ -10,8 +11,8 @@ def test_spaced_review_extracts_interleaves_and_grades(tmp_path):
     rec = ai / "AI学习课" / "学习记录.md"
     rec.write_text(
         "# AI 学习记录\n\n"
-        "<!-- code:py17 -->\n"
-        "### 2026-11-28 · 编码课 · append\n"
+        "<!-- lesson:p17 -->\n"
+        "### 2026-11-28 · AI 原理 · append\n"
         "- 先猜后看第一次猜错：\n"
         "  - a = [1]; print(a.append(2)) 印出什么？ —— 我选了「[1, 2]」，对的是「None」\n"
         "  - b = [3]; b.append(4) 后 len(b)？ —— 我选了「1」，对的是「2」\n\n"
@@ -25,9 +26,9 @@ def test_spaced_review_extracts_interleaves_and_grades(tmp_path):
     today = date(2026, 12, 2)
     q = spaced_review.due_queue(cfg, limit=6, today=today)
     assert q["due_total"] == 3 and len(q["cards"]) == 3
-    # Interleaving: two py17 cards should not be adjacent when p11 is present
+    # Interleaving: two p17 cards should not be adjacent when p11 is present
     srcs = [c["source_id"] for c in q["cards"]]
-    assert not (srcs[0] == srcs[1] == "py17") and not (srcs[1] == srcs[2] == "py17")
+    assert not (srcs[0] == srcs[1] == "p17") and not (srcs[1] == srcs[2] == "p17")
 
     first = q["cards"][0]["id"]
     g1 = spaced_review.grade(first, True, cfg, today=today)
@@ -72,15 +73,25 @@ def test_passed_lesson_without_mistakes_enters_feynman_review(tmp_path):
     assert "参数有损压缩" in card["explain"]
 
 
-
-def test_peeked_lab_card_links_to_that_lab_and_its_files(tmp_path):
-    """回测卡说「去空白重写」，就得给出直达那个实验的链接和要改的文件（12-12）"""
+def test_code_cards_and_peeked_labs_are_dropped_before_the_limit(tmp_path):
+    """12-27 不要编码课了：先去掉再截断，不然 20 张名额会被占满；存过的进度不动"""
+    ai = tmp_path / "04-AI学习"
+    (ai / "AI学习课").mkdir(parents=True)
+    miss = lambda k: f"  - 题{k}？ —— 我选了「甲」，对的是「乙」\n"
+    (ai / "AI学习课" / "学习记录.md").write_text(
+        "".join(f"<!-- code:py{i} -->\n### 2026-11-28 · 编码课 · 编的\n- 先猜后看第一次猜错：\n{miss(i)}\n" for i in range(30))
+        + f"<!-- lesson:p11 -->\n### 2026-11-28 · 原理 · 编的\n- 第一次答错：\n{miss('原理')}", encoding="utf-8")
     lab = tmp_path / "练习场" / "py02-3"
     lab.mkdir(parents=True)
-    (lab / "任务.md").write_text("# 从空白写一个函数\n课：py02\n难度：3\n1. 写出来\n", encoding="utf-8")
-    (lab / "main.py").write_text("", encoding="utf-8")
-    (lab / "test_check.py").write_text("", encoding="utf-8")
+    (lab / "任务.md").write_text("# 编的实验\n课：py02\n难度：3\n1. 写出来\n", encoding="utf-8")
     (tmp_path / "practice-peek.json").write_text('{"py02-3": "2026-11-28"}', encoding="utf-8")
-    cfg = Config(tmp_path / "s.json", tmp_path / "m.html", tmp_path / "c", tmp_path / "w.db", "V", map_progress_json=tmp_path / "04-AI学习" / "p.json", practice_dir=tmp_path / "练习场")
-    [c] = [x for x in spaced_review.due_queue(cfg, limit=6, today=date(2026, 12, 2))["cards"] if x["mode"] == "lab"]
-    assert c["href"] == "#/code?id=py02&ex=py02-3" and c["lab"] == "py02-3" and c["files"] == ["main.py"]
+    cfg = Config(tmp_path / "s.json", tmp_path / "m.html", tmp_path / "c", tmp_path / "w.db", "V", map_progress_json=ai / "p.json", practice_dir=tmp_path / "练习场")
+    old = {spaced_review._cid("code", "py1", "题1？"): {"stage": 4, "streak": 5, "due": "2027-01-20"}}
+    spaced_review.state_path(cfg).write_text(json.dumps(old), encoding="utf-8")
+    for limit in (1, 20):
+        q = spaced_review.due_queue(cfg, limit=limit, today=date(2026, 12, 2))
+        assert [c["source_id"] for c in q["cards"]] == ["p11"]
+        assert (q["due_total"], q["total"], q["mastered"]) == (1, 1, 0)
+    spaced_review.grade(q["cards"][0]["id"], True, cfg, today=date(2026, 12, 2))
+    assert json.loads(spaced_review.state_path(cfg).read_text(encoding="utf-8")).items() >= old.items()
+    assert (tmp_path / "practice-peek.json").read_text(encoding="utf-8") == '{"py02-3": "2026-11-28"}'

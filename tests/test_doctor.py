@@ -57,3 +57,36 @@ def test_broken_reports_cross(cfg, capsys, name, breaks):
     assert doctor.run(cfg) == 1
     lines = capsys.readouterr().out.splitlines()
     assert [l for l in lines if l.startswith("✗")] == [next(l for l in lines if l.startswith(f"✗ {name}："))]
+
+
+def test_todays_list_file_is_reported_but_not_touched(cfg, capsys):
+    p = cfg.db_path.parent / "route-today.json"
+    p.parent.mkdir(exist_ok=True)
+    assert doctor.run(cfg) == 0 and not p.exists()  # 体检只读，不替当天定清单
+    p.write_text("{坏", encoding="utf-8")
+    capsys.readouterr()
+    assert doctor.run(cfg) == 1
+    assert "✗ 学习路线：今天的清单 route-today.json 坏了" in capsys.readouterr().out
+    assert p.read_text(encoding="utf-8") == "{坏"
+    p.rename(p.with_name("route-today.json.bad"))
+    assert doctor.run(cfg) == 0 and "route-today.json.bad" in capsys.readouterr().out  # 已经重新存好的，只提一句
+
+
+@pytest.mark.parametrize("how, says", [("bad", "坏了"), ("busy", "读不了")])
+def test_lost_ticks_are_reported_but_not_touched(cfg, capsys, monkeypatch, how, says):
+    p = cfg.db_path.parent / "route-checks.json"
+    p.parent.mkdir(exist_ok=True)
+    text = "{坏" if how == "bad" else "{}"
+    p.write_text(text, encoding="utf-8")
+    real = type(p).read_text
+
+    def read(self, *a, **k):
+        if how == "busy" and self.name == p.name:
+            raise PermissionError(f"占着：{self}")
+        return real(self, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(type(p), "read_text", read)
+        assert doctor.run(cfg) == 1
+    out = capsys.readouterr().out
+    assert f"✗ 学习路线：打勾记录 data/route-checks.json {says}：修好前，以前打的勾看不到" in out and str(p) not in out
+    assert p.read_text(encoding="utf-8") == text

@@ -78,9 +78,19 @@ def _route(cfg):
     s = route.status(cfg, practice.exps(cfg))
     if s.get("error"):
         raise Bad(s["error"])
+    try:
+        route._checks(cfg, strict=True)
+    except (OSError, ValueError) as e:
+        raise Bad(f"打勾记录 data/{route.checks_path(cfg).name} {'读不了' if isinstance(e, OSError) else '坏了'}：修好前，以前打的勾看不到")
     _bad_list("重复写的课", s["dup"])
     _bad_list("写在周头前面的课", s["stray"])
-    return f"{len(s['weeks'])} 周 {s['total']} 步，还没备的课 {len(s['missing'])} 个"
+    p = route.today_path(cfg)
+    try:
+        route.saved_today(cfg)
+    except ValueError:
+        raise Bad(f"今天的清单 {p.name} 坏了：打开学习页会改名留底、重新存一份")
+    bad = p.with_name(p.name + ".bad")
+    return f"{len(s['weeks'])} 周 {s['total']} 步，还没备的课 {len(s['missing'])} 个" + (f"（今天的清单坏过，留底在 {bad.name}）" if bad.exists() else "")
 
 
 def _ai_lessons(cfg):

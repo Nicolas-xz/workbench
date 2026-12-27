@@ -7,12 +7,13 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sleep } from '../tools/browser_helper.mjs';
+import { homeApi } from './home_fake.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), WEB = path.join(ROOT, 'web');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
-// slow = { 路径: 晚多少毫秒回，Infinity 是一直不回，字符串是换成这段 js；也可以给函数，每次请求现算 }；接口只给一份空的周计划，其余 404，首页各卡照样画出来、照样能点
-async function inventory(t, slow, env) {
+// slow = { 路径: 晚多少毫秒回，Infinity 是一直不回，字符串是换成这段 js；也可以给函数，每次请求现算 }；接口只给一份空的周计划和 api 里的，其余 404，首页各卡照样画出来、照样能点
+async function inventory(t, slow, env, api = {}) {
   const server = http.createServer(async (q, r) => {
     const p = new URL(q.url, 'http://x').pathname, f = path.join(WEB, p === '/' ? 'index.html' : p);
     const wait = typeof slow[p] === 'function' ? slow[p]() : slow[p];
@@ -20,6 +21,7 @@ async function inventory(t, slow, env) {
     if (typeof wait === 'string') return r.writeHead(200, { 'Content-Type': TYPES['.js'] }).end(wait);
     if (wait) await sleep(wait);
     if (p === '/api/week') return r.writeHead(200, { 'Content-Type': 'application/json' }).end('{"days":[]}');
+    if (p in api) return r.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(api[p]));
     if (p.startsWith('/api/') || !fs.existsSync(f)) return r.writeHead(404).end();
     r.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' }).end(fs.readFileSync(f));
   });
@@ -55,6 +57,13 @@ test('首页等超时：打印各文件的等连接、首字节、完成时间�
   const [, start, sent, first, end] = line.match(/\/home\.css (\d+)\/(\d+)\/(\d+)\/(\d+)/)?.map(Number) ?? assert.fail(`没有 home.css 的耗时：${line}`);
   assert.ok(start <= sent && first - sent >= 690 && end >= first, `home.css 晚 700 毫秒才回，印出来是 ${start}/${sent}/${first}/${end}`);
   assert.match(line, /\/app\.js \d+\/\d+\/\d+\/\d+/);
+});
+
+test('路线中间缺周：总周数和主页一样，照最后一周的号对', { timeout: 120_000 }, async t => {
+  const week = { n: 2, title: '编', goal: '编', optional: false, steps: [], done: 0, total: 1 };
+  const out = await inventory(t, {}, { FEATURE_INVENTORY_RENDER_WAIT_MS: '20000' }, { ...homeApi(), '/api/review/weights': [], '/api/route': { weeks: [week], week: 2, next: { title: '编的一步', min: 20, href: '#/learn' }, stuck: false } });
+  const line = out.match(/[✓✗] 首页样子 20：.*(\n\s+.*)?/)?.[0] ?? assert.fail(out);
+  assert.doesNotMatch(line, /AI 路线|异常/, line);
 });
 
 test('页面卡死：等超时照样报出来，现场写读不到', { timeout: 120_000 }, async t => {

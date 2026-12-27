@@ -148,7 +148,7 @@ def _fake_status(monkeypatch, tmp_path):
     nxt = {"kind": "ai", "id": "p2", "title": "上下文窗口", "section": "地基", "href": "#/lesson?id=p2", "ready": True, "done": False}
     st = {"weeks": [{"n": 1, "title": "地基", "start": "2026-11-30", "goal": "懂 token", "x": 1}], "next": nxt, "week": 1, "done": 4,
           "total": 141, "stuck": False, "missing": ["w17d1"], "budget": 120, "code": {"passed": 2, "total": 9, "labs": 5, "levels": 3},
-          "today": [{"kind": "ai", "id": "p2", "title": "上下文窗口", "min": 30, "href": "#x"}]}
+          "today": [{"kind": "ai", "id": "p2", "title": "上下文窗口", "min": 30, "href": "#x", "done": True}], "today_done": True}
     monkeypatch.setattr(route, "status", lambda cfg, exps, today=None: st)
 
 
@@ -156,8 +156,18 @@ def test_learning_route_has_week_and_today(tmp_path, monkeypatch):
     _fake_status(monkeypatch, tmp_path)
     assert mcp_server.learning_route() == {
         "week": {"n": 1, "title": "地基", "start": "2026-11-30", "goal": "懂 token"},
-        "today": [{"kind": "ai", "id": "p2", "title": "上下文窗口", "min": 30}], "budget": 120,
+        "today": [{"kind": "ai", "id": "p2", "title": "上下文窗口", "min": 30, "done": True}], "today_done": True, "budget": 120,
         "next": {"kind": "ai", "id": "p2", "title": "上下文窗口"}, "done": 4, "total": 141, "stuck": False, "missing": ["w17d1"]}
+
+
+def test_learning_tools_never_save_todays_list(tmp_path, monkeypatch):
+    from workbench import route
+    cfg = Config(tmp_path / "none.json", tmp_path / "m.html", tmp_path, tmp_path / "w.db", "V", map_progress_json=tmp_path / "mp.json")
+    monkeypatch.setattr(mcp_server, "load_config", lambda: cfg)
+    route.path(cfg).write_text("## 第1周 ｜ 甲 ｜ 2026-11-30\n- wf:a 甲（30）\n", encoding="utf-8")
+    assert [t["id"] for t in mcp_server.learning_route()["today"]] == ["a"]
+    mcp_server.learning_progress()
+    assert not list(tmp_path.glob("route-today*"))
 
 
 def test_learning_progress_reads_route(tmp_path, monkeypatch):

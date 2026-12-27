@@ -563,10 +563,10 @@ def code_progress(lid: str, body: CodeProgress):
 
 @app.get("/api/route")
 def api_route():
-    """交错学习路线（用户 11-28）：每一步完成没有、下一步是哪一步。路线笔记在库里 04-AI学习/学习路线.md"""
+    """交错学习路线（用户 11-28）：每一步完成没有、下一步是哪一步、今天哪几步（当天第一次打开就定下来）。路线笔记在库里 04-AI学习/学习路线.md"""
     from workbench import route
     try:
-        return route.status(load_config(), _exps())
+        return route.open_day(load_config(), _exps())
     except OSError:
         raise HTTPException(503, "路线笔记暂时读不了（可能 Obsidian 正占着），等一下再试")
 
@@ -1249,7 +1249,7 @@ def lesson_feynman(lid: str, body: FeynmanBody):
 
 @app.get("/api/learn/due")
 def api_learn_due(limit: int = 6):
-    """每日 10 分钟跨章间隔回测队列（自动抽学习记录错题 + 看过答案的实验）。"""
+    """每日 10 分钟跨章间隔回测队列（AI 课的错题 + 过关课的费曼卡；编码课和实验 12-27 起不进来）。"""
     from workbench import spaced_review
     return spaced_review.due_queue(load_config(), limit=max(1, min(limit, 20)))
 
