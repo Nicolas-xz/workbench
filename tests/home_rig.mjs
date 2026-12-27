@@ -9,7 +9,8 @@ import { homeApi, local, shell } from './home_fake.mjs';
 
 export const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webp': 'image/webp', '.png': 'image/png' };
-const iso = k => { const t = new Date(Date.now() + k * 864e5); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+let shift = 0; // 页面和编的数据一起往前后挪几天，见 weekday()
+const iso = k => { const t = new Date(Date.now() + (k + shift) * 864e5); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 
 // 一份什么都有的主页：钟在 14:30 时，08:00 做完了，13:00 过期没勾，14:00 正在做。数全是编的
 export function full() {
@@ -22,7 +23,7 @@ export function full() {
   const quant = local.api()['/api/quant'];
   return {
     ...home, '/api/version': { web: 'test' },
-    '/api/today': { rows }, '/api/week': { days: [...Array(7)].map((_, k) => ({ date: iso(k - (new Date().getDay() + 6) % 7), rows })) }, '/api/log': [{ kind: 'done', day, start: '08:00', title: '法语听写' }],
+    '/api/today': { rows }, '/api/week': { days: [...Array(7)].map((_, k) => ({ date: iso(k - (new Date(Date.now() + shift * 864e5).getDay() + 6) % 7), rows })) }, '/api/log': [{ kind: 'done', day, start: '08:00', title: '法语听写' }],
     '/api/route': { weeks, steps, stray: [], done: 9, total: 24, next: steps[1], core_done: 9, core_total: 24, week: 3, stuck: false, code: { passed: 3, total: 9 }, feedback: { passed: 0, peeked: 0, hard: [] } },
     '/api/body': { goal: { start_kg: 333, target_lo: 323, target_hi: 325, bottle_ml: 500 }, lost: 1.5, progress: 0.2, weights: [{ day: iso(-40), kg: 331 }], last_weight_date: iso(-40),
       rings: { water: { value: 1500, target: 2500, state: 'on' }, sleep: { value: 432, target: 480 }, activity: { value: 412, target: 560 } }, week: [-1, 0].map(k => ({ day: iso(k), sleep_min: 408 + 24 * (k + 1), steps: 7290 + 1130 * (k + 1), active_kcal: 412 })) },
@@ -68,7 +69,8 @@ export async function rig(prefix) {
   await new Promise(k => server.listen(0, '127.0.0.1', k));
   const base = me.base = `http://127.0.0.1:${server.address().port}`, br = await launchHeadlessBrowser(prefix), cdp = me.cdp = br.cdp;
   await installReadOnlyFetchGuard(cdp, { expectedOrigin: base, allowedFontOrigins: getAllowedFontOrigins(), onBlocked() {} });
-  me.reset = () => { me.api = full(); me.broken = new Set(); me.hung = new Set(); me.posts.length = 0; me.files = {}; me.slow = {}; me.why = {}; };
+  me.weekday = d => { shift = d - ((new Date().getDay() + 6) % 7 + 1); me.api = full(); }; // 1 是周一：和星期有关的测试固定在这一天跑
+  me.reset = () => { shift = 0; me.api = full(); me.broken = new Set(); me.hung = new Set(); me.posts.length = 0; me.files = {}; me.slow = {}; me.why = {}; };
   me.ev = async e => {
     const r = await cdp.send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
@@ -77,7 +79,7 @@ export async function rig(prefix) {
   me.until = async (e, what = e, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(25)) if (await me.ev(e).catch(() => false)) return; assert.fail(`等不到：${what}`); };
   me.settled = async () => { await me.until("document.body.classList.contains('settled')", '全部画完', 9000); await me.ev('document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))'); };
   const spy = (hour, fast) => `(()=>{if(location.protocol==='about:')return;
-    const D=Date,n=new D();window.__at=new D(n.getFullYear(),n.getMonth(),n.getDate(),0,0,0).getTime()+${hour}*36e5-n.getTime();
+    const D=Date,n=new D();window.__at=new D(n.getFullYear(),n.getMonth(),n.getDate(),0,0,0).getTime()+${hour}*36e5+${shift}*864e5-n.getTime();
     window.Date=class extends D{constructor(...a){a.length?super(...a):super(D.now()+__at)}static now(){return D.now()+__at}};
     ${fast ? 'const si=window.setInterval;window.setInterval=(f,ms,...a)=>si(f,ms>=15000?200:ms,...a);' : ''}
     window.__asks=[];window.__errs=[];addEventListener('error',e=>e.message&&__errs.push(e.message));addEventListener('unhandledrejection',e=>__errs.push(String(e.reason)));

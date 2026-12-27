@@ -67,9 +67,19 @@ T('清单里直接勾；没写进去就退回去并且说出来', async () => {
   await r.until("/没(记上|改成)/.test(document.querySelector('.k-toast.open')?.textContent)", '说没记上');
   assert.equal(await r.ev("document.querySelectorAll('.hm-today .k-check[aria-checked=true]').length"), n);
 });
-T('点清单里的名字打开详情：改时间、挪天、健身动作单都在', async () => {
+const openGym = () => r.ev("[...document.querySelectorAll('.hm-today .k-row-t')].find(b=>/健身/.test(b.textContent)).click()");
+T('周日点清单里的名字：详情照样打开，没有「挪到明天」（明天在下一周）', async () => {
+  r.weekday(7);
   await home();
-  await r.ev("[...document.querySelectorAll('.hm-today .k-row-t')].find(b=>/健身/.test(b.textContent)).click()");
+  assert.match(await text('.k-top'), /周日/);
+  await openGym();
+  await r.until("/改时间、改文字、删掉/.test(document.querySelector('#scrim.on')?.innerText)", '详情弹窗');
+  assert.doesNotMatch(await text('#scrim'), /挪到明天/);
+});
+T('点清单里的名字打开详情：改时间、挪天、健身动作单都在', async () => {
+  r.weekday(3); // 周日没有「挪到明天」
+  await home();
+  await openGym();
   await r.until("/挪到明天/.test(document.querySelector('#scrim.on')?.innerText)", '详情弹窗');
   assert.match(await text('#scrim'), /改时间、改文字、删掉/);
   assert.ok(await seen('#scrim a[href="#/gym/train"]'));
@@ -222,6 +232,8 @@ T('连点打勾再取消：先发的那次回来，不翻回已勾、不弹「�
 // 连点、写失败：fate 是每一下写的下场（1 记上、0 没记上），每下隔开 200 毫秒回来；bad 是写完那次重读里读不到的接口。
 // 记下勾的样子变过几次、提示条一共弹了几次、写的什么
 const BOX = "[...document.querySelectorAll('.hm-today .k-row')].find(b=>b.textContent.includes('补完评测表')).querySelector('.k-check')";
+// 页面不许有报错；写入和重读返回 500 是上面故意造的，只放过写着这几个接口的那几句
+function noErrs(errs, made, bad = []) { assert.deepEqual(errs.filter(x => ![...made, ...bad.map(p => `${p} 500`)].some(m => x.includes(m))), []); }
 async function clicks(fate, bad = []) {
   await home();
   await r.ev(`{const f=window.fetch,fate=${JSON.stringify(fate)};let n=0,wrote=0;window.__read=0;window.fetch=async(a,o)=>{
@@ -235,7 +247,7 @@ async function clicks(fate, bad = []) {
     (function f(){const v=${BOX}.getAttribute('aria-checked');if(__box.at(-1)!==v)__box.push(v);requestAnimationFrame(f)})()}`);
   await r.until('__read>0', '写完重读');
   await r.ev('new Promise(k=>setTimeout(k,400))');
-  assert.deepEqual(await r.ev("__errs.filter(x=>x.includes('isConnected'))"), []);
+  noErrs(await r.ev('__errs'), fate.includes(0) ? ['/api/log/done 500'] : [], bad);
   return r.ev('({box:__box,say:__say})');
 }
 const DID = '做完了：补完评测表', NOT = '没记上，稍后再点一次', KEPT = '没改成，稍后再点一次';
@@ -511,7 +523,7 @@ const DIAL = `(()=>{${GLYPHS}const d=document.querySelector('.hm-act .k-dial');i
   for(const e of d.querySelectorAll('line')){const M=e.getScreenCTM(),p=i=>{const q=new DOMPoint(e['x'+i].baseVal.value,e['y'+i].baseVal.value).matrixTransform(M);return [q.x,q.y]},a=p(1),b=p(2),half=parseFloat(getComputedStyle(e).strokeWidth)*M.a/2;
     for(const g of gs){const box=(x,y)=>Math.hypot(Math.max(g.l-x,0,x-g.r),Math.max(g.t-y,0,y-g.b));let min=Math.min(box(...a),box(...b),...[[g.l,g.t],[g.r,g.t],[g.l,g.b],[g.r,g.b]].map(([x,y])=>toSeg(x,y,a,b)));
       for(let k=0;k<=40;k++)min=Math.min(min,box(a[0]+(b[0]-a[0])*k/40,a[1]+(b[1]-a[1])*k/40));gap=Math.min(gap,min-half)}}
-  const n=d.querySelector('.k-num');return {gap:+gap.toFixed(2),size:Math.min(...gs.map(g=>g.size)),glyphs:gs.length,font:getComputedStyle(n).fontSize,text:[n.textContent,d.querySelector(':scope>div>span').textContent]}})()`;
+  const n=d.querySelector('.k-num');return {gap:+gap.toFixed(2),lines:d.querySelectorAll('line').length,parts:[...d.querySelectorAll(':scope>div>*')].map(e=>glyphs(e).length>0),size:Math.min(...gs.map(g=>g.size)),glyphs:gs.length,font:getComputedStyle(n).fontSize,text:[n.textContent,d.querySelector(':scope>div>span').textContent]}})()`;
 // 柱子：数的墨迹离自己那根柱子的可见范围（横向没裁就算到卡边）还有几像素；相邻两个数之间隔多远；数和柱子中心差多少；图的左右边和标题、切换钮差多少
 const BARS = `(()=>{${GLYPHS}const card=document.querySelector('.hm-load');if(!card?.checkVisibility())return null;const R=e=>e.getBoundingClientRect(),c=R(card);let cut=1e9,apart=1e9,size=1e9,off=0,last=null;const texts=[],clip=new Set();
   for(const bar of card.querySelectorAll('.k-bar-s')){const b=bar.querySelector('b'),gs=glyphs(b),s=getComputedStyle(bar),r=R(bar);texts.push(gs.length?b.textContent:'');clip.add(s.overflowY);if(!gs.length){last=null;continue}
@@ -520,7 +532,8 @@ const BARS = `(()=>{${GLYPHS}const card=document.querySelector('.hm-load');if(!c
   const de=document.documentElement,plot=R(card.querySelector('.k-plot')),xs=R(card.querySelector('.k-xs')),hd=R(card.querySelector('h2')).left,sg=R(card.querySelector('.k-seg')).right;
   return {cut:+cut.toFixed(2),apart:+apart.toFixed(2),size,off:+off.toFixed(2),texts,clip:[...clip].join(),wide:card.querySelector('.k-chart').classList.contains('wide-num'),
     left:[plot,xs].map(e=>+(e.left-hd).toFixed(2)),right:[plot,xs].map(e=>+(e.right-sg).toFixed(2)),spill:Math.max(de.scrollHeight-innerHeight,innerWidth-de.clientWidth)}})()`;
-const DIAL_SIZES = [[1920, 1080], [1536, 864], PC, [1280, 800], [1280, 720], [1150, 900], [1200, 900], [1280, 900], [1366, 900], [1420, 900], [1024, 768], [821, 900], PHONE, [375, 667], [360, 640], [320, 568]];
+const LINES = 27; // 圆环一圈的刻度线
+const DIAL_SIZES = [[1920, 1080], [1536, 864], PC, [1280, 800], [1280, 720], [1150, 800], [1200, 800], [1366, 800], [1420, 800], [1150, 900], [1200, 900], [1280, 900], [1366, 900], [1420, 900], [1024, 768], [821, 900], PHONE, [375, 667], [360, 640], [320, 568]];
 const fmt = (v, d = 0) => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const tabTo = async (size, i) => { if (size[0] < 1150) { await click(`.hm-views button:nth-of-type(${i})`); await r.ev('new Promise(k=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(k)),250))'); } };
 for (const size of DIAL_SIZES)
@@ -533,10 +546,50 @@ for (const size of DIAL_SIZES)
       const d = await r.ev(DIAL), at = `${size.join('×')} ${value}/${target}`;
       const want = value == null ? ['没有数', '活动'] : [`${Math.round(value / target * 100)}%`, `${fmt(value)} / ${fmt(target)} 千卡`];
       if (!d) bad.push(`${at}：没有圆环`);
-      else if (!d.glyphs || d.gap < 2 || d.size < 11 || JSON.stringify(d.text) !== JSON.stringify(want) || (value == null && d.font !== '16px')) bad.push(`${at} 圆环 ${JSON.stringify(d)}`);
+      else if (d.lines !== LINES || d.parts.join() !== 'true,true') bad.push(`${at} 刻度线 ${d.lines} 条，大数字和千卡在不在：${d.parts}`);
+      else if (d.gap < 2 || d.size < 11 || JSON.stringify(d.text) !== JSON.stringify(want) || (value == null && d.font !== '16px')) bad.push(`${at} 圆环 ${JSON.stringify(d)}`);
     }
     assert.deepEqual(bad, []);
   }, { timeout: 60_000 });
+
+// 看得见的字（量字身，不算行距；被祖先裁掉的、藏起来的不算）：不伸出自己那张卡，两处字不相压
+const PRESS = `(()=>{const R=e=>e.getBoundingClientRect(),name=t=>'「'+t.slice(0,14)+'」',out=[],all=[];
+  for(const card of document.querySelectorAll('.hm-grid>*')){if(!card.checkVisibility())continue;const c=R(card),w=document.createTreeWalker(card,4);
+    while(w.nextNode()){const n=w.currentNode,p=n.parentElement,s=getComputedStyle(p),t=n.data.trim();if(!t||!p.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
+      const z=parseFloat(s.fontSize)*.45,g=document.createRange();g.selectNodeContents(n);
+      for(const q of g.getClientRects()){const b={l:q.left,r:q.right,t:(q.top+q.bottom)/2-z,b:(q.top+q.bottom)/2+z};
+        for(let e=p;e!==card.parentElement;e=e.parentElement){const k=getComputedStyle(e),x=R(e);if(k.clipPath!=='none'){b.r=b.l;break}if(k.overflowX!=='visible'){b.l=Math.max(b.l,x.left);b.r=Math.min(b.r,x.right)}if(k.overflowY!=='visible'){b.t=Math.max(b.t,x.top);b.b=Math.min(b.b,x.bottom)}}
+        if(b.r-b.l<=1||b.b-b.t<=1)continue;all.push([n,t,b]);
+        const far=Math.max(c.left-b.l,b.r-c.right,c.top-b.t,b.b-c.bottom);if(far>.5)out.push(name(t)+' 伸出卡片 '+far.toFixed(1))}}}
+  all.forEach(([n,t,a],i)=>{for(const [m,u,b] of all.slice(i+1)){const w=Math.min(a.r,b.r)-Math.max(a.l,b.l),h=Math.min(a.b,b.b)-Math.max(a.t,b.t);if(m!==n&&w>1&&h>1)out.push(name(t)+' 和 '+name(u)+' 相压 '+w.toFixed(1)+'×'+h.toFixed(1))}});
+  return {n:all.length,out:[...new Set(out)]}})()`;
+for (const size of [[1200, 800], [1200, 900], [1280, 720], [1280, 800], [1280, 900], [1366, 768], [1366, 900], [1420, 900], PC, [1920, 1080], [1024, 768], [821, 900], PHONE, [360, 640]])
+  T(`没有字伸出卡片、没有字相压（${size.join('×')}）`, async () => {
+    const bad = [];
+    await home({}, size);
+    for (let i = 1; i <= (size[0] < 1150 ? 5 : 1); i++) {
+      if (size[0] < 1150 && !await seen(`.hm-views button:nth-of-type(${i})`)) continue;
+      await tabTo(size, i);
+      const x = await r.ev(PRESS);
+      if (!x.n) bad.push(`第 ${i} 格一个字都没量到`);
+      bad.push(...x.out.map(o => `${size[0] < 1150 ? `第 ${i} 格 ` : ''}${o}`));
+    }
+    assert.deepEqual(bad, []);
+  });
+
+// 前沿卡：旧的内容不说「今天」
+T('前沿是旧的：写明是哪天的，不说「今天」；当天的照旧', async () => {
+  await home();
+  assert.match(await text('.hm-radar .k-card-h'), /今天 21 条，没看 21 条/);
+  Object.assign(r.api['/api/radar/domains'], { stale: true, date: '2026-03-05' });
+  await home();
+  const t = await text('.hm-radar .k-card-h');
+  assert.match(t, /3 月 5 日的 21 条，没看 21 条/);
+  assert.doesNotMatch(t, /今天/);
+  r.api['/api/radar/domains'].domains = r.api['/api/radar/domains'].domains.slice(0, 1);
+  await home();
+  assert.doesNotMatch(await text('.hm-radar'), /今天/, '只有几条时下面那句也不说今天');
+});
 
 // 柱图：平时左边对标题、右边对切换钮；只有相邻两周都到 10.0 才向两边借地方
 const hours = min => ({ gym: min.map(m => ({ n: 3, min: m })) });
@@ -547,7 +600,7 @@ const WEEKS = [
   ['全是 88.8', Array(8).fill(5328), true],
   ['单独一周 88.8、旁边 9.9', [210, 210, 594, 5328, 594, 210, 210, 210], false],
 ];
-for (const size of [...DIAL_SIZES, [1150, 720], [1200, 800], [1366, 768], [1400, 900]])
+for (const size of [...DIAL_SIZES, [1150, 720], [1366, 768], [1400, 900]])
   T(`每周健身的数不叠不裁、居中，平时图和标题、切换钮对齐（${size.join('×')}）`, async () => {
     const bad = [];
     for (const [name, min, wide] of WEEKS) {
@@ -563,6 +616,8 @@ for (const size of [...DIAL_SIZES, [1150, 720], [1200, 800], [1366, 768], [1400,
     assert.deepEqual(bad, []);
   });
 T('每周健身借地方的开关：切「次数」、切回「时长」、数据刷新都跟着变', async () => {
+  // 下面故意给两次坏数据，页面会各记这两句；没接住的错开头是 Uncaught，照样算数
+  const made = ['/api/progress Error: 不是一张单子', "TypeError: Cannot read properties of undefined (reading 'map')"];
   const size = [1280, 720], wide = () => r.ev("document.querySelector('.hm-load .k-chart').classList.contains('wide-num')");
   const see = name => r.ev(`[...document.querySelectorAll('.hm-load .k-seg button')].find(b=>b.textContent==='${name}').click()`);
   r.api['/api/progress'] = { gym: Array(8).fill({ n: 12, min: 5328 }) }; // 次数也到两位，照样不借
@@ -580,5 +635,5 @@ T('每周健身借地方的开关：切「次数」、切回「时长」、数�
   r.api['/api/progress'] = {};
   for (let i = 1; i < 3; i++) { for (const s of r.streams) s.write('data: {"kind":"gym"}\n\n'); await r.ev('new Promise(k=>setTimeout(k,500))'); } // 坏数据连来两次
   await r.ev("document.querySelectorAll('.hm-load .k-seg button').forEach(b=>b.click())");
-  assert.deepEqual(await r.ev("__errs.filter(x=>x.includes('isConnected'))"), []);
+  assert.deepEqual((await r.ev('__errs')).filter(e => !made.includes(e)), []);
 });

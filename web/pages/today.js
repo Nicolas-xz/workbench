@@ -360,7 +360,8 @@ export async function render(root, alive) {
       return { item, id: item.id, field: domainShort(domain), title: c.primary, why: item.pick_reason || c.subtitle, ...picture(item), from: item.source, heat: heatOf(item), seen: !!item.is_read };
     });
     radarData = d;
-    putRadar({ items, state: items.length ? null : 'empty', message: d.stale ? '今天的还没整理出来' : '今天没有够好的', onOpen: (o, from) => openReader(o.id, from) });
+    const [, m, day] = d.date?.split('-') || [];
+    putRadar({ items, when: !d.stale ? '今天' : m ? `${+m} 月 ${+day} 日的` : '以前的', state: items.length ? null : 'empty', message: d.stale ? '今天的还没整理出来' : '今天没有够好的', onOpen: (o, from) => openReader(o.id, from) });
     reader?.then(r => r.set(d), () => {});
     if (at && !at.isConnected) radarP.box.querySelector('.k-lead')?.focus({ preventScroll: true });
     if (history.state?.radarModal) openReader(); // 刷新前讲解层开着：接着开

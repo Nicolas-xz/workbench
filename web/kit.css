@@ -196,7 +196,7 @@
 .k-body-f, .k-body-l { min-height: 0; display: flex; flex-direction: column; gap: 4px; }
 .k-body-f > div { flex: 1; min-height: 0; display: flex; justify-content: center; gap: 8px; }
 .k-body-f svg { min-width: 0; height: 100%; aspect-ratio: 648 / 1210; }
-.k-body-f p { text-align: center; white-space: nowrap; }
+.k-body-f p { text-align: center; text-wrap: balance; }
 .k-body-l ul { flex: 1; }
 .k-body :is(.base, .skin) { fill: color-mix(in srgb, var(--ink) 7%, var(--surface)); }
 .k-body :is(.edge, .shine) { fill: none; stroke: none; pointer-events: none; }
@@ -288,6 +288,11 @@
   .k-mtile .k-thumb { grid-area: 1 / 1 / 4 / 2; height: 60px; margin: 0; align-self: center; }
   .k-mtile div > span:not(.k-thumb) { grid-column: 2 / -1; align-self: end; }
   .k-mtile-f { grid-column: 2 / -1; }
+}
+/* 窄一档：图让出地方给字。改成上下排的话主页在 1200、1280 宽会高出一屏 */
+@container (min-width: 144px) and (max-width: 180px) {
+  .k-mtile > div { grid-template-columns: calc(100cqw - 112px) 1fr auto; column-gap: 8px; }
+  .k-mtile .k-thumb { height: auto; aspect-ratio: 1; }
 }
 .k-ledger { display: grid; grid-template-columns: 1fr minmax(32px, 56px) 72px; align-items: center; gap: 8px; flex: 1; line-height: 18px; }
 .k-ledger + .k-ledger { border-top: 1px solid var(--line); }
