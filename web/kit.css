@@ -382,7 +382,7 @@
 .k-toast.bad > i { color: var(--down); }
 .k-toast > i .k-icon { width: 14px; height: 14px; }
 .k-toast > span { padding-right: 8px; }
-.k-sheet { width: min(400px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--shadow-2); transition: transform .22s var(--out), opacity .16s ease; }
+.k-sheet { margin: auto; width: min(400px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--shadow-2); transition: transform .22s var(--out), opacity .16s ease; }
 @starting-style { .k-sheet[open] { opacity: 0; transform: translateY(12px); } }
 .k-sheet::backdrop { background: color-mix(in srgb, var(--ink) 28%, transparent); }
 .k-sheet > header { display: flex; align-items: center; justify-content: space-between; margin: -4px -8px 8px 0; }

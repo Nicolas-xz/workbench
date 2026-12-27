@@ -228,6 +228,15 @@ test('主页没有入场动画；弹窗平时有一下、不超过 300 毫秒，
   await br.cdp.send('Emulation.setEmulatedMedia', { features: [] });
 });
 
+for (const size of SIZES) test(`弹层在窗口正中，不贴角、不超出（${size.join('×')}）`, { timeout: 60_000 }, async () => {
+  reset();
+  await open(size);
+  await done();
+  await ev(`document.querySelector('.hm-act [aria-label="记一次体重"]').click();Promise.all(document.querySelector('.k-sheet').getAnimations().map(a=>a.finished)).then(()=>1)`);
+  const [l, r, t, b] = await ev("(r=>[r.left,innerWidth-r.right,r.top,innerHeight-r.bottom])(document.querySelector('.k-sheet[open]').getBoundingClientRect())");
+  assert.ok(Math.min(l, r, t, b) >= 0 && Math.abs(l - r) <= 1 && Math.abs(t - b) <= 1, `左 ${l} 右 ${r} 上 ${t} 下 ${b}`);
+});
+
 test('切到别页再回来、断线重连、实时更新都还换得上新的', { timeout: 60_000 }, async () => {
   const count = "document.querySelector('.cr b').textContent";
   reset();
