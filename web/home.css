@@ -76,6 +76,11 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 .hm-today .k-week { margin: 0 0 8px; }
 .hm .slim { display: none; }
 .hm .hm-late { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+@media (min-width: 821px) {
+  .hm .hm-late { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  .hm .hm-late:has(> .k-fit > :nth-child(3)) { min-height: min(112px, 40%); }
+  .hm .hm-today > .k-card-b > .k-fit:has(+ .hm-late) { flex: 0 1 auto; }
+}
 .hm .act { flex: 1; min-height: 0; display: grid; grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 1.300fr) repeat(2, minmax(0, 1fr)); gap: 8px; }
 .hm .act .k-dial { grid-row: 1 / 3; }
 .hm .k-well .k-prog { flex: none; }

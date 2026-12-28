@@ -1206,3 +1206,23 @@ T('学习卡有报警横条时：课名底到细条顶 ≥4、下一步底到第
   if (plain.count !== 3) bad.push(`没横条门数不是 3：${plain.count}`);
   assert.deepEqual(bad, []);
 }, OWN);
+
+T('今天安排晚上空一大块时：空的地方先给过期没勾的，放不下再写「还有 N 件」，不滚动不裁半行', async () => {
+  const rows = [
+    ...Array.from({ length: 8 }, (_, i) => [`0${8 + Math.floor(i / 2)}:${i % 2 ? '30' : '00'}`, `0${8 + Math.floor(i / 2)}:${i % 2 ? '55' : '25'}`, `过期任务 ${i + 1}`, 'proj']),
+    ['21:00', '22:00', '晚上任务', 'flex'],
+  ];
+  r.api['/api/today'] = { rows };
+  r.api['/api/week'] = { days: [0, 1, 2, 3, 4, 5, 6].map(k => ({ date: r.api['/api/week'].days[k].date, rows: k === 0 ? rows : [] })) };
+  r.api['/api/log'] = [];
+  for (const size of [[1912, 914], [1440, 900]]) {
+    await home({ hour: 21.1 }, size);
+    const m = await r.ev(`(()=>{const R=e=>e.getBoundingClientRect(),card=document.querySelector('.hm-today'),late=card.querySelector('.hm-late'),rows=[...late.querySelectorAll('.k-row')].filter(e=>e.checkVisibility()),more=late.querySelector('.k-more'),fit=late.querySelector('.k-fit'),box=fit||late;
+      const hidden=8-rows.length,clip=rows.some(e=>R(e).bottom>R(card).bottom+.5),scroll=card.scrollHeight>card.clientHeight+1||(fit&&fit.scrollHeight>fit.clientHeight+1);
+      return {shown:rows.length,hidden,more:more?.checkVisibility()?more.textContent.trim():'',clip,scroll,gapBottom:R(card).bottom-R(rows.at(-1)).bottom};})()`);
+    assert.ok(m.shown > 2, `${size} 过期 8 件只露了 ${m.shown} 件`);
+    assert.equal(m.clip, false, `${size} 裁了行`);
+    assert.equal(m.scroll, false, `${size} 有滚动`);
+    assert.equal(m.more, m.hidden > 0 ? `还有 ${m.hidden} 件` : '', `${size} 按钮文字不对: ${JSON.stringify(m)}`);
+  }
+});

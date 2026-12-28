@@ -209,12 +209,13 @@ export async function render(root, alive) {
     const all = () => { allBox = h('div', { class: 'hm-all' }); fillAll(); k.sheet({ title: '今天安排', body: allBox }); };
     dayP.note.textContent = xs.length && !blind ? `做完 ${n} / ${xs.length}` : '';
     const list = main.length ? main : over;
+    const fitBox = (rows, opt) => { const b = k.fitList(rows, opt); b.querySelector('.k-more').hidden = true; return b; };
     dayP.put(
       week && !blind ? k.weekStrip(week.days.slice(0, 7).map(d => { const ws = d.date === dateKey ? xs : (d.rows || []).filter(r => r[3] !== 'life'); return { name: WD[weekday(new Date(`${d.date}T00:00`))], date: +d.date.slice(8), today: d.date === dateKey, total: ws.length, done: ws.filter(r => done.has(doneKey(d.date, r))).length }; }))
         : h('p', { class: 'k-note' }, late(blind ? '打勾记录' : '这一周')), // 没读到就不说做完几件、哪件过期
       !main.length && over.length ? h('h3', null, lateText) : null,
-      list.length ? k.fitList(list.map(rowOf), { onMore: all, foot: main.length && over.length ? h('button', { class: 'k-more slim', type: 'button', onclick: all }, lateText) : null }) : k.emptyState({ text: today.error || NOT_SCHEDULED }),
-      main.length && over.length ? h('div', { class: 'hm-late' }, h('h3', null, lateText), over.slice(0, 2).map(rowOf), over.length > 2 ? h('button', { class: 'k-more', type: 'button', onclick: all }, `还有 ${over.length - 2} 件`) : null) : null);
+      list.length ? fitBox(list.map(rowOf), { onMore: all, foot: main.length && over.length ? h('button', { class: 'k-more slim', type: 'button', onclick: all }, lateText) : null }) : k.emptyState({ text: today.error || NOT_SCHEDULED }),
+      main.length && over.length ? h('div', { class: 'hm-late' }, h('h3', null, lateText), fitBox(over.map(rowOf), { onMore: all })) : null);
     fillAll();
   }
   // 「全部」弹窗：做完的、过期的、吃饭通勤都在；开着的时候跟着变
