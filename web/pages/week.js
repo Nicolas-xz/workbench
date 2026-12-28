@@ -901,8 +901,11 @@ export async function render(host,alive,query=new URLSearchParams()){
        const line=el('now'+(active&&active.start<=at(active.d.date)&&!active.carry?' across':''),el('stamp',hm(now)));line.style.top=(now-from)/(to-from)*100+'%';track.append(line)
      }
      const first=extra.find(x=>x===active)||extra.find(x=>x.start>=to&&!x.done)||extra[0],rest=extra.filter(x=>x!==first)
-     const night=el('night'+(rest.length?' multiple':''),first?event(first,i,null,false,true):d.missing?'':'—',
+     const ordered=first?[first,...rest]:[]
+     const night=el('night'+(rest.length?' multiple':''),
+       rest.length?el('nightList',ordered.map(x=>event(x,i,null,false,true))):first?event(first,i,null,false,true):d.missing?'':'—',
        rest.length>0&&btn('link',wd(d.date)+' 早晚另有 '+rest.length+' 件',()=>modal(wd(d.date)+'，早晚',extra.map(row)),'另有 '+rest.length+' 件'))
+     if(rest.length)night.dataset.wd=wd(d.date)
      return el('column wks-col'+(d.date===today?' today':'')+(i===sel?' wide':''),dayHead(d,i),track,night)
    })
    return el('k-card board wks-grid'+(active&&(active.carry||active.start>=to)?' lateMain':''),el('column ruler',el('axisHead',icon('plan')),axis,el('moon',icon('moon'),days.some(d=>d.shown.some(x=>x.carry||x.start<from))?'早晚':'晚上')),cols)
@@ -957,7 +960,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    root.classList.toggle('offlineMode',!!week&&(error||logError))
    if(!ticking){const top=pageTop();topNode.replaceWith(top);topNode=top}
    bodyNode.replaceWith(body);bodyNode=body
-   fitLate() // 找回焦点以前就定好放几条
+   fitLate();fitNight() // 找回焦点以前就定好放几条
    if(keep&&!root.contains(document.activeElement))refocus(keep,ring)
    requestAnimationFrame(fit)
    document.fonts.ready.then(fit)
@@ -1007,8 +1010,26 @@ export async function render(host,alive,query=new URLSearchParams()){
    // 上面试放时会把停着焦点的按钮藏一下，浏览器就把焦点摘了：放回去；收起的落到最后一条
    if(held>=n||onMore)(more.hidden?rows.at(-1):more).focus({preventScroll:true,focusVisible:ring})
  }
+ // 晚上那行被主卡撑高时，其余列放得下就多露几件，剩下的才写「另有 N 件」
+ function fitNight(){
+   for(const night of root.querySelectorAll('.board .night')){
+     const box=night.querySelector('.nightList'),more=night.querySelector(':scope>.link')
+     if(!box||!more||!night.clientHeight)continue
+     const evs=[...box.querySelectorAll('.event')]
+     const show=n=>{
+       evs.forEach((e,i)=>e.hidden=i>=n)
+       const left=evs.length-n
+       more.hidden=left<=0
+       if(left>0){more.textContent='另有 '+left+' 件';more.setAttribute('aria-label',night.dataset.wd+' 早晚另有 '+left+' 件')}
+     }
+     let n=evs.length
+     show(n)
+     while(n>1&&(night.scrollHeight>night.clientHeight+1||box.scrollHeight>box.clientHeight+1))show(--n)
+   }
+ }
  function fit(){
    fitLate()
+   fitNight()
    root.querySelectorAll('.weekTrack').forEach(spread)
    for(const node of root.querySelectorAll('.event')){
      // 按外框算：并排的矮块会把上下透明边收窄，按里面算会来回变

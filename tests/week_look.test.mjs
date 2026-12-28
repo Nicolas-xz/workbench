@@ -76,3 +76,15 @@ test('晚上主卡字离左右边和白天主卡一致（约 15px）', async () 
   assert.deepEqual(nightPad, dayPad, `白天 ${JSON.stringify(dayPad)} 晚上 ${JSON.stringify(nightPad)}`);
 });
 
+test('晚上那行被主卡撑高时：另外六天放得下就多露一件，另有 N 件跟着变', async () => {
+  await openWeek({
+    0: [['20:30', '22:00', '今晚主卡', 'proj']],
+    1: [['20:00', '20:30', '晚事一', 'flex'], ['20:30', '21:00', '晚事二', 'flex'], ['21:00', '21:30', '晚事三', 'flex']],
+  }, { size: [1440, 900], hour: 21 });
+  const m = await r.ev(`(()=>{const cols=[...document.querySelectorAll('.pg-week .board .column')],n=cols[cols.findIndex(c=>c.classList.contains('today'))+1].querySelector('.night');
+    const evs=[...n.querySelectorAll('.event')].filter(e=>e.checkVisibility()),more=n.querySelector('.link'),R=e=>e.getBoundingClientRect();
+    return {shown:evs.length,titles:evs.map(e=>e.querySelector('.title span').textContent),more:more?.checkVisibility()?more.textContent.trim():'',clip:evs.some(e=>R(e).bottom>R(n).bottom+.5)||(more&&more.checkVisibility()&&R(more).bottom>R(n).bottom+.5)};})()`);
+  assert.equal(m.shown, 2, `应该露 2 件，实际 ${JSON.stringify(m)}`);
+  assert.equal(m.more, '另有 1 件', `数字应跟着变: ${JSON.stringify(m)}`);
+  assert.equal(m.clip, false, `不许裁切: ${JSON.stringify(m)}`);
+});
