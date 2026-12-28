@@ -627,3 +627,14 @@ it('手机上往下滑得到全部内容，电脑一屏放得下', async () => {
     else { await ev(`document.querySelector('.gy-water').scrollIntoView({block:'end'})`); assert.ok(await ev(`(r=>r.bottom<=innerHeight+1&&r.top>=0)(document.querySelector('.gy-water').getBoundingClientRect())`), `${w} 滑不到底`); }
   }
 });
+
+it('体重卡：定目标前称过的不说「还没称过」，读屏那句一起对上；三种宽度不裁字', async () => {
+  const before = x => { x.mine.weights = []; x.mine.last = plus(-60); };
+  for (const [tweak, line] of [[before, '定目标后还没称，这是起点'], [undefined, '还没称过，这是起点']]) for (const [w, h] of [[390, 844], [1024, 768], [1440, 900]]) {
+    await page('A', { w, h, tweak });
+    await has(line, '.gy-weight');
+    assert.equal(await ev(`document.querySelector('.gy-weight .gy-plan').getAttribute('aria-label')`), `${line.split('，')[0]}，起点 80 kg，目标 70 kg`, `${w}`);
+    const cut = await ev(`(()=>{const c=document.querySelector('.gy-weight').getBoundingClientRect(),p=document.querySelector('.gy-weight .k-num + .k-note'),r=document.createRange();r.selectNodeContents(p);const t=r.getBoundingClientRect(),g=document.querySelector('.gy-weight .gy-plan').getBoundingClientRect();return{out:t.left<c.left-1||t.right>c.right+1||t.bottom>c.bottom+1||t.top<c.top,over:t.right>g.left+1,plan:Math.round(g.width),wide:document.documentElement.scrollWidth-innerWidth}})()`);
+    assert.deepEqual([cut.out, cut.over, cut.wide <= 0, cut.plan >= 100], [false, false, true, true], `${w} ${line} ${JSON.stringify(cut)}`);
+  }
+});

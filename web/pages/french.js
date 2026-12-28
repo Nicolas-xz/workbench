@@ -565,11 +565,16 @@ export async function render(host, alive) {
     clearTimeout(voiceWait);
     document.removeEventListener('visibilitychange', onHide);
     window.speechSynthesis?.removeEventListener?.('voiceschanged', onVoices);
+    document.removeEventListener('focusin', onFocusIn);
     commitDrop();
     memos.forEach(url => URL.revokeObjectURL(url));
   });
 
-  // 焦点恢复：重绘后把焦点落到指定元素或当前主操作，绝不掉到 BODY
+  // 焦点最后一次停在本页里没有（弹层和提示条里的不改这个记号）：第一次画、从侧栏进来都没有，兜底不抢
+  let held = false;
+  const onFocusIn = e => { if (!e.target.closest('dialog, .k-toast')) held = root.contains(e.target); };
+  document.addEventListener('focusin', onFocusIn);
+  // 焦点恢复：重绘后把焦点落到指定元素；原来在本页、被重绘弄丢了，就落到当前主操作（页头的导航按钮不算）
   function restoreFocus(selector) {
     queueMicrotask(() => {
       if (!isAlive()) return;
@@ -580,8 +585,9 @@ export async function render(host, alive) {
           return;
         }
       }
-      if (!document.activeElement || document.activeElement === document.body) {
-        const fallback = root.querySelector('[data-stage][tabindex], [data-stage] .k-btn.primary, [data-stage] [data-role="stage-back"], .fr-hero-go, .k-btn.primary, button');
+      if (held && (!document.activeElement || document.activeElement === document.body)) {
+        const fallback = ['[data-stage][tabindex]', '[data-stage] .k-btn.primary', '[data-stage] [data-role="stage-back"]', '.fr-hero-go', '.k-btn.primary', '.k-state button', '[data-stage] button', '.fr-grid button']
+          .flatMap(q => [...root.querySelectorAll(q)]).find(e => !e.disabled && e.checkVisibility({ visibilityProperty: true }));
         fallback?.focus({ preventScroll: true });
       }
     });
@@ -1183,7 +1189,7 @@ export async function render(host, alive) {
         }),
       );
       root.replaceChildren(top, errWrap);
-      restoreFocus(focusSelector || '.k-state button');
+      restoreFocus(focusSelector);
       return;
     }
 

@@ -524,3 +524,50 @@ test('离开法语页：朗读、听写、计时都停', async () => {
   await until('!window.__rec.on', '麦克风关了');
   assert.equal(await ev('speechSynthesis.speaking'), false);
 });
+
+// ===== 焦点：第一次画不抢，原来在本页的丢了才兜底 =====
+const QUIET = `[document.querySelector('.k-tip.open')?.textContent || '', document.activeElement?.getAttribute('aria-label') || '', document.activeElement?.tagName]`;
+const atNav = `(document.activeElement?.getAttribute('aria-label') === '收起或展开导航')`;
+const inPage = `!!document.activeElement?.closest('.pg-french, dialog[open]')`;
+const focusEmu = on => cdp.send('Emulation.setFocusEmulationEnabled', { enabled: on }); // 无头页面默认没有窗口焦点，不发 focusin
+for (const [w, h] of [[1440, 900], [390, 844]]) {
+  test(`进法语页不抢焦点、不弹提示（${w}）：直接打开、F5、从导航点进来`, async () => {
+    await focusEmu(true);
+    try {
+      const quiet = async how => {
+        await until(HOME, `${how} 画好`); await sleep(1000);
+        const [tip, label, tag] = await ev(QUIET);
+        assert.deepEqual([tip, tag], ['', 'BODY'], `${how}：焦点在 ${tag} ${label}，提示「${tip}」`);
+      };
+      await openPage(cdp, '', w, h); await quiet('直接打开');
+      await cdp.send('Page.reload'); await until(`!document.querySelector('.fr-hero-go')`, '重新加载'); await quiet('F5');
+      await openPage(cdp, '', w, h, { hash: '#/french' }); await ev(`void (location.hash = '#/week')`); await until(`!document.querySelector('.pg-french')`, '离开法语页');
+      await clickSelector(cdp, w < 500 ? '#side a[data-r="french"]' : '#rail a.rl-fr');
+      await until(HOME, '进来'); await sleep(1000);
+      const [tip, label] = await ev(QUIET);
+      assert.ok(!tip && label !== '收起或展开导航', `从导航进来：焦点 ${label}，提示「${tip}」`);
+    } finally { await focusEmu(false); }
+  });
+}
+
+test('只用键盘：换一张、开卡片、关弹层、做完一张、读失败再试一次，焦点都不掉到 BODY', async () => {
+  await focusEmu(true);
+  try {
+    const kept = async what => { await sleep(300); assert.deepEqual(await ev(`[${inPage}, ${atNav}]`), [true, false], `${what}：焦点在 ${await ev(`document.activeElement?.outerHTML.slice(0, 80)`)}`); };
+    const enterOn = async (q, what) => { await until(`!!document.querySelector(${JSON.stringify(q)})`, what); await ev(`void document.querySelector(${JSON.stringify(q)}).focus()`); await pressKey(cdp, 'Enter'); };
+    await openPage(cdp, '', 1440, 900);
+    await enterOn('[data-focus-id="hero-swap"]', '换一张'); await kept('换一张');
+    await enterOn('[data-area="chat"] [data-role="switch-scene"]', '换场景'); await until(`!!document.querySelector('dialog[open]')`, '弹层');
+    await pressKey(cdp, 'Escape'); await until(`!document.querySelector('dialog[open]')`, '弹层关掉'); await kept('关弹层');
+    await enterOn('[data-focus-id="due-open"]', '开口卡片'); await until(`!!document.querySelector('[data-stage="cards"]')`, '卡片台'); await kept('进卡片台');
+    const c = await front();
+    await pressKey(cdp, ' '); await until(`!!document.querySelector('[data-stage="cards"] .fr-st-flipped, [data-stage="cards"] .fr-grade, [data-stage="cards"] [data-focus-id="card-shadow"]')`, '翻面'); await kept('翻面');
+    await pressKey(cdp, '3'); await until(other(c), '下一张'); await kept('做完一张');
+    await openPage(cdp, '', 1440, 900, { inject: `window.__fault = { getToday: '500' };` });
+    await until(`!!document.querySelector('.k-state button')`, '读失败');
+    await enterOn('.k-state button', '再试一次'); await kept('再试一次还是读不到'); // 这一步没指定落点，走兜底
+    await setFault(cdp, {});
+    await enterOn('.k-state button', '再试一次'); await until(HOME, '读上'); await kept('再试一次');
+    s.assertNoErrors();
+  } finally { await focusEmu(false); }
+});

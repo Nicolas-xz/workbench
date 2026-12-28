@@ -4,7 +4,7 @@ import { getJson, postJson } from './ui.js';
 import { muscleShort, muscleName } from './muscles.js';
 import { pull, swapsById, kgOk, blank, fill, allSets, unsaved } from './gym-logic.js';
 import { today, load, keep, drop, put, settled, store, setLive, claim, release, waitClaim, elsewhere, late, flush, pickedKind, started, pickDay } from './gym-store.js';
-import { toast, art, md, weekday, days, hm, mmss, isBody, unit, kg, range, reps, lastText, moved, drawing, draws, short, GROUPS, hits, hit, daily, facts, plain, markHurt, dayFigure, hatchDef, bottles, nights, planLine, weightChart, DOWN, KEYED } from './gym-art.js';
+import { toast, art, md, weekday, days, hm, mmss, isBody, unit, kg, range, reps, lastText, moved, drawing, draws, short, GROUPS, hits, hit, daily, facts, plain, markHurt, dayFigure, hatchDef, bottles, nights, planLine, unweighed, weightChart, DOWN, KEYED } from './gym-art.js';
 import { clean, HURTS } from './gym-clean.js';
 import { mountCoach } from './pages/gym-coach.js';
 
@@ -1015,7 +1015,7 @@ export async function gymPage(host, here, train) {
     if (!g || !b.plan) weight = card({ title: '体重', note: at ? `最近一次 ${md(at.day)}` : null, className: 'gy-weight', action: button({ label: '称重', small: true, onClick: weighSheet }), body: [h('div', { class: 'gy-line' }, at && h('p', { class: 'k-num' }, String(at.kg), h('small', null, 'kg')), h('p', null, part ? '目标有一项没读到，补上就能看出是快了还是慢了' : '设一个目标，就能看出是快了还是慢了'), button({ label: part ? '改目标' : '设目标', kind: 'primary', onClick: goalSheet })), at && hit('看体重', weightSheet)] });
     else {
       const lastDay = b.last_weight_date, due = !lastDay || (lastDay !== today() && (days(lastDay, today()) >= 7 || weekday(today()) === '日')), word = { on: '在计划线上', ahead: '比计划快', behind: '比计划慢' }[b.status?.state];
-      weight = card({ title: '体重', note: due ? '该称体重了' : b.weights.length < 2 ? '数据还不够' : word, className: 'gy-weight', action: h('div', { class: 'gy-row' }, plain('目标', goalSheet, { class: 'k-link' }), button({ label: '称重', small: true, onClick: weighSheet })), body: [h('div', null, h('p', { class: 'k-num' }, String(at?.kg ?? g.start_kg), h('small', null, 'kg')), h('p', { class: 'k-note' }, at ? `${md(at.day)}称的` : '还没称过，这是起点')), planLine(b), hit('看体重', weightSheet)] });
+      weight = card({ title: '体重', note: due ? '该称体重了' : b.weights.length < 2 ? '数据还不够' : word, className: 'gy-weight', action: h('div', { class: 'gy-row' }, plain('目标', goalSheet, { class: 'k-link' }), button({ label: '称重', small: true, onClick: weighSheet })), body: [h('div', null, h('p', { class: 'k-num' }, String(at?.kg ?? g.start_kg), h('small', null, 'kg')), h('p', { class: 'k-note' }, at ? `${md(at.day)}称的` : `${unweighed(b)}，这是起点`)), planLine(b), hit('看体重', weightSheet)] });
     }
     const walked = b.week.filter(d => d.steps != null), kcal = !fresh ? null : r?.activity.value ?? now.active_kcal ?? null;
     return [

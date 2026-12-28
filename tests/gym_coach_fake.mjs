@@ -184,7 +184,7 @@ export async function start(port = 0) {
     '/api/gym/exercises': Object.fromEntries(EX.map(({ id, zh, fr, equipment }) => [id, { zh, fr, equipment }])), '/api/gym/next': next(q.get('kind')), '/api/gym/coach': { ...s.talk, unheard: s.talk.messages.some(m => m.card?.unheard), regions: PLACES.map(({ region, zh }) => ({ region, zh })) }, '/api/gym/volume': { back: 40, chest: 32, quads: 24, biceps: 20, triceps: 16, abs: 12, calves: 8 },
     ...(s.body === 'gone' ? {} : { '/api/body': {
       goal: { height_cm: 170, age: 30, sex: 'male', start_day: plus(-30), start_kg: 80, target_lo: 70, target_hi: 70, end_day: plus(90), bottle_ml: 500, ...s.mine.goal },
-      weights: s.mine.weights, last_weight_date: s.mine.weights.at(-1)?.day ?? null, plan: { rate: 0.5, mid: 70, expected_today: 78, points: [] }, status: { state: 'nodata' }, trend: null, adjusts: [], lost: 0, progress: 0,
+      weights: s.mine.weights, last_weight_date: s.mine.last ?? s.mine.weights.at(-1)?.day ?? null, plan: { rate: 0.5, mid: 70, expected_today: 78, points: [] }, status: { state: 'nodata' }, trend: null, adjusts: [], lost: 0, progress: 0,
       targets: { kcal: 2000, protein_g: 100, water_ml: 2000, tdee: 2400, basis: '', adjust_total: 0, reasons: [] },
       rings: Object.fromEntries(['training', 'activity', 'sleep', 'water'].map(k => [k, { value: 100, target: 400, done: false, state: '' }]).concat([['water', { value: s.mine.water, target: 2000, done: false, state: '' }], ['sleep', { value: 400, target: 450, done: false, state: '' }]])),
       week: Array.from({ length: 7 }, (_, i) => ({ day: plus(i - 6), sleep_min: 400, steps: 5000, active_kcal: 300 })),
