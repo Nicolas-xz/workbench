@@ -1374,4 +1374,13 @@ test('周计划接真数据',async t=>{
    await go(PHONE);
    assert.deepEqual(await ev(`[...document.querySelectorAll('.pg-week .phone .event')].map(e=>[e.querySelector('.title span').textContent,e.querySelector('.sr').textContent.includes(e.item.title)])`),[[C,true],['复习 换盆',true],['布光',true]]);
  });
+
+ await t.test('存成「灵活」的健身归健身，时长也算进去；打电话和别的灵活事照旧归私事',async()=>{
+   plan({0:[['08:00','09:00','健身：背和二头','flex'],['10:00','10:30','给教练打电话约健身','flex'],['16:00','18:00','修自行车','flex']]});
+   await go();
+   assert.deepEqual(await ev('[...document.querySelectorAll(".wide .weekTrack .event")].map(e=>[e.item.title,e.className.match(/wks-cat-(\\w+)/)[1]])'),[['健身：背和二头','sport'],['给教练打电话约健身','perso'],['修自行车','perso']]);
+   const row=label=>ev('[...document.querySelectorAll(".energy .filter")].find(b=>b.textContent.includes('+J(label)+')).textContent.replace(/\\s+/g," ")');
+   assert.match(await row('健身'),/\/ 1 h/);
+   assert.match(await row('私事'),/\/ 2\.5 h/);
+ });
 });

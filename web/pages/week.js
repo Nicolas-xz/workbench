@@ -28,8 +28,9 @@ function category([,,raw,k]){
  if(/^(早餐|午餐|晚餐|早饭|午饭|晚饭|Petit-déj|Déjeuner|Dîner)/i.test(s))return 5
  if(k==='life')return MEAL.test(s)?5:-1
  if(k==='class')return 1
- if(k==='flex'||/打电话|appel/i.test(s))return 4
+ if(/打电话|appel/i.test(s))return 4
  if(/^健身|力量训练|肩背训练|游泳|骑行|晨跑|\b(sport|gym|jambes|pect|dos)\b/i.test(s))return 2
+ if(k==='flex')return 4
  if(k==='proj'||/^(学习路线|编码课|学习地图)|parcours\s*ia|\b(py\d|pj\d|python)\b/i.test(s))return 0
  return 3
 }
