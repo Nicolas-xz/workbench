@@ -38,16 +38,18 @@ const range=x=>x.row[0]?(x.carry?'昨天 ':'')+(x.row[1]?hm(x.start)+' – '+(x.
 // 块上的短标题；全名在悬停、读屏和详情里。本来就短的不缩：「复习线性代数」缩成「今日复习」反而看不出是哪门
 const SHORT=[[/^早饭/,'早饭'],[/^午饭/,'午饭'],[/^晚饭/,'晚饭'],[/^法语/,'法语'],[/练腿|第 3 天 · 腿/,'练腿'],[/少胸 \+ 肩 \+ 三头/,'少胸 + 肩'],[/肩 \+ 三头/,'肩 + 三头'],[/背 \+ 二头 \+ 肩强化/,'背 + 二头 + 肩'],[/上肢泵感/,'上肢'],[/胸 \+ 腹/,'胸 + 腹'],[/背 \+ 二头/,'背 + 二头'],[/^健身/,'健身'],
  [/pj01-1/,'AI 学习 · pj01-1'],[/第一段/,'AI 学习 · 第一段'],[/第二段/,'AI 学习 · 第二段'],[/^学习路线/,'AI 学习'],[/^预习/,'预习'],[/^复习/,'今日复习'],[/^手写代码/,'手写代码'],[/投递/,'投递'],[/^练字/,'练字'],[/^看书/,'看书'],[/打电话/,'打电话'],[/^称体重/,'称体重']]
+// 从第一个全角或半角左括号起不显示；一开头就是括号的照旧。只改显示，存的、比的、发给后端的都还是全名
+const cutParen=s=>{const t=s.trimStart(),i=t.search(/[（(]/);return i>0?t.slice(0,i).trimEnd():s}
 function shortLabel(raw,title,name){
  // 有【…】前缀的只露正文，不再套下面的短名：前缀里才写着是哪门课，缩成「今日复习」就看不出来了
- if(name!==title)return tidy(name)||name
+ if(name!==title)return cutParen(tidy(name)||name)
  const s=shown(raw).trim()
- if([...title].length<=8)return title
- if(/^\(TP\d|^CM |^Présentation/.test(s))return s.replace(/ · .*$/,'')
- if(/^TP /.test(s))return s.replace(/ \(.*$| · .*$/,'')
+ if([...title].length<=8)return cutParen(title)
+ if(/^\(TP\d|^CM |^Présentation/.test(s))return cutParen(s.replace(/ · .*$/,''))
+ if(/^TP /.test(s))return cutParen(s.replace(/ \(.*$| · .*$/,''))
  if(/^CC\d/.test(s))return '真题 '+s.slice(0,3)
  if(s.startsWith('课程复习')){const m=s.match(/课程复习[：:]\s*([^\s（(]+)/);return m?'复习 · '+m[1]:'课程复习'}
- return SHORT.find(([re])=>re.test(s))?.[1]||tidy(title)||title
+ return cutParen(SHORT.find(([re])=>re.test(s))?.[1]||tidy(title)||title)
 }
 const compact=matchMedia('(max-width:820px)')
 
@@ -791,7 +793,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    return el('side',el('k-card energy',el('heading','这周用时',btn('usage link','明细',()=>stats(),'明细',icon('go'))),
      hourDial(items,filter,log),
      el('legend','按类别筛选',el('sub','完成 / 计划')),filters()),
-     el('k-card backlog',el('heading',btn('late',lateCount(),overdue),btn('link','查看过期安排',overdue,icon('go'))),late.length?[late.map(x=>{const n=row(x);n.querySelector('.name').textContent=x.name;return n}),btn('more link','',overdue)]:el('sub',noLate()),strays()))
+     el('k-card backlog',el('heading',btn('late',lateCount(),overdue),btn('link','查看过期安排',overdue,icon('go'))),late.length?[late.map(x=>{const n=row(x);n.querySelector('.name').textContent=cutParen(x.name);return n}),btn('more link','',overdue)]:el('sub',noLate()),strays()))
  }
  const from=420,to=1200
  function drag(ev,track,i,x){
