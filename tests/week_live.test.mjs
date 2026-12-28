@@ -1247,4 +1247,46 @@ test('周计划接真数据',async t=>{
      assert.deepEqual(ticks(),[[today,'11:00','写周报','写了两页']]);
    }
  });
+
+ await t.test('删除没收到回音就关掉：删成了的连勾一起撤；没删成的勾和备注不动',async()=>{
+   const remove=async()=>{await tap('写周报');await click('dialog.pg-week .delete');await click('dialog.pg-week .action')};
+   for(const [how,gone] of [['lost',true],['drop',false]])for(const reopen of [false,true]){
+     const at=how+(reopen?'，关掉再开':'');
+     plan({0:DAY},WEEKLY);
+     await go();
+     await fault(EDIT,how);r.broken.add('/api/week');
+     await remove();
+     await until('/说不准删掉没有/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
+     r.broken.clear();
+     if(reopen)await go(PC,{keep:true});else await click('.pg-week .offline button');
+     if(!gone){await rest();assert.equal(log.length,1,at);await later();await sync()}
+     await paid(at);
+     assert.deepEqual(ticks(),gone?[]:[[today,'09:00','写周报','写了两页']],at);
+     assert.equal(rowsOf().some(x=>x.includes('写周报')),!gone,at);
+   }
+   // 还在等回音，页面就关了
+   plan({0:DAY},WEEKLY);
+   await go();await fault(EDIT,'hold');
+   await remove();await until('window.__free');
+   await go(PC,{keep:true});await paid();
+   assert.deepEqual(ticks(),[]);
+   // 明确没删成：待补清单照原样，之后别处挪走了也不误撤
+   plan({0:DAY},WEEKLY);
+   await go();r.why[EDIT]='编的：这天不能改';
+   await remove();
+   await until('/没删掉/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();
+   assert.equal(await kept(),0);
+   await shut();r.why={};
+   elsewhere((rows,i)=>rows[i]=['11:00','12:00','写周报','flex']);
+   await sync();await rest(500);
+   assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']],'误撤了');
+   // 本来就有一条待补：没删成，照常补到新位置
+   await owing();
+   r.why[EDIT]='编的：这天不能改';
+   await remove();
+   await until('/没删掉/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
+   r.why={};r.broken.clear();await sync();
+   await until(find('写周报 10:00')+'?.classList.contains("done")');await paid();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页']]);
+ });
 });

@@ -477,6 +477,12 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  // 几句备注合成一句：一样的、已经包在里面的不重复
  const blend=notes=>notes.filter(Boolean).reduce((a,b)=>a.includes(b)?a:b.includes(a)?b:a+'；'+b,'')
+ // 没删成：为删除记的那一笔退掉；本来就欠着的照旧等着补
+ function undrop(s){
+   const o=s.owe
+   if(o?.spots.length){s.owe={...o,drop:false};keep(recall().map(y=>y.id===o.id?s.owe:y))}
+   else if(o){settle(o);s.owe=null}
+ }
  // 只有一条规矩：新位置写成了才撤旧的，没有新位置就一条不动、回 false。
  // 旧位置上都没有记录了，就是主人撤了勾，或者别的页面补完了，不再写
  async function follow(o,to,seen){
@@ -506,7 +512,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    for(const o of recall()){
      if(turn!==serial||!alive())break // 又存了别的、又读了一遍：手里的位置旧了，下一趟再补
      const to=hits(week.days,o.from)?o.from:o.spots.findLast(k=>hits(week.days,k))
-     if(to===o.from&&Date.now()-o.at<60000)continue // 没挪成；刚写的也许还在路上，过一分钟再丢开
+     if(to&&(o.drop||to===o.from)&&Date.now()-o.at<60000)continue // 没挪成、没删成；刚写的也许还在路上，过一分钟再丢开
      if(!to&&!week.days.some(d=>d.date===o.from.day)){settle(o);continue}
      let told
      try{if(await follow(o,to))moved=true;else told='gone'}catch{told=o.drop?'drop':to?'wait':o.told||'wait'}
@@ -567,14 +573,15 @@ export async function render(host,alive,query=new URLSearchParams()){
    const s=stateOf(x)
    write(x.row[2],async()=>{
      await recheck(s)
+     owe(s,null,true) // 先记再删：没等到回音就关掉的，回头看安排在不在，再定撤不撤勾
      if(!s.gone){
        try{await put(s,{op:'delete',...placeOf(s)})}catch(e){
+         if(!s.unsure)undrop(s)
          if(e.gone)throw Object.assign(Error('它在别处被改过了，这次没有删。'),{gone:true})
          throw Error(e.blind?'说不准删掉没有：没收到回复，也读不到最新的。再点一次会先核对。':'没删掉：'+e.message)
        }
        s.gone=true
      }
-     owe(s,null,true)
      try{await forget(s)}catch(e){throw Error('安排已经删掉，完成记录没撤掉：'+e.message)}
    },'已删除')
  }
