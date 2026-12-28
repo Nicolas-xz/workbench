@@ -5,7 +5,7 @@ import json
 from datetime import date
 from pathlib import Path
 
-from workbench.schedule_edit import Conflict, _norm, _note, _write_atomic, apply
+from workbench.schedule_edit import Conflict, _LOCK, _norm, _note, _write_atomic, apply
 
 # 日程.json 的类型分不出通勤、吃饭、自由时间，只能看标题；标题里写线路号之类的词，在 config 的 day_words 里写，接在这些默认词后面
 WORDS = {
@@ -140,52 +140,54 @@ def replan(schedule_json: Path, *, day: str, push: dict | None = None, ops: list
         raise ValueError("推后和改几件给且只给一个")
     today = today or date.today()
     p = Path(schedule_json)
-    raw, data = _load(p)
-    days = data["days"]
-    if day not in days:
-        raise ValueError(f"日程里没有 {day} 这一天")
-    before = [list(r) for r in days[day]["rows"]]
-    over = []
-    if push is not None:
-        rows, pairs, over = shift(before, push["start"], push["title"], int(push["minutes"]), words)
-        days[day]["rows"] = rows
-        what = f"从「{_norm(push['title'])}」起推后 {int(push['minutes'])} 分钟"
-    else:
-        pairs = []
-        for op in ops:
-            if op.get("to_day") not in (None, day):
-                raise ValueError("重排只改今天；挪到别的日子用 edit_schedule")
-            line, _, old, new = apply(days, {**op, "day": day})
-            if line:
-                pairs.append((old, new))
-        what = f"改了 {len(pairs)} 件：" + "；".join(_say(o, n) for o, n in pairs)
-    if over:
-        what += "，今天放不下：" + "、".join(over)
-    note = f"今天按变化重排：{what}" + (f"；原因：{_norm(reason)}" if reason and reason.strip() else "") + "。"
-    _save(p, raw, data, note, today)
-    try:  # 日程已经改了：撤销记录写不进去也不能报失败；旧的 undo.json 对不上今天的行，undo 自己会报 Conflict
-        _write_atomic(Path(undo_path), json.dumps({"day": day, "before": before, "after": days[day]["rows"], "pairs": pairs},
-                                                  ensure_ascii=False), False)
-    except OSError:
-        pass
-    return {"rows": days[day]["rows"], "pairs": pairs, "overflow": over, "note": note}
+    with _LOCK:
+        raw, data = _load(p)
+        days = data["days"]
+        if day not in days:
+            raise ValueError(f"日程里没有 {day} 这一天")
+        before = [list(r) for r in days[day]["rows"]]
+        over = []
+        if push is not None:
+            rows, pairs, over = shift(before, push["start"], push["title"], int(push["minutes"]), words)
+            days[day]["rows"] = rows
+            what = f"从「{_norm(push['title'])}」起推后 {int(push['minutes'])} 分钟"
+        else:
+            pairs = []
+            for op in ops:
+                if op.get("to_day") not in (None, day):
+                    raise ValueError("重排只改今天；挪到别的日子用 edit_schedule")
+                line, _, old, new = apply(days, {**op, "day": day})
+                if line:
+                    pairs.append((old, new))
+            what = f"改了 {len(pairs)} 件：" + "；".join(_say(o, n) for o, n in pairs)
+        if over:
+            what += "，今天放不下：" + "、".join(over)
+        note = f"今天按变化重排：{what}" + (f"；原因：{_norm(reason)}" if reason and reason.strip() else "") + "。"
+        _save(p, raw, data, note, today)
+        try:  # 日程已经改了：撤销记录写不进去也不能报失败；旧的 undo.json 对不上今天的行，undo 自己会报 Conflict
+            _write_atomic(Path(undo_path), json.dumps({"day": day, "before": before, "after": days[day]["rows"], "pairs": pairs},
+                                                      ensure_ascii=False), False)
+        except OSError:
+            pass
+        return {"rows": days[day]["rows"], "pairs": pairs, "overflow": over, "note": note}
 
 
 def undo(schedule_json: Path, undo_path: Path, today: date | None = None) -> dict:
     """撤销最近一次 replan：今天的行还和那次改完时一样才恢复，否则抛 Conflict（不覆盖新的改动）。"""
     u = Path(undo_path)
-    if not u.exists():
-        raise Conflict("没有可以撤销的重排")
-    last = json.loads(u.read_text(encoding="utf-8"))
     p = Path(schedule_json)
-    raw, data = _load(p)
-    day = last["day"]
-    if day != (today or date.today()).isoformat():
-        raise Conflict("只能撤销今天的重排")
-    if data["days"].get(day, {}).get("rows") != last["after"]:
-        raise Conflict("今天又被改过，没法撤销了")
-    data["days"][day]["rows"] = last["before"]
-    note = "撤销了刚才的重排。"
-    _save(p, raw, data, note, today or date.today())
-    u.unlink()
-    return {"day": day, "rows": last["before"], "pairs": [(b, a) for a, b in last["pairs"]], "note": note}
+    with _LOCK:
+        if not u.exists():
+            raise Conflict("没有可以撤销的重排")
+        last = json.loads(u.read_text(encoding="utf-8"))
+        raw, data = _load(p)
+        day = last["day"]
+        if day != (today or date.today()).isoformat():
+            raise Conflict("只能撤销今天的重排")
+        if data["days"].get(day, {}).get("rows") != last["after"]:
+            raise Conflict("今天又被改过，没法撤销了")
+        data["days"][day]["rows"] = last["before"]
+        note = "撤销了刚才的重排。"
+        _save(p, raw, data, note, today or date.today())
+        u.unlink()
+        return {"day": day, "rows": last["before"], "pairs": [(b, a) for a, b in last["pairs"]], "note": note}

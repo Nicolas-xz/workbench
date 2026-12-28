@@ -198,3 +198,56 @@ def test_class_cannot_be_pushed():
     # 11-26 硬规则：课的时间和老师的课表一样，不能挪
     with pytest.raises(ValueError):
         shift(ROWS, "08:30", "CM 操作系统", 15)
+
+
+def test_concurrent_undo_and_edit_keep_the_added_row(tmp_path, monkeypatch):
+    # 撤销和加一件撞在一起。先到的那个停在「读完、比过、还没写」的地方，这时才放另一个进来（最多等它 3 秒：
+    # 有锁它进不来，等满就接着写）。两种先后都是合法的，结果不同：
+    #   撤销先到：撤销成功，再加上那一行 → 重排前的行 + 加的行
+    #   加一件先到：撤销报「又被改过」    → 重排后的行 + 加的行
+    import threading
+
+    import workbench.dayflow as df
+    import workbench.schedule_edit as se
+
+    added = ["16:00", "17:00", "撤销时加的", "flex"]
+    op = {"op": "add", "day": D, "start": added[0], "end": added[1], "title": added[2], "kind": added[3]}
+    for first, module in (("undo", df), ("edit", se)):
+        d = tmp_path / first
+        d.mkdir()
+        p, u = make(d)
+        after = replan(p, day=D, push={"start": "19:30", "title": "IoT 滤波", "minutes": 30}, undo_path=u, today=T)["rows"]
+        calls = {"undo": lambda: undo(p, u, today=T), "edit": lambda: se.edit(p, op, T)}
+        errors = {}
+
+        def run(name):
+            try:
+                calls[name]()
+            except BaseException as e:
+                errors[name] = e
+
+        other = threading.Thread(target=run, args=("edit" if first == "undo" else "undo",))
+        real = module._write_atomic
+
+        def slow_write(path, *a):
+            if path == p and other.ident is None:  # 只在先到的那个写日程之前停一次
+                other.start()
+                other.join(timeout=3)
+            real(path, *a)
+
+        with monkeypatch.context() as m:
+            m.setattr(module, "_write_atomic", slow_write)
+            run(first)
+        assert other.ident is not None, "没停在写日程之前，这一轮什么都没测到"
+        other.join(timeout=10)
+        assert not other.is_alive()
+
+        rows = day_rows(p)  # 顺带确认 JSON 是完整的
+        assert added in rows, f"{first} 先到：加的那一行丢了"
+        assert sum("加了「撤销时加的」" in line for line in notes(p)) == 1
+        if first == "undo":
+            assert not errors, errors
+            assert rows == sorted([*ROWS, added], key=lambda r: r[0])
+        else:
+            assert list(errors) == ["undo"] and isinstance(errors["undo"], Conflict), errors
+            assert rows == sorted([*after, added], key=lambda r: r[0])

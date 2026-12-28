@@ -144,21 +144,26 @@ def _scan(text: str) -> tuple[list[dict], list[str], list[str]]:
     return weeks, stray, dup
 
 
-def toggle(cfg, sid: str, day: date) -> bool:
-    """wf/iv 步打勾或取消；返回之后是不是打了勾。不是路线里的 wf/iv 步抛 KeyError。"""
-    try:
-        weeks = _scan(path(cfg).read_text(encoding="utf-8-sig"))[0]
-    except FileNotFoundError:
-        weeks = []
-    if not any(s["id"] == sid and s["kind"] in ("wf", "iv") for w in weeks for s in w["steps"]):
-        raise KeyError(sid)
-    d = _checks(cfg, strict=True)
-    on = sid not in d
-    d.pop(sid, None)
-    if on:
-        d[sid] = day.isoformat()
-    _write_atomic(checks_path(cfg), json.dumps(d, ensure_ascii=False, indent=1), False)
-    return on
+def toggle(cfg, sid: str, day: date, done: bool | None = None) -> bool:
+    """wf/iv 步打勾或取消；给了 done 就设成那个值（已经是就不写文件），不给就切换。返回之后是不是打了勾。不是路线里的 wf/iv 步抛 KeyError。"""
+    if done is not None and not isinstance(done, bool):
+        raise TypeError("done 必须是布尔值")
+    with _LOCK:
+        try:
+            weeks = _scan(path(cfg).read_text(encoding="utf-8-sig"))[0]
+        except FileNotFoundError:
+            weeks = []
+        if not any(s["id"] == sid and s["kind"] in ("wf", "iv") for w in weeks for s in w["steps"]):
+            raise KeyError(sid)
+        d = _checks(cfg, strict=True)
+        was = sid in d
+        on = (not was) if done is None else done
+        if on != was:
+            d.pop(sid, None)
+            if on:
+                d[sid] = day.isoformat()
+            _write_atomic(checks_path(cfg), json.dumps(d, ensure_ascii=False, indent=1), False)
+        return on
 
 
 def _empty(error: str) -> dict:

@@ -631,3 +631,78 @@ def test_all_manual_day_with_a_video_next_still_has_its_link(world):
     assert {s["kind"] for s in out["today"]} == {"wf", "iv"} and out["next"]["video_url"] == out["today"][0]["video_url"] == url
     checks(c, {"v1": "2026-11-30"})
     assert route.open_day(c, [], MON)["today"][0]["video_url"] == url
+
+
+def test_check_api_explicit_done_idempotent_and_validation(world, monkeypatch):
+    from fastapi.testclient import TestClient
+    from workbench import api
+
+    c, _, _, write = world
+    write(NOTE)
+    monkeypatch.setattr(api, "load_config", lambda: c)
+    t = TestClient(api.app)
+
+    # done:false 对没打的不报错，也不写文件
+    r0 = t.post("/api/route/check/w1-read", json={"done": False})
+    assert r0.status_code == 200 and r0.json() == {"id": "w1-read", "done": False}
+    assert not route.checks_path(c).exists()
+
+    # done:true 连发两次仍是打上，第二次不重写文件
+    r1 = t.post("/api/route/check/w1-read", json={"done": True})
+    assert r1.status_code == 200 and r1.json() == {"id": "w1-read", "done": True}
+    raw1 = route.checks_path(c).read_bytes()
+    writes = []
+    real_write = route._write_atomic
+    monkeypatch.setattr(route, "_write_atomic", lambda *a, **k: (writes.append(a), real_write(*a, **k)))
+    r2 = t.post("/api/route/check/w1-read", json={"done": True})
+    assert r2.status_code == 200 and r2.json() == {"id": "w1-read", "done": True}
+    assert writes == [] and route.checks_path(c).read_bytes() == raw1
+
+    # done:false 去掉勾
+    r3 = t.post("/api/route/check/w1-read", json={"done": False})
+    assert r3.status_code == 200 and r3.json() == {"id": "w1-read", "done": False}
+
+    # 不带值连发两次回到原样
+    assert t.post("/api/route/check/w1-read").json() == {"id": "w1-read", "done": True}
+    assert t.post("/api/route/check/w1-read").json() == {"id": "w1-read", "done": False}
+
+    # 坏值 422 且文件没变
+    before = route.checks_path(c).read_bytes()
+    for bad in ("true", "false", "yes", 1, 0, [], {}):
+        rb = t.post("/api/route/check/w1-read", json={"done": bad})
+        assert rb.status_code == 422, f"bad={bad!r} 应返回 422，实际 {rb.status_code}"
+    assert route.checks_path(c).read_bytes() == before
+
+    # 404 和 503 不变
+    assert t.post("/api/route/check/py01", json={"done": True}).status_code == 404
+    checks(c, "{坏")
+    assert t.post("/api/route/check/w1-read", json={"done": True}).status_code == 503
+    assert route.checks_path(c).read_text(encoding="utf-8") == "{坏"
+
+
+def test_toggle_concurrent_different_steps_all_saved(world):
+    import threading
+
+    c, _, _, write = world
+    sids = [f"s{i}" for i in range(10)]
+    write("## 第1周 ｜ 甲 ｜ 2026-11-30\n" + "\n".join(f"- wf:{s} 步{s}（15）" for s in sids) + "\n")
+    for r in range(5):
+        route.checks_path(c).unlink(missing_ok=True)
+        barrier = threading.Barrier(len(sids))
+        errors = []
+
+        def worker(sid):
+            try:
+                barrier.wait(timeout=5)
+                route.toggle(c, sid, MON, done=True)
+            except BaseException as e:
+                errors.append(e)
+
+        ts = [threading.Thread(target=worker, args=(sid,)) for sid in sids]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(timeout=10)
+        assert not errors, f"第 {r} 轮报错：{errors}"
+        saved_d = json.loads(route.checks_path(c).read_text(encoding="utf-8"))
+        assert set(sids).issubset(saved_d.keys()), f"第 {r} 轮丢失：{set(sids) - set(saved_d.keys())}"

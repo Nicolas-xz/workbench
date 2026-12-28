@@ -91,3 +91,116 @@ def test_note_failure_does_not_make_edit_look_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(se, "_note", locked)
     out = edit(p, {"op": "add", "day": "2026-11-24", "start": "11:00", "end": "12:00", "title": "跑步"}, T)
     assert out["note"] and any(r[2] == "跑步" for r in rows(p, "2026-11-24"))
+
+
+def test_concurrent_20_adds_keep_all_rows_and_notes(tmp_path):
+    import threading
+
+    p = make(tmp_path)
+    n = 20
+    barrier = threading.Barrier(n)
+    errors = []
+
+    def worker(i):
+        try:
+            barrier.wait(timeout=5)
+            edit(p, {"op": "add", "day": "2026-11-23", "start": f"{i:02d}:00", "end": f"{i:02d}:30",
+                     "title": f"并发任务{i}", "kind": "flex"}, T)
+        except BaseException as e:
+            errors.append(e)
+
+    ts = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=10)
+    assert not errors, f"并发写入报错：{errors}"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    titles = {r[2] for r in data["days"]["2026-11-23"]["rows"]}
+    for i in range(n):
+        assert f"并发任务{i}" in titles
+    notes = (tmp_path / "给日程助手的话.md").read_text(encoding="utf-8")
+    assert notes.count("工作台改动") == n
+
+
+def test_concurrent_update_delete_add_20_rounds(tmp_path):
+    import threading
+
+    for round_i in range(20):
+        d = tmp_path / f"r{round_i}"
+        d.mkdir()
+        p = make(d)
+        edit(p, {"op": "add", "day": "2026-11-23", "start": "16:00", "end": "17:00",
+                 "title": "待删除事项", "kind": "flex"}, T)
+        (d / "给日程助手的话.md").write_text("# 给日程助手的话\n", encoding="utf-8")
+
+        barrier = threading.Barrier(3)
+        errors = []
+        ops = [
+            {"op": "update", "day": "2026-11-23", "start": "14:00", "title": "复习 概率论",
+             "new_title": "复习 概率论 第二轮"},
+            {"op": "delete", "day": "2026-11-23", "start": "16:00", "title": "待删除事项"},
+            {"op": "add", "day": "2026-11-23", "start": "18:00", "end": "19:00",
+             "title": "新增跑步", "kind": "must"},
+        ]
+
+        def worker(op):
+            try:
+                barrier.wait(timeout=5)
+                edit(p, op, T)
+            except BaseException as e:
+                errors.append(e)
+
+        ts = [threading.Thread(target=worker, args=(op,)) for op in ops]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(timeout=10)
+        assert not errors, f"第 {round_i} 轮报错：{errors}"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        titles = {r[2] for r in data["days"]["2026-11-23"]["rows"]}
+        assert "复习 概率论 第二轮" in titles
+        assert "待删除事项" not in titles
+        assert "新增跑步" in titles
+        assert "CM 操作系统" in titles and "睡觉" in titles
+        notes = (d / "给日程助手的话.md").read_text(encoding="utf-8")
+        assert notes.count("工作台改动") == 3
+
+
+def test_concurrent_edit_and_dayflow_replan_keep_both(tmp_path):
+    import threading
+    from workbench.dayflow import replan
+
+    for round_i in range(10):
+        d = tmp_path / f"mix{round_i}"
+        d.mkdir()
+        p = make(d)
+        u = d / "undo.json"
+        barrier = threading.Barrier(2)
+        errors = []
+
+        def do_edit():
+            try:
+                barrier.wait(timeout=5)
+                edit(p, {"op": "add", "day": "2026-11-24", "start": "11:00", "end": "12:00",
+                         "title": "次日新增", "kind": "flex"}, T)
+            except BaseException as e:
+                errors.append(e)
+
+        def do_replan():
+            try:
+                barrier.wait(timeout=5)
+                replan(p, day="2026-11-23",
+                       ops=[{"op": "add", "start": "17:00", "end": "18:00", "title": "今日重排", "kind": "flex"}],
+                       undo_path=u, today=T)
+            except BaseException as e:
+                errors.append(e)
+
+        t1, t2 = threading.Thread(target=do_edit), threading.Thread(target=do_replan)
+        t1.start(); t2.start()
+        t1.join(timeout=10); t2.join(timeout=10)
+        assert not errors, f"第 {round_i} 轮报错：{errors}"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        assert any(r[2] == "次日新增" for r in data["days"]["2026-11-24"]["rows"])
+        assert any(r[2] == "今日重排" for r in data["days"]["2026-11-23"]["rows"])
+        assert (d / "给日程助手的话.md").read_text(encoding="utf-8").count("工作台改动") == 2

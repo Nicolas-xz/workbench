@@ -18,7 +18,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from typing import Literal
 
 import anthropic
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 import threading
 
@@ -571,12 +571,16 @@ def api_route():
         raise HTTPException(503, "路线笔记暂时读不了（可能 Obsidian 正占着），等一下再试")
 
 
+class RouteCheckBody(BaseModel):
+    done: StrictBool | None = None
+
+
 @app.post("/api/route/check/{sid}")
-def api_route_check(sid: str):
-    """路线里 wf/iv 这类没有别处记录的步骤，手动打勾/取消"""
+def api_route_check(sid: str, body: RouteCheckBody | None = None):
+    """路线里 wf/iv 这类没有别处记录的步骤，手动打勾/取消；给了 done 就设成那个值，不给就切换"""
     from workbench import route
     try:
-        done = route.toggle(load_config(), sid, date.today())
+        done = route.toggle(load_config(), sid, date.today(), done=body.done if body else None)
     except KeyError:
         raise HTTPException(404, "路线里没有这一步")
     except OSError:

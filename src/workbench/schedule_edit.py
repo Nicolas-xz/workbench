@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -12,6 +13,7 @@ NOTES = "给日程助手的话.md"
 KINDS = {"class", "must", "proj", "flex", "life"}
 HM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 WD = "一二三四五六日"
+_LOCK = threading.Lock()  # 同一进程里 edit / dayflow 共用这一把锁，避免读改写互相覆盖
 
 
 class Conflict(Exception):
@@ -140,17 +142,18 @@ def edit(schedule_json: Path, op: dict, today: date | None = None) -> dict:
     返回改完后的那一天 {"rows", "note", "old", "new"}（没变化时只有 rows）。"""
     today = today or date.today()
     p = Path(schedule_json)
-    raw = p.read_bytes()
-    data = json.loads(raw.decode("utf-8-sig"))
-    days = data["days"]
-    line, out_day, old, new = apply(days, op)
-    if not line:
-        return {"rows": days[out_day]["rows"]}
-    if p.read_bytes() != raw:  # 读完以后文件又被改了（比如清晨的导出）：不硬写
-        raise Conflict("日程刚被改过，请刷新后再试")
-    _write_atomic(p, json.dumps(data, ensure_ascii=False, indent=1), raw.startswith(b"\xef\xbb\xbf"))
-    try:
-        _note(p, line, today)
-    except (OSError, ValueError):  # 日程已经写好了：备注写不进去不能报「写不了」，不然用户再点一次就多一行
-        pass
-    return {"rows": days[out_day]["rows"], "note": line, "old": old, "new": new}
+    with _LOCK:
+        raw = p.read_bytes()
+        data = json.loads(raw.decode("utf-8-sig"))
+        days = data["days"]
+        line, out_day, old, new = apply(days, op)
+        if not line:
+            return {"rows": days[out_day]["rows"]}
+        if p.read_bytes() != raw:  # 读完以后文件又被改了（比如清晨的导出）：不硬写
+            raise Conflict("日程刚被改过，请刷新后再试")
+        _write_atomic(p, json.dumps(data, ensure_ascii=False, indent=1), raw.startswith(b"\xef\xbb\xbf"))
+        try:
+            _note(p, line, today)
+        except (OSError, ValueError):  # 日程已经写好了：备注写不进去不能报「写不了」，不然用户再点一次就多一行
+            pass
+        return {"rows": days[out_day]["rows"], "note": line, "old": old, "new": new}

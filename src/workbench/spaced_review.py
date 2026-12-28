@@ -7,6 +7,7 @@
 import hashlib
 import json
 import re
+import threading
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from workbench.config import load_config
 from workbench.schedule_edit import _write_atomic
 
 INTERVALS = [1, 3, 7, 14, 30]
+_LOCK = threading.Lock()  # 同一进程里同时给多张卡评分时排队，避免读改写互相覆盖
 _MARKER = re.compile(r"<!--\s*(lesson|code):([A-Za-z0-9_-]+)\s*-->")
 _HEAD = re.compile(r"^###\s*(\d{4}-\d{2}-\d{2})\s*·\s*(.+?)\s*·\s*(.+)$")
 _MISS = re.compile(r"^\s*-\s*(.+?)\s*——\s*我选了「(.*?)」，对的是「(.*?)」\s*$")
@@ -219,17 +221,42 @@ def grade(item_id: str, ok: bool, cfg=None, today: date | None = None) -> dict:
     today = today or date.today()
     if not item_id or not item_id.startswith("sr_"):
         raise ValueError("无效的回测卡 ID")
-    st = _load_state(cfg)
-    cur = st.get(item_id) or {"stage": -1, "streak": 0}
-    if ok:
-        stage = min(int(cur.get("stage", -1)) + 1, len(INTERVALS) - 1)
-        days = INTERVALS[stage]
-        streak = int(cur.get("streak", 0)) + 1
-    else:
-        stage = 0
-        days = 1
-        streak = 0
-    nxt = (today + timedelta(days=days)).isoformat()
-    st[item_id] = {"stage": stage, "streak": streak, "due": nxt, "last": today.isoformat()}
-    _write_atomic(state_path(cfg), json.dumps(st, ensure_ascii=False, indent=1), False)
-    return {"ok": True, "id": item_id, "stage": stage, "streak": streak, "days": days, "next_due": nxt}
+    today_s = today.isoformat()
+    with _LOCK:
+        st = _load_state(cfg)
+        raw_cur = st.get(item_id)
+        cur = raw_cur if isinstance(raw_cur, dict) else {"stage": -1, "streak": 0}
+        last = cur.get("last")
+        last_dt = None
+        if isinstance(last, str):
+            try:
+                last_dt = date.fromisoformat(last)
+            except ValueError:
+                last_dt = None
+        if last_dt == today:
+            raw_stage, raw_streak = cur.get("stage", 0), cur.get("streak", 0)
+            stage = raw_stage if isinstance(raw_stage, int) and not isinstance(raw_stage, bool) else 0
+            streak = raw_streak if isinstance(raw_streak, int) and not isinstance(raw_streak, bool) else 0
+            nxt = cur.get("due")
+            try:
+                due_dt = date.fromisoformat(nxt) if isinstance(nxt, str) else None
+            except ValueError:
+                due_dt = None
+            if due_dt is not None:
+                days = (due_dt - today).days
+            else:
+                days = INTERVALS[max(0, min(stage, len(INTERVALS) - 1))]
+                nxt = (today + timedelta(days=days)).isoformat()
+            return {"ok": True, "id": item_id, "stage": stage, "streak": streak, "days": days, "next_due": nxt}
+        if ok:
+            stage = min(int(cur.get("stage", -1)) + 1, len(INTERVALS) - 1)
+            days = INTERVALS[stage]
+            streak = int(cur.get("streak", 0)) + 1
+        else:
+            stage = 0
+            days = 1
+            streak = 0
+        nxt = (today + timedelta(days=days)).isoformat()
+        st[item_id] = {"stage": stage, "streak": streak, "due": nxt, "last": today_s}
+        _write_atomic(state_path(cfg), json.dumps(st, ensure_ascii=False, indent=1), False)
+        return {"ok": True, "id": item_id, "stage": stage, "streak": streak, "days": days, "next_due": nxt}

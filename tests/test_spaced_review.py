@@ -95,3 +95,75 @@ def test_code_cards_and_peeked_labs_are_dropped_before_the_limit(tmp_path):
     spaced_review.grade(q["cards"][0]["id"], True, cfg, today=date(2026, 12, 2))
     assert json.loads(spaced_review.state_path(cfg).read_text(encoding="utf-8")).items() >= old.items()
     assert (tmp_path / "practice-peek.json").read_text(encoding="utf-8") == '{"py02-3": "2026-11-28"}'
+
+
+def test_grade_same_day_is_idempotent_and_keeps_first_result(tmp_path):
+    cfg = Config(tmp_path / "s.json", tmp_path / "m.html", tmp_path / "c", tmp_path / "w.db", "V")
+    d1, d2 = date(2026, 12, 2), date(2026, 12, 3)
+
+    c1 = "sr_lesson_p1_aaaa1111"
+    g1 = spaced_review.grade(c1, True, cfg, today=d1)
+    assert g1 == {"ok": True, "id": c1, "stage": 0, "streak": 1, "days": 1, "next_due": "2026-12-03"}
+    raw1 = spaced_review.state_path(cfg).read_bytes()
+    # 同一天记第二次、第三次：文件逐字节不变，返回完全相同
+    assert spaced_review.grade(c1, True, cfg, today=d1) == g1
+    assert spaced_review.grade(c1, True, cfg, today=d1) == g1
+    assert spaced_review.state_path(cfg).read_bytes() == raw1
+
+    # 第二天再记照常升级
+    g2 = spaced_review.grade(c1, True, cfg, today=d2)
+    assert g2 == {"ok": True, "id": c1, "stage": 1, "streak": 2, "days": 3, "next_due": "2026-12-06"}
+    raw2 = spaced_review.state_path(cfg).read_bytes()
+    assert spaced_review.grade(c1, False, cfg, today=d2) == g2
+    assert spaced_review.state_path(cfg).read_bytes() == raw2
+
+    # 第一次错、第二次对：仍是错的那次
+    c2 = "sr_lesson_p2_bbbb2222"
+    gf = spaced_review.grade(c2, False, cfg, today=d1)
+    assert gf == {"ok": True, "id": c2, "stage": 0, "streak": 0, "days": 1, "next_due": "2026-12-03"}
+    raw_f = spaced_review.state_path(cfg).read_bytes()
+    assert spaced_review.grade(c2, True, cfg, today=d1) == gf
+    assert spaced_review.state_path(cfg).read_bytes() == raw_f
+
+
+def test_grade_missing_or_bad_last_does_not_error(tmp_path):
+    cfg = Config(tmp_path / "s.json", tmp_path / "m.html", tmp_path / "c", tmp_path / "w.db", "V")
+    today = date(2026, 12, 2)
+    cases = {
+        "sr_lesson_m_00000001": {"stage": 0, "streak": 1, "due": "2026-12-03"},
+        "sr_lesson_m_00000002": {"stage": 0, "streak": 1, "due": "2026-12-03", "last": None},
+        "sr_lesson_m_00000003": {"stage": 0, "streak": 1, "due": "2026-12-03", "last": "not-a-date"},
+        "sr_lesson_m_00000004": {"stage": 0, "streak": 1, "due": "2026-12-03", "last": 20261202},
+    }
+    spaced_review.state_path(cfg).write_text(json.dumps(cases), encoding="utf-8")
+    for cid in cases:
+        res = spaced_review.grade(cid, True, cfg, today=today)
+        assert res["stage"] == 1 and res["days"] == 3 and res["next_due"] == "2026-12-05"
+
+
+def test_grade_concurrent_10_cards_all_persisted(tmp_path):
+    import threading
+
+    for r in range(5):
+        cfg = Config(tmp_path / f"s{r}.json", tmp_path / f"m{r}.html", tmp_path / f"c{r}",
+                     tmp_path / f"w{r}.db", "V")
+        today = date(2026, 12, 2)
+        cids = [f"sr_lesson_p{i}_0000000{i}" for i in range(10)]
+        barrier = threading.Barrier(len(cids))
+        errors = []
+
+        def worker(cid):
+            try:
+                barrier.wait(timeout=5)
+                spaced_review.grade(cid, True, cfg, today=today)
+            except BaseException as e:
+                errors.append(e)
+
+        ts = [threading.Thread(target=worker, args=(cid,)) for cid in cids]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(timeout=10)
+        assert not errors, f"第 {r} 轮报错：{errors}"
+        st = json.loads(spaced_review.state_path(cfg).read_text(encoding="utf-8"))
+        assert set(cids).issubset(st.keys()), f"第 {r} 轮丢失卡片：{set(cids) - set(st.keys())}"
