@@ -31,6 +31,14 @@ try {
   const nexts = () => ev("document.querySelectorAll('.gp-body .m.next').length"); // 人体图上描了边的「接下来要练的」
   const plan = date => ev(`import('/plan.js').then(async m => (await m.kit({getWeek:()=>({days:[]})}).actions().more({date:'${date}'},['','','健身'])).map(e=>e.textContent).join(''))`);
   const coachBtns = async () => (await flat(BOX + ' button')).split('|').filter(t => /就这样|回到原计划/.test(t)).join('|');
+  // 上一页的锁还没放开时，训练页先写「在另一个标签页开着」，拿到锁自己接上：最多等 3 秒
+  const locked = async key => {
+    const TAKEN = `document.querySelector('.gy-hero')?.textContent.includes('训练页已在另一个标签页开着')`;
+    if (!await ev(TAKEN)) return;
+    const t0 = Date.now();
+    await until(`!${TAKEN} && ${READY}`, `${key} 训练页等了 3000ms 还写在另一个标签页开着`, 3000);
+    console.log(key, '训练页等锁放开', Date.now() - t0, 'ms');
+  };
   const openCoach = async () => { await tap('跟教练说'); await until(`document.querySelector('${BOX} textarea')`); };
   const shut = async () => { await ev(`document.querySelector('${BOX}').close()`); await until(`!document.querySelector('${BOX}') && !history.state?.gy`); }; // 关上后页面自己后退一步，没退完就跳走会被它顶掉
   // 今天那格在新健身页上怎么念（周几，练什么或停练，记了几组，教练改没改过）
@@ -122,6 +130,7 @@ try {
       await shot('home-' + key);
       await click('.hm-gym a[href="#/gym/train"]');
       await until(`${READY} && location.hash === '${at}'`);
+      await locked(key);
       console.log(await flat('.gy-hero'));
       check(key + ' 训练页', await text('.gy-hero h2'), head);
       if (key === 'stopped') await shot('train');
@@ -130,6 +139,7 @@ try {
     }
     if (key === 'pain') {
       await gym('#/gym/train');
+      await locked(key);
       const x = nx.pairs.flatMap(p => [p.a, p.b]).find(x => x?.stopped);
       await ev(`document.querySelector('.gy-reel button[data-f="${x.id}"]').click()`);
       await until("document.querySelector('.gy-hero .gy-big.word')");
@@ -242,6 +252,14 @@ try {
   await tap('完成这一轮', SHEET);
   await until(`document.querySelector('${SHEET} .quiz > .q')?.innerText.includes('做完了')`);
   check('卡壳不算稳过', await flat(SHEET + ' .quiz > .q'), '这一轮做完了，1 张里稳过 0 张');
+  // 同一天记第二次：这回点了卡壳，回来的还是第一次的「稳过」，页面照后端的写
+  r.api[due] = data.due;
+  await learn();
+  await ev(`{ const f = window.fetch; window.fetch = (url, opt) => String(url).startsWith('${due}/grade') ? Promise.resolve(Response.json(${JSON.stringify(data.again)})) : f(url,opt); }`);
+  await answer('卡壳了，明天再问');
+  r.api[due] = data.empty;
+  await until(`document.querySelector('${SHEET} .verdict')`);
+  check('记第二次的回话', await flat(SHEET + ' .verdict'), '这张今天记过一次，按第一次的算：稳过，1 天后（12 月 1 日）再问');
   r.api[due] = data.many;
   await learn();
   check('超过六题', (await flat(CARD + 'due')).startsWith('要回头看 今天 6 张，后面还有 2 张'), true);
