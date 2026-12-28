@@ -345,7 +345,7 @@ export async function startRadarServer() {
     }
     if (p === '/api/radar/domains') {
       st.reads++;
-      await wait(st.delay);
+      await wait(st.has('slowlist') ? 700 : st.delay);
       if (st.broken) { st.broken = false; return json({ detail: '前沿读不到，可能是服务没开' }, 503); }
       if (st.badDomains) return json({ date: st.todayDate, domains: null });
       const day = u.searchParams.get('day');
@@ -389,7 +389,7 @@ export async function startRadarServer() {
     }
     const itemMatch = p.match(/^\/api\/radar\/items\/(.+)$/);
     if (itemMatch) {
-      await wait(st.delay);
+      await wait(st.has('slowitem') ? 700 : st.has('slowlist') ? 300 : st.delay);
       if (st.failItem) return json({ detail: '读不到' }, 500);
       if (st.goneItem) return json({ detail: '找不到条目' }, 404);
       const id = itemMatch[1];

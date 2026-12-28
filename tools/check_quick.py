@@ -3,7 +3,7 @@
 步骤都从 tools/check.py 拿，这里只管挑和分份：
   跑    Python 和网页脚本的语法、不开浏览器的 node 测试、普通 pytest（分 3 份同时跑）、doctor（有 data/config.json 才跑）
   挑着跑  慢测试 SLOW：这次改动牵涉到才跑
-  不跑   浏览器测试（pytest 标了 browser 的、node 里用到 browser_helper 的）、端到端测试、一屏检查、功能清单检查
+  不跑   浏览器测试（pytest 标了 browser 的、node 里自己或经别的文件用到 browser_helper 的）、端到端测试、一屏检查、功能清单检查
 跳过的、认不出对应测试的，都打印出来。
 
 退出码：0 跑了的全过；1 至少一步没过（含超时）；64 参数不对，没查；75 排队等到上限也没轮到，没查，不算过也不算没过（见 tools/check_slot.py）。

@@ -380,8 +380,20 @@ def split_pytest(root: str) -> tuple[list[str], list[str], list[tuple[str, list[
 
 
 def opens_browser(test_file: str) -> bool:
-    with open(test_file, encoding="utf-8") as fh:
-        return bool(re.search(r"browser_helper|findBrowser|msedge|chrome\.exe", fh.read()))
+    """它自己，或它一层层引到的 .mjs（tests/、tools/ 里的；网页脚本都是 .js，不追）用到浏览器就算。
+    写成字符串的相对路径都当引到：认多了只是慢一点，认漏了会几个浏览器同时开。"""
+    seen, todo = set(), [os.path.normpath(test_file)]
+    while todo:
+        path = todo.pop()
+        if path in seen or not os.path.exists(path):
+            continue
+        seen.add(path)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        if re.search(r"browser_helper|findBrowser|msedge|chrome\.exe", text):
+            return True
+        todo += [os.path.normpath(os.path.join(os.path.dirname(path), p)) for p in re.findall(r"""['"`](\.{1,2}/[^'"`\n]+\.mjs)['"`]""", text)]
+    return False
 
 
 def split_steps(root: str) -> tuple[list[tuple[str, list[str]]], list[tuple[str, list[str]]]]:

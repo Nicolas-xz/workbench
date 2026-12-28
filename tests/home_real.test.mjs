@@ -16,7 +16,7 @@ const text = s => r.ev(`document.querySelector(${JSON.stringify(s)})?.innerText 
 const click = async s => { assert.ok(await r.ev(`(e=>e&&(e.click(),true))(document.querySelector(${JSON.stringify(s)}))`), `没有 ${s}`); };
 const seen = s => r.ev(`!!document.querySelector(${JSON.stringify(s)})?.checkVisibility()`);
 const posted = async n => { for (let i = 0; i < 120 && r.posts.length < n; i++) await new Promise(k => setTimeout(k, 25)); assert.ok(r.posts.length >= n, `等不到第 ${n} 个写请求`); }; // 界面先变，请求随后才到
-const T = (name, fn, opt = {}) => test(name, { timeout: 30_000, ...opt }, async () => { r.reset(); await fn(); });
+const T = (name, fn, opt = {}) => test(name, { timeout: 30_000, ...opt }, async t => { r.reset(); await fn(t); });
 const home = async (opt, size = PC) => { await r.open(size, opt); assert.deepEqual(await r.ev('__errs'), []); };
 
 T('本周大事和新闻入口没了，也不再请求 /api/weekly', async () => {
@@ -562,11 +562,12 @@ for (const [where, hash] of [['首页', ''], ['前沿页', '#/radar']]) {
   const again = () => r.ev(`[...document.querySelectorAll('${LAYER} .read button')].find(b=>/再试一次/.test(b.textContent)).click()`);
   const acts = () => r.ev(`[...document.querySelectorAll('${LAYER} :is([data-act=read],.acts button)')].map(b=>b.textContent)`);
   // 点开头条，单条的读全扣住；deep：列表说有没有深拆
-  const opened = async deep => {
+  const opened = async (deep, size) => {
     const a = item('creator-1');
     Object.assign(a, { has_deep_dive: deep, is_read: true });
-    await home({ hash });
-    await r.ev(`${HOLD};window.g=hold(READS)`);
+    await home({ hash }, size);
+    await r.ev(`${HOLD};window.g=hold(READS);window.__first=new Promise(ok=>(function f(){document.querySelector('${LAYER}[open] [data-act=close]')?ok(mid('close')):requestAnimationFrame(f)})());
+      window.mid=act=>{const b=document.querySelector('${LAYER} [data-act='+act+']').getBoundingClientRect();return [b.left+b.width/2,b.top+b.height/2].map(v=>Math.round(v*10)/10)};void 0`);
     await click(hash ? '.pg-radar .lead[data-id]' : '.hm-radar .k-lead');
     await r.until(`document.querySelector('${LAYER}[open]')?.dataset.now==='creator-1'`, '讲解层');
     return a;
@@ -577,13 +578,72 @@ for (const [where, hash] of [['首页', ''], ['前沿页', '#/radar']]) {
     nudge();
     await r.until(`document.querySelector('${LAYER} .sheet-h span').textContent===''`, '列表里没有了');
   };
-  const L = (name, fn) => T(`讲解层（${where}）：${name}`, async () => {
+  const motion = value => r.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] }); // 测试台默认减少动效
+  const L = (name, fn, after) => T(`讲解层（${where}）：${name}`, async t => {
+    if (after) t.after(after);
     radarList().date = '2026-03-06';
     r.api['/api/radar/days'] = { today: '2026-03-06', latest: '2026-03-06', days: [{ day: '2026-03-06', total: 21, unread: 21 }] };
     await fn();
-    assert.equal(await r.ev(`g.open===0&&/正在读/.test(document.querySelector('${LAYER}').innerText)`), false, '没有在途请求还写着正在读');
+    assert.equal(await r.ev(`g.open===0&&/正在读/.test(document.querySelector('${LAYER}')?.innerText)`), false, '没有在途请求还写着正在读');
     assert.deepEqual(await r.ev('__errs'), []);
   });
+  const mouse = (type, [x, y]) => r.cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  const shutGone = what => r.until(`!document.querySelector('${LAYER}')`, what, 1500);
+  // 按下和松开之间换新：标题栏（标看过那一下）、整张重画（后台刷新换了说明）
+  const SWAP = {
+    标题栏换新: async () => {
+      await click(`${LAYER} [data-act=read]`);
+      await r.until(`/标成看过/.test(document.querySelector('${LAYER} [data-act=read]').innerText)`, '标题栏换了');
+    },
+    整张重画: async () => {
+      item('creator-1').one_liner = '后台刚换上的一句';
+      nudge();
+      await says(/后台刚换上的一句/);
+    },
+  };
+  for (const [how, swap] of Object.entries(SWAP)) for (const [act, name] of [['close', '关上'], ['save', '收进选题库']]) {
+    L(`按住「${name}」时${how}，松开照样算数，焦点还在它上面`, async () => {
+      item('creator-1').saved_to_topic = false;
+      await opened(true);
+      await r.ev("g.free('real')");
+      await says(/讲它解决什么麻烦/);
+      await r.ev(`Promise.all(document.querySelector('${LAYER}').getAnimations().map(a=>a.finished)).then(()=>{window.b=document.querySelector('${LAYER} [data-act=${act}]')})`);
+      const at = await r.ev(`mid('${act}')`);
+      await mouse('mousePressed', at);
+      assert.equal(await r.ev('document.activeElement===b'), true, '先得真按在它上面');
+      await swap();
+      assert.deepEqual(await r.ev(`[b.isConnected,document.querySelector('${LAYER} [data-act=${act}]')===b,document.activeElement===b]`), [true, true, true], '还在页面里、还是同一个、焦点还在');
+      assert.deepEqual(await r.ev(`mid('${act}')`), at, '没挪地方');
+      await mouse('mouseReleased', at);
+      if (act === 'close') return shutGone('松开就关上');
+      await r.until(`/已收进选题库/.test(document.querySelector('${LAYER} .acts').innerText)`, '收进去了', 1500);
+      assert.deepEqual(r.posts.filter(([, b]) => 'saved_to_topic' in b), [['/api/radar/items/creator-1/state', { saved_to_topic: true }]]);
+    });
+  }
+  L('按住「收进选题库」时翻到下一条，松开不会存到下一条上', async () => {
+    await opened(false);
+    const at = await r.ev("mid('save')");
+    await mouse('mousePressed', at);
+    await r.ev(`document.querySelector('${LAYER}').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}))`);
+    await r.until(`document.querySelector('${LAYER}').dataset.now!=='creator-1'`, '翻过去了');
+    await mouse('mouseReleased', at);
+    await r.ev('new Promise(k=>setTimeout(k,300))');
+    assert.deepEqual(r.posts.filter(([, b]) => 'saved_to_topic' in b), []);
+    await r.ev("while(g.open)g.free('real')");
+  });
+  // 入场上滑 12px 是有意留的：第一帧就按下、滑完再松开，也要关得掉
+  for (const size of [PC, PHONE]) L(`平常动效下，层一出现就按「关上」、滑完再松开，关得掉（${size.join('×')}）`, async () => {
+    await motion('no-preference');
+    await opened(true, size);
+    const at = await r.ev('__first');
+    await mouse('mousePressed', at);
+    await r.ev(`Promise.all(document.querySelector('${LAYER}').getAnimations().map(a=>a.finished)).then(()=>0)`);
+    const slid = at[1] - (await r.ev("mid('close')"))[1];
+    assert.ok(slid > 1 && slid <= 12.5, `第一帧到滑完差 ${slid}px，应当正在上滑`);
+    await mouse('mouseReleased', at);
+    await shutGone('松开就关上');
+    await r.ev("g.free('real')");
+  }, () => motion('reduce'));
   L('一直不回：到点写没读到，「再试一次」能读出来；写也一样有时限', async () => {
     const a = item('creator-1');
     a.saved_to_topic = false;

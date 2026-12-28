@@ -299,7 +299,7 @@ let savedWeekBack = 0;
 function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true, only = () => false, today = () => true, under = () => '', turn, leave, changed }) {
   // 写什么只看三样：列表里那条、手里读到的（full：ok / gone / bad）、这会儿在不在读（asking）
   const full = new Map(), busy = new Set(), asking = new Set();
-  let dialog = null, now = null, say, timer, deepBox, linkBox, deepKey, barKey, bodyKey, seen = null, saves = 0;
+  let dialog = null, now = null, say, shut, timer, deepBox, linkBox, deepKey, barKey, bodyKey, seen = null, saves = 0;
   // 读的时候从列表里撤了：先留着屏幕上那份，读完再定
   const item = id => find(id) || full.get(id)?.item || (asking.has(id) && seen?.id === id ? seen : undefined);
   // 没在读又没结论也算没读到，总给一个「再试一次」；none：读的时候还没说有深拆，现在说有了，那次的结论不作数
@@ -460,28 +460,37 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
       links.map(l => h('a', { class: 'k-link', href: safeUrl(l.url), target: '_blank', rel: 'noreferrer' }, h('span', null, l.label || l.url), icon('up'))))] : []));
   }
 
+  // 一排里没变的不离开页面：按下和松开之间换掉，浏览器就不算点在它上面（先摘下再放回也不算）
+  function fill(box, ...next) {
+    const old = [...box.children], stay = next.filter(Boolean).map(e => old.find(x => x === e || x.isEqualNode(e)) || e);
+    for (const x of old) if (!stay.includes(x)) x.remove();
+    stay.forEach((e, i) => { if (box.children[i] !== e) box.insertBefore(e, box.children[i] || null); });
+  }
+
   function bar() {
     const o = seen = item(now), url = safeUrl(o.url), xs = list(), at = xs.indexOf(now), loc = where(o) || '';
     const key = [now, loc, at, xs.length, only(), !!o.is_read, !!o.saved_to_topic, !!o.queued_for_deep_dive, !!o.has_deep_dive, url].join();
     if (key === barKey) return;
     barKey = key;
     const act = dialog.contains(document.activeElement) && document.activeElement.dataset.act;
-    const b = (name, label, ic, kind, change, said) => named(button({ label, icon: ic, kind, onClick: () => save(o, change, said) }), name);
+    const b = (name, label, ic, kind, change, said) => {
+      const e = named(button({ label, icon: ic, kind, onClick: () => save(o, change, said) }), name);
+      e.dataset.of = now; // 翻到别的条，字一样也要换：上面记着存哪条
+      return e;
+    };
     const out = url && named(button({ label: o.source === 'x' ? '看原帖' : '打开原仓库', icon: 'up', href: url }), 'out');
     if (out) { out.target = '_blank'; out.rel = 'noreferrer'; out.setAttribute('aria-label', o.source === 'x' ? '看原帖' : '打开原仓库'); }
-    q('.sheet-h').replaceChildren(
+    fill(q('.sheet-h'),
       h('span', null, loc),
       h('span', { class: 'n' }, at < 0 ? '' : `${only() ? '没看的' : ''}第 ${at + 1} 条，共 ${xs.length} 条`),
       o.is_read ? b('read', '改回没看', 'sync', 'secondary quiet', { is_read: false }, '改回没看了') : b('read', '标成看过', 'check', 'secondary quiet', { is_read: true }, '标成看过了'),
-      shutButton());
-    q('.acts').replaceChildren(...[
+      shut);
+    fill(q('.acts'),
       o.saved_to_topic ? b('save', '已收进选题库', 'check', 'secondary', { saved_to_topic: false }, '从选题库拿出来了') : b('save', '收进选题库', 'inbox', 'primary', { saved_to_topic: true }, '收进选题库了'),
       !o.has_deep_dive && (o.queued_for_deep_dive ? b('queue', '已排队', 'check', 'secondary', { queued_for_deep_dive: false }, '不排队了') : b('queue', '排队深拆', 'learn', 'secondary', { queued_for_deep_dive: true }, '排进深拆了')),
-      out,
-    ].filter(Boolean));
+      out);
     if (act && !dialog.contains(document.activeElement)) refocus(act);
   }
-  const shutButton = () => named(iconButton({ icon: 'close', label: '关上', plain: true, onClick: () => { hideTip(); leave(); } }), 'close');
 
   function body(o) {
     const meta = [o.source === 'x' && o.author_name, postedAt(o), ...extras(o)].filter(Boolean);
@@ -526,11 +535,6 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
 
   function paint() {
     const o = item(now), xs = list(), at = xs.indexOf(now);
-    const flip = (label, act, to) => {
-      const b = named(h('button', { class: `turn-b ${act}`, type: 'button', 'aria-label': label, onclick: () => step(act === 'after' ? 1 : -1) }, icon('go')), act);
-      b.disabled = !to;
-      return b;
-    };
     deepBox = h('div', { class: 'deep' });
     linkBox = h('div');
     deepKey = null;
@@ -544,15 +548,10 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     })[state(now)]();
     dialog.dataset.now = now;
     dialog.setAttribute('aria-label', o ? titleOf(o) : '前沿的一条');
-    dialog.replaceChildren(
-      flip('上一条', 'before', at > 0),
-      h('article', { class: 'sheet' },
-        h('header', { class: 'sheet-h' }, h('span', { class: 'n' }), shutButton()),
-        h('div', { class: 'read', tabindex: '-1' }, h('div', { class: 'text' }, o ? body(o) : h('div', { class: 'deep' }, lost()))),
-        say,
-        h('footer', { class: 'acts' })),
-      flip('下一条', 'after', at >= 0 && at < xs.length - 1));
-    if (o) { bar(); deep(); dialog.querySelectorAll('.art').forEach(dress); }
+    q('.turn-b.before').disabled = at <= 0;
+    q('.turn-b.after').disabled = at < 0 || at >= xs.length - 1;
+    q('.read').replaceWith(h('div', { class: 'read', tabindex: '-1' }, h('div', { class: 'text' }, o ? body(o) : h('div', { class: 'deep' }, lost()))));
+    if (o) { bar(); deep(); dialog.querySelectorAll('.art').forEach(dress); } else { fill(q('.sheet-h'), h('span', { class: 'n' }), shut); fill(q('.acts')); }
   }
 
   function step(n) {
@@ -566,12 +565,16 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     now = id;
     if (!dialog) {
       say = h('p', { class: 'say', role: 'status' });
+      shut = named(iconButton({ icon: 'close', label: '关上', plain: true, onClick: () => { hideTip(); leave(); } }), 'close');
+      const flip = (label, act, n) => named(h('button', { class: `turn-b ${act}`, type: 'button', 'aria-label': label, onclick: () => step(n) }, icon('go')), act);
       dialog = h('dialog', {
         class: 'reader',
         onclick: e => { if (e.target === dialog) leave(); },
         oncancel: e => { e.preventDefault(); leave(); },
         onkeydown: e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); },
-      });
+      }, flip('上一条', 'before', -1),
+      h('article', { class: 'sheet' }, h('header', { class: 'sheet-h' }), h('div', { class: 'read' }), say, h('footer', { class: 'acts' })),
+      flip('下一条', 'after', 1));
       host.append(dialog);
     } else tell('');
     const o = item(id);

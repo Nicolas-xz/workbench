@@ -110,9 +110,19 @@ def test_node_test_that_opens_a_browser_is_skipped_and_named(quick, repo, capsys
     assert "node shot.test.mjs" in out[-1] and "node x.test.mjs" not in out[-1]
 
 
+def _browser_files() -> set[str]:
+    """从 browser_helper 倒着找：引它的、引「引它的文件」的……和 check.py 顺着追的方向相反，互相对得上才算没漏。"""
+    files = {p.name: p.read_text(encoding="utf-8") for d in ("tests", "tools") for p in (ROOT / d).rglob("*.mjs")}
+    hit, size = {n for n, text in files.items() if "browser_helper" in text}, 0
+    while len(hit) > size:
+        size = len(hit)
+        hit |= {n for n, text in files.items() if any(f"/{h}'" in text or f'/{h}"' in text for h in hit)}
+    return hit
+
+
 def test_every_browser_test_in_this_repo_runs_in_full_and_is_named_as_skipped_here(quick, capsys):
     """认的是真仓库：以后新加的浏览器测试，整套里一定单独跑到，快速检查里一定不跑、写进跳过清单。"""
-    uses = [p for p in (ROOT / "tests").rglob("*.mjs") if "browser_helper" in p.read_text(encoding="utf-8")]
+    uses = [p for p in (ROOT / "tests").rglob("*.mjs") if p.name in _browser_files()]
     names = [f"node {p.name}" for p in uses if p.name.endswith(".test.mjs")]
     assert {"node gym_goal_form.test.mjs", "node gym_narrow.test.mjs", "node gym_coach_ui.test.mjs"} <= set(names)
     together, alone = quick.check.split_steps(str(ROOT))
@@ -127,6 +137,30 @@ def test_every_browser_test_in_this_repo_runs_in_full_and_is_named_as_skipped_he
         for t in (ROOT / "tests").glob("test_*.py"):
             text = t.read_text(encoding="utf-8")
             assert p.name.endswith(".test.mjs") or f'"{p.name}"' not in text or "@pytest.mark.browser" in text, f"{t.name} 用到 {p.name}"
+
+
+def test_browser_opened_through_shared_files_also_runs_alone(quick, tmp_path):
+    """借别的文件开浏览器的也认得出：隔几层、动态 import、两个文件互相引都行；只引网页脚本的不算。"""
+    for name, text in {
+        "tests/direct.test.mjs": "import { page } from './rig.mjs'\n", "tests/late.test.mjs": "const rig = await import('./far.mjs')\n",
+        "tests/far.mjs": "export * from './rig.mjs'\n", "tests/rig.mjs": "import './far.mjs'\nimport { launch } from '../tools/open.mjs'\n",
+        "tools/open.mjs": "import { launchHeadlessBrowser } from './browser_helper.mjs'\n",
+        "tests/loop.test.mjs": "import './a.mjs'\n", "tests/a.mjs": "import './b.mjs'\n", "tests/b.mjs": "import './a.mjs'\nimport './gone.mjs'\n",
+        "tests/web.test.mjs": "import '../web/x.js'\n", "web/x.js": "// msedge\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    opens = {p.name for p in (tmp_path / "tests").glob("*.test.mjs") if quick.check.opens_browser(str(p))}
+    assert opens == {"direct.test.mjs", "late.test.mjs"}
+
+
+def test_every_test_that_ends_up_in_a_browser_runs_alone(quick):
+    """真仓库：借架子开浏览器的也一个不漏，都在单独跑那组，不和别的同时跑。"""
+    names = {f"node {n}" for n in _browser_files() if n.endswith(".test.mjs")}
+    assert {"node gym_page.test.mjs", "node home_real.test.mjs", "node week_live.test.mjs", "node french_stage.test.mjs", "node gym_train.test.mjs"} <= names
+    together, alone = quick.check.split_steps(str(ROOT))
+    assert names - {n for n, _ in alone} == set()
+    assert names & {n for n, _ in together} == set()
 
 
 def test_unmatched_change_is_said_out_loud(quick, repo, capsys):

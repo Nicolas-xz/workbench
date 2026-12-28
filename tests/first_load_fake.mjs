@@ -53,7 +53,7 @@ export const open = async (at, stuck = {}) => {
 export const stuck = async (n = 1) => { for (const end = Date.now() + 6000; held.length < n && Date.now() < end;) await sleep(25); assert.ok(held.length >= n, '页面没来要数据'); };
 export const asked = p => ev(`__asks.filter(x=>x[0]===${JSON.stringify(p)}).length`);
 
-// 浏览器由测试文件自己开了传进来：check.py 看测试文件里有没有用到 browser_helper，用了的才一个一个跑
+// 浏览器由测试文件自己开了传进来
 export const setup = launch => {
   test.before(async () => {
     gym = await startGym();

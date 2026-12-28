@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { launchHeadlessBrowser, sleep } from '../tools/browser_helper.mjs';
-import { HOLD, NOW_ISO, TODAY, dayBefore, startRadarServer } from './radar_rig.mjs';
+import { HOLD, NOW_ISO, TODAY, dayBefore, makeState, startRadarServer } from './radar_rig.mjs';
 
 const PC = [[1920, 1080], [1440, 900], [1280, 720], [1024, 768]];
 const PHONE = [[390, 844], [375, 667]];
@@ -552,6 +552,38 @@ test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, as
       const stay = document.activeElement === by('已收进选题库', 'dialog button') && $('dialog .read').scrollTop === 260 && s1 - s0 === 1;
       return c1 && h3s[0].innerText === '和我有什么关系' && sepN === 1 && a1 && a3 && stay;
     `);
+
+    // 逐帧记「关上」在哪、那一帧是不是还在读。入场上滑 12px 是有意留的，这里按减少动效量；平常动效在 home_real.test.mjs 里用真鼠标查
+    const FRAMES = `(() => { const log = window.__frames = []; (function f() {
+      const d = document.querySelector('#app .pg-radar dialog.reader[open]'), b = d?.querySelector('[data-act=close]')?.getBoundingClientRect();
+      if (b) log.push([b.left, b.top, !!d.querySelector('.k-load')]);
+      requestAnimationFrame(f);
+    })(); })()`;
+    const frames = async (spec, id, code) => {
+      const { identifier } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: FRAMES });
+      try {
+        await at(spec, `#/radar/${id}`);
+        const all = await run(`${code}; return window.__frames`);
+        const wait = all.filter(f => f[2]).length;
+        assert.ok(wait > 2 && all.length - wait > 2, `在读 ${wait} 帧，共 ${all.length} 帧，没量到`);
+        return all;
+      } finally { await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+    };
+    const DEEP_READ = `if (!await until(() => $('dialog .steps'))) throw new Error('深拆没出来'); await wait(500)`;
+    for (const [w, h] of [[1440, 900], [390, 844]]) for (const [slow, spec] of [['列表慢', 'slowlist'], ['单条慢', 'slowitem']]) for (const [what, old] of [['在列表里', false], ['不在列表里', true]]) {
+      sub(`从第一帧到读完「关上」不挪：${w}×${h}，${slow}，${what}`, async () => {
+        await size(w, h);
+        const past = makeState().days.get(dayBefore(TODAY, 1)).domains.flatMap(d => d.items).find(o => o.has_deep_dive);
+        const all = await frames(spec, old ? past.id : 'gh:tidepool/harness', DEEP_READ);
+        const far = Math.max(...all.map(f => Math.max(Math.abs(f[0] - all[0][0]), Math.abs(f[1] - all[0][1]))));
+        assert.ok(far <= 1, `「关上」挪了 ${far}px：第一帧 ${all[0].slice(0, 2)}，最后 ${all.at(-1).slice(0, 2)}`);
+      });
+    }
+    sub('内容很短的条目：读完卡变小一次，后台刷新也不再来回跳', async () => {
+      const all = await frames('slowitem', 'gh:hillside/plain', `await until(() => text('dialog').includes('hillside/plain')); await wait(200); dispatchEvent(new CustomEvent('live', { detail: 'radar' })); await wait(1200)`);
+      const tops = all.map(f => f[1]).filter((y, i, a) => !i || Math.abs(y - a[i - 1]) > 1);
+      assert.equal(tops.length, 2, `「关上」的高度依次是 ${tops}`);
+    });
 
     // ===== 4. check-nav.test.mjs：进退、连点两下、后台刷新、深链 =====
     sub('连点两下 打开/关闭/进领域/回总览/换天 都不退错页', async () => {
