@@ -183,7 +183,7 @@ if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.st
 
   test('假页面里的文字和 web/pages/ 的原文一致', () => {
     for (const [f, ...words] of [...WORDS, ['today.js', '`读不到${what}，稍后会自动再试`', "late('前沿')"], ['review.js', '没读到 课程权重.md，先按有清单的课列出来'],
-      ['radar.js', "class: 'reader'", "'data-id'", "view.domain ? 'inside' : 'wall'", "body.dataset.state = 'ready'", '没有这一条，可能已经清掉了', '这一条没读到', '正在读这一条'],
+      ['radar.js', "class: 'reader'", "'data-id'", "view.domain ? 'inside' : 'wall'", "body.dataset.state = 'ready'", '没有这一条，可能已经清掉了', "missed('这一条')", '${what}没读到', '正在读这一条'],
       ['gym.js', "className: 'gy-chart'"]]) {
       const code = fs.readFileSync(new URL(`../web/pages/${f}`, import.meta.url), 'utf8');
       for (const w of words) assert.ok(code.includes(w), `${f} 里没有「${w}」了，检查脚本认的文字和这里都要跟着改`);
