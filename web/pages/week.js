@@ -990,6 +990,8 @@ export async function render(host,alive,query=new URLSearchParams()){
    fitLate()
    root.querySelectorAll('.weekTrack').forEach(spread)
    for(const node of root.querySelectorAll('.event')){
+     // 按外框算：并排的矮块会把上下透明边收窄，按里面算会来回变
+     node.classList.toggle('tiny',node.offsetHeight<31)
      const title=node.querySelector('.title'),name=title.querySelector('span'),until=node.querySelector('.until'),time=node.querySelector('.time'),head=node.querySelector('.liveHead')
      const room=node.clientHeight,width=node.clientWidth,full=node.item.short
      if(!room)continue
@@ -1000,7 +1002,6 @@ export async function render(host,alive,query=new URLSearchParams()){
      if(until){until.hidden=true;until.end??=until.textContent.slice(-5);node.classList.remove('beside')}
      node.classList.toggle('tight',room<40||width<74)
      node.classList.toggle('short',room<72||width<138||title.textContent.length>=32&&room<120)
-     node.classList.toggle('tiny',room<25)
      if(head){
        const whole=()=>fits()&&text.scrollWidth<=text.clientWidth+1
        node.classList.remove('bare','narrow')

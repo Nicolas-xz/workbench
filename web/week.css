@@ -314,11 +314,13 @@ body[data-m=week] .top {display:none}
 .pg-week .tapGuard {position:fixed;z-index:100;width:60px;height:60px;touch-action:none}
 .pg-week .live.upcoming.short .liveHead {margin-bottom:0;font-size:11px;line-height:14px}
 .pg-week .live.upcoming.short .remaining {margin-top:0;line-height:14px}
-/* 窄列里并排的 15 分钟块：宽只有二三十像素、高 22，标题排两行 */
-.pg-week .board .column:not(.wide) .weekTrack .event.tiny.split {border-inline-width:0}
+/* 窄列里并排的 15 分钟块：宽只有二三十像素，标题排两行；上下透明边收到 1px，两行字才不顶着底色的边 */
+.pg-week .board .column:not(.wide) .weekTrack .event.tiny.split {border-width:1px 0}
 .pg-week .board .column:not(.wide) .weekTrack .event.tiny.split .eventText {padding:0 2px}
 .pg-week .board .column:not(.wide) .weekTrack .event.tiny.split.missed .eventText {padding-left:3px}
-.pg-week .board .column:not(.wide) .weekTrack .event.tiny.split .title {font-size:11px;line-height:11px;text-align:center;position:relative;top:-1px}
+.pg-week .board .column:not(.wide) .weekTrack .event.tiny.split .title {font-size:11px;line-height:11px;text-align:center}
+/* 矮块的字上下居中，不顶着上沿 */
+.pg-week .board .weekTrack .event.tiny:not(.live) {align-items:center}
 /* 过了 20:00 还没完：下边不收圆角、画一道虚线，写续到几点 */
 .pg-week .board .weekTrack .event.over {border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:2px dashed var(--accent)}
 .pg-week .event.over .pattern {border-bottom-left-radius:0;border-bottom-right-radius:0}

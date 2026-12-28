@@ -1399,4 +1399,18 @@ test('周计划接真数据',async t=>{
      }
    }
  });
+
+ await t.test('矮块的字上下居中，不顶着格子上沿',async()=>{
+   const day=[['07:00','07:05','称体重','must'],['07:00','07:30','早饭','life'],['09:00','09:15','练字','must'],['11:00','11:15','称体重记下来','must'],['11:00','11:15','看书','must'],['17:00','17:15','浇花','must'],['17:15','17:30','倒垃圾','must']];
+   for(const weekday of [3,7]){
+     plan({'-1':day,0:day},[],weekday);
+     for(const size of [[1912,914],...SIZES.slice(0,3)]){
+       await go(size);
+       const see=await ev(`[...document.querySelectorAll('.pg-week .weekTrack .event.tiny:not(.live)')].map(e=>{const q=document.createRange();q.selectNodeContents(e.querySelector('.title span'));const k=[...q.getClientRects()].filter(x=>x.width>1),b=e.getBoundingClientRect(),c=getComputedStyle(e);return [e.item.title,Math.min(...k.map(x=>x.top))-b.top-parseFloat(c.borderTopWidth),b.bottom-parseFloat(c.borderBottomWidth)-Math.max(...k.map(x=>x.bottom)),e.querySelector('.title span').textContent]})`);
+       assert.ok(see.length>=10,size.join()+' '+J(see));
+       assert.deepEqual(see.filter(([,up,down])=>up<0||down<0||Math.abs(up-down)>1.5),[],weekday+' '+size.join());
+       if(size[0]>=1440)assert.ok(see.filter(x=>x[0]==='称体重记下来').every(x=>x[3]===x[0]),'窄列照旧排两行、不少字：'+size.join()+' '+J(see));
+     }
+   }
+ });
 });
