@@ -922,3 +922,33 @@ test('821 和 860 宽：法语长词不从中间断开', async () => {
     assert.deepEqual(await me.ev(`(()=>{const out=[],w=document.createTreeWalker(${q('.pg-review')},NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())for(const m of n.data.matchAll(/[A-Za-zÀ-ÿ]{3,}/g)){const r=document.createRange();r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);if(r.getClientRects().length>1)out.push(m[0])}return out})()`), [], size.join('x'));
   }
 });
+
+test('电脑版三行高度：全部章节放得下时只占内容高度、剩下的给老师的话；放不下才按 47:18', async () => {
+  const note1 = '只有一行简短说明。';
+  const note2 = '第一行：考试重点是前面讲过的三个推导。第二行：带一页手写公式纸和计算器。';
+  const noteLong = '考前要把所有章节的推导重新走一遍。'.repeat(18);
+  const bad = [];
+  for (const chN of [3, 12, 40]) for (const [nName, note] of [['1行', note1], ['2行', note2], ['很长', noteLong]]) {
+    me.api['/api/review'] = [file('课程甲', Array.from({ length: chN }, (_, i) => item(i + 1, i < 1)), { days_left: 9, exam_note: note }), file('课程乙', [item(1, false)], { days_left: 20 })];
+    me.api['/api/review/weights'] = [{ name: '课程甲', code: '', weight: 3, where: '', project: false }, { name: '课程乙', code: '', weight: 1, where: '', project: false }];
+    await open([1912, 914]);
+    await sleep(150);
+    const m = await me.ev(`(()=>{const R=e=>e.getBoundingClientRect(),b=document.querySelector('.pg-review .rv-board'),ch=document.querySelector('.pg-review .chapters'),cl=document.querySelector('.pg-review .chapter-list'),ex=document.querySelector('.pg-review .extra'),tips=document.querySelector('.pg-review .rv-tips'),tb=tips.querySelector('.k-card-b');
+      const gap=parseFloat(getComputedStyle(b).rowGap),avail=R(b).height-2*gap;
+      return {chH:R(ch).height,exH:R(ex).height,cap47:avail*.47,cap18:avail*.18,clOver:cl.scrollHeight-cl.clientHeight,tbOver:tb.scrollHeight-tb.clientHeight,tbClip:R(tb).bottom-R(tips).bottom};})()`);
+    const tag = `${chN}章+${nName}`;
+    if (m.clOver <= 1) {
+      // 全部章节放得下：不应被撑到 47%（多余留白应该让给老师的话），2 行以内老师的话不许有滚动条
+      if (m.chH > m.cap47 + 2) bad.push(`${tag} 章节超 47%: ${m.chH.toFixed(1)} > ${m.cap47.toFixed(1)}`);
+      if (chN === 3 && m.chH > m.cap47 * 0.7) bad.push(`${tag} 3章没缩到内容高度: ${m.chH.toFixed(1)} (47%=${m.cap47.toFixed(1)})`);
+      if (nName !== '很长' && m.tbOver > 1) bad.push(`${tag} 老师的话有滚动条: +${m.tbOver.toFixed(1)}px`);
+      if (Math.abs((m.cap47 - m.chH) - (m.exH - m.cap18)) > 2) bad.push(`${tag} 省下的高度没全给老师的话: 省 ${(m.cap47 - m.chH).toFixed(1)} 多 ${(m.exH - m.cap18).toFixed(1)}`);
+      if (m.exH <= m.cap18 + 1) bad.push(`${tag} 没让出高度给老师的话: exH=${m.exH.toFixed(1)} cap18=${m.cap18.toFixed(1)}`);
+    } else {
+      // 放不下：维持约 47 : 18
+      if (Math.abs(m.chH / m.exH - 47 / 18) > 0.15) bad.push(`${tag} 放不下时比例偏离 47:18: ${(m.chH / m.exH).toFixed(2)}`);
+    }
+    if (m.tbClip > 1) bad.push(`${tag} 老师的话正文溢出卡片底 ${m.tbClip.toFixed(1)}px`);
+  }
+  assert.deepEqual(bad, []);
+});
