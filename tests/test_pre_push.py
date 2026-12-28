@@ -387,3 +387,97 @@ def test_word_list_grep_filter_error_fails(listed, tmp_path):
                        cwd=listed, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert r.returncode != 0, r.stdout + r.stderr
     assert "grep" in (r.stdout + r.stderr)
+
+
+# ---- 单 2：scan_private.sh 和 public_tree.sh 其余出错路径也不能吞掉 ----
+def _fake_git(tmp_path: Path, name: str, script_body: str) -> dict:
+    real_git = shutil.which("git")
+    assert real_git
+    fake_bin = tmp_path / name
+    fake_bin.mkdir(exist_ok=True)
+    wrapper = fake_bin / "git"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        f"{script_body}\n"
+        f"exec '{Path(real_git).as_posix()}' \"$@\"\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    os.chmod(wrapper, 0o755)
+    fake_bash_path = subprocess.check_output(
+        [BASH, "-c", f"printf '%s:%s' \"$(cygpath -u '{fake_bin.as_posix()}')\" \"$PATH\""], text=True
+    ).strip()
+    return {"path": fake_bash_path}
+
+
+def _run_with_bash_path(repo: Path, fake_bash_path: str, cmd: str):
+    return subprocess.run(
+        [BASH, "-c", f"PATH='{fake_bash_path}' {cmd}"],
+        cwd=repo, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+
+
+def test_scan_private_ls_tree_error_fails(repo, tmp_path):
+    commit(repo, "notes.md", "nothing personal\n")
+    envp = _fake_git(
+        tmp_path, "git_lstree_fail",
+        'if [ "$1" = "ls-tree" ]; then echo "fatal: simulated ls-tree error" >&2; exit 128; fi',
+    )
+    r = _run_with_bash_path(repo, envp["path"], "bash tools/scan_private.sh HEAD")
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "ls-tree" in out or "simulated" in out
+
+
+@pytest.mark.parametrize("which,needle,label", [
+    (1, "-f", "名单"),
+    (2, "A-Za-z0-9_.-", "用户目录"),
+    (3, "kg", "体重"),
+])
+def test_scan_private_each_git_grep_error_fails(repo, tmp_path, which, needle, label):
+    commit(repo, "notes.md", "nothing personal\n")
+    envp = _fake_git(
+        tmp_path, f"git_grep_fail_{which}",
+        'for a in "$@"; do if [ "$a" = "grep" ]; then\n'
+        f'  for b in "$@"; do if [[ "$b" == *"{needle}"* ]]; then '
+        f'echo "fatal: simulated grep {which} failure" >&2; exit 128; fi; done\n'
+        'fi; done',
+    )
+    r = _run_with_bash_path(repo, envp["path"], "bash tools/scan_private.sh HEAD")
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert label in out, out
+    assert FAKE not in out
+
+
+def test_public_tree_list_show_error_fails(listed, tmp_path):
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    envp = _fake_git(
+        tmp_path, "git_show_list_fail",
+        'if [ "$1" = "show" ] && [[ "${2:-}" == *"tools/publish-exclude.txt" ]]; then '
+        'echo "fatal: simulated show exclude error" >&2; exit 128; fi',
+    )
+    r_check = _run_with_bash_path(listed, envp["path"], f"bash tools/public_tree.sh --check '{tree}'")
+    out_check = r_check.stdout + r_check.stderr
+    assert r_check.returncode != 0, out_check
+    assert "清单" in out_check or "simulated" in out_check
+    r_tree = _run_with_bash_path(listed, envp["path"], "bash tools/public_tree.sh HEAD")
+    out_tree = r_tree.stdout + r_tree.stderr
+    assert r_tree.returncode != 0, out_tree
+    assert "清单" in out_tree or "simulated" in out_tree
+
+
+def test_public_tree_check_ls_tree_error_fails(listed, tmp_path):
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    # 只拦第 19 行那一次 ls-tree（不带 -- 参数），证明它不会再被 || true 吞掉
+    envp = _fake_git(
+        tmp_path, "git_pt_lstree_fail",
+        'has_lt=0; has_dd=0\n'
+        'for a in "$@"; do [ "$a" = "ls-tree" ] && has_lt=1; [ "$a" = "--" ] && has_dd=1; done\n'
+        'if [ "$has_lt" -eq 1 ] && [ "$has_dd" -eq 0 ]; then '
+        'echo "fatal: simulated ls-tree failure" >&2; exit 128; fi',
+    )
+    r = _run_with_bash_path(listed, envp["path"], f"bash tools/public_tree.sh --check '{tree}'")
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "ls-tree" in out or "simulated" in out

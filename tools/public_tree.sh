@@ -5,24 +5,69 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export GIT_LITERAL_PATHSPECS=1
-list_of() { git show "$1:tools/publish-exclude.txt" 2>/dev/null | tr -d '\r' | grep -v -e '^[[:space:]]*$' -e '^#'; }
+tmpd=$(mktemp -d); trap 'rm -rf "$tmpd"' EXIT
+read_list() {
+  local ref="$1" dest="$2" raw="$tmpd/list_raw" clean="$tmpd/list_clean" err="$tmpd/list_err" rc=0
+  : > "$dest"
+  if ! git cat-file -e "$ref:tools/publish-exclude.txt" 2>/dev/null; then
+    return 10
+  fi
+  if ! git show "$ref:tools/publish-exclude.txt" > "$raw" 2>"$err"; then
+    echo "读清单 $ref:tools/publish-exclude.txt 出错：" >&2
+    cat "$err" >&2
+    exit 1
+  fi
+  tr -d '\r' < "$raw" > "$clean"
+  grep -v -e '^[[:space:]]*$' -e '^#' "$clean" > "$dest" 2>"$err" || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    echo "处理清单 $ref:tools/publish-exclude.txt 出错（grep 退出 $rc）：" >&2
+    cat "$err" >&2
+    exit "$rc"
+  fi
+  return 0
+}
 
 if [ "${1:-}" = --check ]; then
   shift
   [ $# -gt 0 ] || exit 0
   # 过滤时清单和词表自己也去掉了，所以树里还有就是没过滤，不管当前提交有没有清单
+  extra_list=""
+  lrc=0
+  read_list HEAD "$tmpd/head_list" || lrc=$?
+  if [ "$lrc" -eq 0 ]; then
+    extra_list=$(cat "$tmpd/head_list")
+  elif [ "$lrc" -ne 10 ]; then
+    exit "$lrc"
+  fi
   list="tools/publish-exclude.txt
 tools/publish-words.txt
-$(list_of HEAD || true)"
+$extra_list"
   IFS=$'\n'; set -f
-  bad=$(for c in "$@"; do
-    git -c core.quotePath=false ls-tree -r --name-only "$c" | grep -iE '(^|/)quant[^/]*$' || true
-    git -c core.quotePath=false ls-tree -r --name-only "$c" -- $list
-  done | sort -u)
+  names="$tmpd/names"; bad_out="$tmpd/bad"; err="$tmpd/err"
+  : > "$bad_out"
+  for c in "$@"; do
+    if ! git -c core.quotePath=false ls-tree -r --name-only "$c" > "$names" 2>"$err"; then
+      echo "列文件出错（git ls-tree $c）：" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    rc=0
+    grep -iE '(^|/)quant[^/]*$' "$names" >> "$bad_out" 2>"$err" || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+      echo "查文件名出错（grep 退出 $rc）：" >&2
+      cat "$err" >&2
+      exit "$rc"
+    fi
+    if ! git -c core.quotePath=false ls-tree -r --name-only "$c" -- $list >> "$bad_out" 2>"$err"; then
+      echo "列清单文件出错（git ls-tree $c）：" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+  done
+  bad=$(sort -u "$bad_out")
   [ -z "$bad" ] || { echo "这些只在本机用，不能公开（用 tools/publish.sh 推，它会去掉）："; echo "$bad"; exit 1; }
   if git cat-file -e "HEAD:tools/publish-words.txt" 2>/dev/null; then
-    tmpw=$(mktemp -d); trap 'rm -rf "$tmpw"' EXIT
-    raw="$tmpw/raw"; clean="$tmpw/clean"; pat="$tmpw/pat"; out="$tmpw/out"; err="$tmpw/err"
+    raw="$tmpd/raw"; clean="$tmpd/clean"; pat="$tmpd/pat"; out="$tmpd/out"
     git show "HEAD:tools/publish-words.txt" > "$raw"
     tr -d '\r' < "$raw" > "$clean"
     rc=0
@@ -57,9 +102,14 @@ $(list_of HEAD || true)"
 fi
 
 c=$(git rev-parse -q --verify "${1:?用法：bash tools/public_tree.sh <提交>}^{commit}") || { echo "认不出提交 $1" >&2; exit 1; }
-list=$(list_of "$c") || { echo "这个提交里没有 tools/publish-exclude.txt（或是空的），不知道该去掉什么，不推。至少把清单自己写进去" >&2; exit 1; }
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-export GIT_INDEX_FILE="$tmp/index"
+lrc=0
+read_list "$c" "$tmpd/c_list" || lrc=$?
+if [ "$lrc" -eq 10 ] || [ ! -s "$tmpd/c_list" ]; then
+  echo "这个提交里没有 tools/publish-exclude.txt（或是空的），不知道该去掉什么，不推。至少把清单自己写进去" >&2
+  exit 1
+fi
+[ "$lrc" -eq 0 ] || exit "$lrc"
+export GIT_INDEX_FILE="$tmpd/index"
 git read-tree "$c"
-printf '%s\n' "$list" | git rm -r -f -q --cached --ignore-unmatch --pathspec-from-file=- >&2
+git rm -r -f -q --cached --ignore-unmatch --pathspec-from-file="$tmpd/c_list" >&2
 git write-tree
