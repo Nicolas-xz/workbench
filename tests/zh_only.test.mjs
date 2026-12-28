@@ -67,7 +67,7 @@ for (const saved of ['fr', null]) test(`每一页都是中文界面（以前存�
     if (!/^zh/.test(m.lang)) bad.push(`${hash}：<html lang> 是 ${m.lang}`);
     if (m.btn) bad.push(`${hash}：还有 ${m.btn} 个翻译按钮或双语字`);
     if (!/工作台$/.test(m.title)) bad.push(`${hash}：标签页标题是「${m.title}」`);
-    if (!m.text.includes(fr)) bad.push(`${hash}：法语内容「${fr}」不见了`);
+    if (!m.text.replace(/[\u00a0\u202f]/g, ' ').includes(fr)) bad.push(`${hash}：法语内容「${fr}」不见了`);
     if (m.foreign.length) bad.push(`${hash}：不是中文的界面字 ${m.foreign.slice(0, 8).join('｜')}`);
     if (hash === '#/week') { // 快速输入认得中文写法
       const chips = await ev(`(async()=>{document.querySelector('.wks-planbtn').click();const i=document.querySelector('#wksNlpIn,#wksMaIn');i.value='周四 下午3点半 复习算法 1.5 小时';i.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,50));return document.querySelector('#wksNlpChips').textContent})()`);

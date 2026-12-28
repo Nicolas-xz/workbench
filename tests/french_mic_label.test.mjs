@@ -1,5 +1,5 @@
 // 法语页对聊按钮（「开始对聊」「继续对聊」）无障碍名称自测：
-// 真开无界面浏览器跑真实 web/pages/french.js，验证两种状态下读屏名都包含看得见的字，且 mountFrenchOrb 照常挂载。
+// 真开无界面浏览器跑真实 web/pages/french.js，验证两种状态下读屏名都包含看得见的字，旁边的声波圆钮照常画出、读屏名一样。
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -74,6 +74,7 @@ describe('法语页对聊按钮读屏名与可见文字一致', { skip }, () => 
     await installReadOnlyFetchGuard(cdp, { expectedOrigin, allowedFontOrigins: new Set(), onBlocked: () => {} });
     await cdp.send('Accessibility.enable');
     await cdp.send('DOM.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }); // 手机宽度下对聊卡在另一页，藏着的按钮没有读屏名
   });
 
   after(async () => {
@@ -93,18 +94,18 @@ describe('法语页对聊按钮读屏名与可见文字一致', { skip }, () => 
     let ready = false;
     for (let i = 0; i < 40; i++) {
       const { result } = await cdp.send('Runtime.evaluate', {
-        expression: `Boolean(document.querySelector('.fx-s2 .fx-mic span') && document.querySelector('.fx-s2 .fx-mic canvas.fx-orb-cv'))`,
+        expression: `Boolean(document.querySelector('[data-area="chat"] .fr-chat-cta .k-btn.primary span') && document.querySelector('[data-area="chat"] [data-role="voice-ring"] svg line'))`,
         returnByValue: true,
       });
       if (result.value) { ready = true; break; }
       await sleep(100);
     }
-    assert.ok(ready, '法语页对聊按钮或声学球未渲染');
+    assert.ok(ready, '法语页对聊按钮或声波圆钮未渲染');
 
     if (island) {
       const { result: clicked } = await cdp.send('Runtime.evaluate', {
         expression: `(() => {
-          const tab = [...document.querySelectorAll('.fx-s2 .fx-ov-pills button')].find(b => b.textContent.includes('今日语岛'));
+          const tab = [...document.querySelectorAll('[data-area="chat"] [role="tab"], [data-area="chat"] .k-seg button')].find(b => b.textContent.includes('今日语岛'));
           if (!tab) return false;
           tab.click();
           return true;
@@ -115,55 +116,58 @@ describe('法语页对聊按钮读屏名与可见文字一致', { skip }, () => 
       let islandReady = false;
       for (let i = 0; i < 40; i++) {
         const { result } = await cdp.send('Runtime.evaluate', {
-          expression: `Boolean(document.querySelector('.fx-s2 .fx-mic span')?.textContent.includes('讲今日故事') && document.querySelector('.fx-s2 .fx-mic canvas.fx-orb-cv'))`,
+          expression: `Boolean(document.querySelector('[data-area="chat"] .fr-chat-cta .k-btn.primary span')?.textContent.includes('讲今日故事') && document.querySelector('[data-area="chat"] [data-role="voice-ring"] svg line'))`,
           returnByValue: true,
         });
         if (result.value) { islandReady = true; break; }
         await sleep(50);
       }
-      assert.ok(islandReady, '今日语岛按钮或声学球未渲染');
+      assert.ok(islandReady, '今日语岛按钮或声波圆钮未渲染');
     }
 
     const { result: info } = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
-        const btn = document.querySelector('.fx-s2 .fx-mic');
-        const cv = btn.querySelector('canvas.fx-orb-cv');
+        const btn = document.querySelector('[data-area="chat"] .fr-chat-cta .k-btn.primary');
+        const ring = document.querySelector('[data-area="chat"] [data-role="voice-ring"]');
         return {
           visibleText: btn.innerText.trim(),
           ariaLabel: btn.getAttribute('aria-label'),
-          hasOrbCanvas: Boolean(cv && cv.getAttribute('aria-hidden') === 'true'),
+          ringName: ring.getAttribute('aria-label'), ringLines: ring.querySelectorAll('svg[aria-hidden="true"] line').length,
         };
       })()`,
       returnByValue: true,
     });
     const { root } = await cdp.send('DOM.getDocument', { depth: -1 });
-    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.fx-s2 .fx-mic' });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-area="chat"] .fr-chat-cta .k-btn.primary' });
     const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
     const btnAx = nodes.find(n => n.role?.value === 'button');
     return { ...info.value, accessibleName: btnAx?.name?.value || '', errors };
   }
 
-  test('未聊过（turns=0）：显示「开始对聊」，读屏名包含可见文字，声学球正常挂载', async () => {
+  test('未聊过（turns=0）：显示「开始对聊」，读屏名包含可见文字，圆钮同名且画出声波', async () => {
     const r = await inspectMic(0);
     assert.equal(r.visibleText, '开始对聊');
     assert.ok(r.accessibleName.includes(r.visibleText), `读屏名「${r.accessibleName}」不包含可见文字「${r.visibleText}」（aria-label=${JSON.stringify(r.ariaLabel)}）`);
-    assert.equal(r.hasOrbCanvas, true, 'mountFrenchOrb 未挂上 canvas');
+    assert.equal(r.ringName, r.visibleText, '圆钮的读屏名和主按钮不一致');
+    assert.ok(r.ringLines > 0, '圆钮的声波没画出来');
     assert.deepEqual(r.errors, []);
   });
 
-  test('已聊过（turns=3）：显示「继续对聊」，读屏名包含可见文字，声学球正常挂载', async () => {
+  test('已聊过（turns=3）：显示「继续对聊」，读屏名包含可见文字，圆钮同名且画出声波', async () => {
     const r = await inspectMic(3);
     assert.equal(r.visibleText, '继续对聊');
     assert.ok(r.accessibleName.includes(r.visibleText), `读屏名「${r.accessibleName}」不包含可见文字「${r.visibleText}」（aria-label=${JSON.stringify(r.ariaLabel)}）`);
-    assert.equal(r.hasOrbCanvas, true, 'mountFrenchOrb 未挂上 canvas');
+    assert.equal(r.ringName, r.visibleText, '圆钮的读屏名和主按钮不一致');
+    assert.ok(r.ringLines > 0, '圆钮的声波没画出来');
     assert.deepEqual(r.errors, []);
   });
 
-  test('切到「今日语岛」标签：显示「讲今日故事」，读屏名包含可见文字，声学球正常挂载', async () => {
+  test('切到「今日语岛」标签：显示「讲今日故事」，读屏名包含可见文字，圆钮同名且画出声波', async () => {
     const r = await inspectMic(0, { island: true });
     assert.equal(r.visibleText, '讲今日故事');
     assert.ok(r.accessibleName.includes(r.visibleText), `读屏名「${r.accessibleName}」不包含可见文字「${r.visibleText}」（aria-label=${JSON.stringify(r.ariaLabel)}）`);
-    assert.equal(r.hasOrbCanvas, true, 'mountFrenchOrb 未挂上 canvas');
+    assert.equal(r.ringName, r.visibleText, '圆钮的读屏名和主按钮不一致');
+    assert.ok(r.ringLines > 0, '圆钮的声波没画出来');
     assert.deepEqual(r.errors, []);
   });
 });

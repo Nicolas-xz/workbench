@@ -7,11 +7,12 @@ related_targets: []
 
 # Surface brief: #/french (法语每日练习)
 
-Mode: operate. Chosen 2026-12-01 by the user from a three-way decision round: "一周小路" (path).
+Mode: operate. Redrawn 2026-12-27 from the approved sample page (全站统一); replaces the 2026-12-01 "一周小路".
 
-THESIS: the page is today's step on a week-long path. The week band says where you are; the two step cards are the only things to do; three honest numbers sit underneath.
-OWN-WORLD: the workbench gallery world (white solid cards r24, Inter + Noto Sans SC, ambient warm/cool light) with French blue doing real jobs: deep-blue week band, blue pressable primary, blue tint for state.
-STORY: open → see today's node half-split (cards | speaking) → press 开始 → the deck card morphs into a full-width practice stage (no modal) → each graded card flies off, its pip fills → finishing fills the left half of today's node → 今日一说 stage: speak, coach points at wrong sentences, speak again, full correction → right half fills.
-FIRST VIEWPORT: band (count 0/5, 7-node path, today split) · step 1 deck preview + 开始 · step 2 scene + focus chips + mic · stats row (rate bars with hatched no-data weeks, first-try, rules 0/40 segments). One screen at every checked size.
-FORM: seed:8b8df069b0d61603. Pressable buttons (0 4px 0 deep edge, press to translateY(4px)), 3D card flip (perspective 1200, 450ms), card fly-out on grade, view-transition morph overview↔stage, count-ups on numbers, live mic level rings. Reduced motion: no flip/fly/morph, instant swaps.
-FINISH: no modal for practice; audio on every card (local fr voice); errors and empty states written in the product's words; mobile is its own composition (compact band + swipe rail), not a shrink.
+THESIS: open the page and start speaking. One big card starts 5 秒接话; everything else is one tap away or a number to glance at.
+OWN-WORLD: the shared kit (`.k-app`, `.k-card`, `.k-btn`, `.k-seg`) with French blue from `body[data-m=fr]`. Page-only parts live in `web/french.css` under `.pg-french`.
+STORY: 接话 | 对聊 | 今日一说 | 语岛 | 开口卡片. Each opens a full-width stage inside the page (no modal), Esc or 退出 returns to the button it came from.
+FIRST VIEWPORT: desktop shows every card at once; phone splits into 接话 / 对聊 / 进展 tabs, and the due deck shrinks to a bar when the hero needs the room. One screen; the body scrolls only while a fault line is showing on a short window.
+RULES: a failed save says what failed, keeps what was typed or said, and offers 再试一次. AI silence never becomes a made-up comment or score. 换一张 only moves a card to the back of the round; 不要这句了 asks the server and can be undone for 5 seconds. A null week is hatched, not 0.
+MODULES: `web/pages/french.js` (page and stages), `web/french-api.js` (requests, French punctuation), `web/french-voice.js` (shared speech engine, also used by lesson and chat).
+TESTS: `tests/french_*.test.mjs` on `french_rig.mjs` + `french_fake.mjs`; AI, speech and microphone are always fake.
