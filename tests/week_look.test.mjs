@@ -66,3 +66,13 @@ test('括号截断：格子、主卡、过期卡从第一个全角或半角括�
   assert.ok(detail.includes('第 1 轮：检查叶片'), '详情留全名');
   assert.equal(await r.ev("document.querySelector('#wksEdTitle')?.value"), A, '输入框仍是全名');
 });
+
+test('晚上主卡字离左右边和白天主卡一致（约 15px）', async () => {
+  const padOf = () => r.ev(`(()=>{const e=document.querySelector('.pg-week .event.live'),s=e.querySelector('.solid'),t=e.querySelector('.eventText'),R=x=>x.getBoundingClientRect();return {left:R(t).left+parseFloat(getComputedStyle(t).paddingLeft)-R(s).left,right:R(s).right-(R(t).right-parseFloat(getComputedStyle(t).paddingRight)),padL:getComputedStyle(t).paddingLeft,padR:getComputedStyle(t).paddingRight};})()`);
+  await openWeek({ 0: [['14:00', '16:00', '白天主卡', 'proj']] }, { size: [1440, 900], hour: 14.5 });
+  const dayPad = await padOf();
+  await openWeek({ 0: [['20:30', '22:00', '晚上主卡', 'proj']] }, { size: [1440, 900], hour: 21 });
+  const nightPad = await padOf();
+  assert.deepEqual(nightPad, dayPad, `白天 ${JSON.stringify(dayPad)} 晚上 ${JSON.stringify(nightPad)}`);
+});
+

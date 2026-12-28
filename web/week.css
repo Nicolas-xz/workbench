@@ -163,7 +163,7 @@ body[data-m=week] .top {display:none}
 .pg-week .k-dial line.muted {stroke:var(--ink-3);opacity:.5}
 .pg-week .k-dial .k-num {font-size:26px}
 .pg-week .k-dial .off {stroke:var(--accent)}
-.pg-week .board .night .event .eventText {padding:5px 4px}
+.pg-week .board .night .event:not(.live) .eventText {padding:5px 4px}
 .pg-week .board .night .event .time {margin:0}
 .pg-week .mini i {background:var(--hatch),var(--tint)}
 .pg-week .mini .filled {background:var(--accent)}
