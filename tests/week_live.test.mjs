@@ -912,6 +912,7 @@ test('周计划接真数据',async t=>{
      await paid(at);
      assert.deepEqual(ticks(),[[today,start,title,'写了两页']],at);
      assert.equal(await kept(),0,at);
+     await until('!document.querySelector(".pg-week .stray")');
      assert.equal(await count('.pg-week .stray'),0,at);
      assert.deepEqual(lost,[]);
    }
