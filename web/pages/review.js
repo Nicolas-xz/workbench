@@ -13,6 +13,7 @@ const btn = (cls, onclick, ...kids) => h('button', { type: 'button', class: cls,
 const link = (cls, href, ...kids) => h('a', { class: cls, href }, ...kids);
 const fr = text => h('small', { lang: 'fr' }, text);
 const noteHref = n => '#/note?n=' + encodeURIComponent(n); // 复习笔记在工作台里看（pages/note.js）
+const unquote = t => (t || '').replace(/^\s*"([\s\S]*)"\s*$/, '$1'); // 笔记里整段套着英文引号的，去掉最外面一对
 const date = d => (d == null ? '考试日期还没填' : d < 0 ? '已考完' : d === 0 ? '今天' : d + ' 天后');
 const ratio = c => c.items.filter(x => x.it.done).length / (c.items.length || 1);
 const percent = c => Math.round(ratio(c) * 100) + '%';
@@ -24,10 +25,11 @@ const wide = () => !matchMedia('(max-width:820px)').matches;
 const pending = new Map(); // 章 → 想改成什么
 const failed = new Map(); // 章 → 没存上的那一次。提示框只有一个会被后一条盖掉，失败要一条条留着
 // 弄懂了：在途的和记上的放模块里，切走再回来也不发第二次（标了弄懂没有撤销接口）
-const resolving = new Map(), resolved = new Set();
+const resolving = new Map(), resolved = new Map(); // resolved：问题号 → 记上时的序号
+let seq = 0;
 function sendResolve(id) {
   if (resolved.has(id)) return Promise.resolve({ ok: true });
-  if (!resolving.has(id)) resolving.set(id, postJson(`/api/log/questions/${id}/resolve`, {}).catch(() => null).then(res => { resolving.delete(id); if (res?.ok) resolved.add(id); return res; }));
+  if (!resolving.has(id)) resolving.set(id, postJson(`/api/log/questions/${id}/resolve`, {}).catch(() => null).then(res => { resolving.delete(id); if (res?.ok) resolved.set(id, ++seq); return res; }));
   return resolving.get(id);
 }
 const keyOf = x => [x.path, x.it.line_no, x.it.text].join('\n');
@@ -185,11 +187,14 @@ let sheet = null;
 addEventListener('popstate', () => { if (!sheet && history.state?.pgReview) history.back(); });
 // 用手指或鼠标点本页任何按钮、开关弹层以后，连点的后几下（同一处 40 像素内、离上一下不到 500 毫秒）不算：
 // 否则下一个顶上来的东西也被点到（下一条问题也记成弄懂了、勾又取消掉、穿到弹层下面）。别处照常；键盘、读屏、程序发的点击 detail 是 0，不拦
-let tapped = null, guard = null;
+let tapped = null, guard = null, last = 0; // last：这一串连点里上一下的时间
 const same = e => e.detail && guard && e.timeStamp - guard.timeStamp < 500 && Math.hypot(e.clientX - guard.clientX, e.clientY - guard.clientY) < 40;
 addEventListener('mousedown', e => { if (same(e)) e.preventDefault(); }, true); // 不让焦点跑到下层按钮上
 addEventListener('click', e => {
-  if (same(e)) { guard = e; e.preventDefault(); e.stopImmediatePropagation(); return; }
+  const burst = e.timeStamp - last < 300;
+  if (e.detail) last = e.timeStamp;
+  // 被吞的那下不重新计时（不然每 400 毫秒一点永远不算）；手快的连击（不到 300 毫秒一下）照旧顺延，第三下不穿下去
+  if (same(e)) { if (burst) guard = e; e.preventDefault(); e.stopImmediatePropagation(); return; }
   if (!e.detail) return;
   tapped = e;
   guard = e.target.closest?.('.pg-review button,.rv-stack button') ? e : null;
@@ -269,7 +274,7 @@ export async function render(root, alive, q) {
         name: w.name, weight: w.weight, listed: named.has(w.name), share: total ? Math.round(100 * w.weight / total) : 0, project: w.project, where: w.where,
         fr: /[A-Za-zÀ-ÿ]/.test(code) && code !== w.name ? code : '', has: fs.length > 0, items,
         days: up.length ? Math.min(...up) : ds.length ? Math.max(...ds) : null,
-        exam_note: fs.map(f => f.exam_note).filter(Boolean).join(' '),
+        exam_note: fs.map(f => unquote(f.exam_note)).filter(Boolean).join(' '),
         status: fs.map(f => f.status).find(Boolean) || '', next_step: fs.map(f => f.next_step).find(Boolean) || '',
         line: (lines || []).find(l => fs.some(f => f.line === l.line)), lineUnread: !lines && fs.some(f => f.line), notes: fs.flatMap(f => f.notes || []),
       };
@@ -457,11 +462,12 @@ export async function render(root, alive, q) {
 
   async function loadQuestions(name) {
     asked.add(name);
-    const a = await getJson('/api/log/questions?course=' + encodeURIComponent(name)).catch(() => null);
+    const at = seq, a = await getJson('/api/log/questions?course=' + encodeURIComponent(name)).catch(() => null);
     if (!alive()) return;
     if (!a) { unread.add(name); if (drawnCourse === name && !questions.has(name)) draw(); return; }
     unread.delete(name);
-    const list = a.filter(y => !resolved.has(y.id));
+    // 记上以后才发的读还带着它：后端又改回没弄懂了，照后端列出来、能再记
+    const list = a.filter(y => { if (resolved.get(y.id) > at) return false; resolved.delete(y.id); return true; });
     if (JSON.stringify(list) === JSON.stringify(questions.get(name))) return;
     questions.set(name, list);
     if (drawnCourse === name) draw();

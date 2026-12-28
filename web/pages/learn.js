@@ -56,7 +56,7 @@ function splitDial({ groups, per, big, unit, label }) {
   return h('div', { class: 'split', role: 'img', 'aria-label': label }, svg, marks, div('split-n', h('b', null, big), h('span', null, unit)));
 }
 
-// ---------- 打勾：放在模块里，切走再回来也记得。接口是「切换」，所以排成一队，同一步没存完不发第二次 ----------
+// ---------- 打勾：放在模块里，切走再回来也记得。排成一队，同一步没存完不发第二次 ----------
 const saving = new Map(); // 课号 → 正在存成什么
 let writes = 0, line = Promise.resolve(), pulled = null, view = null; // view：现在画着的页面
 const failed = { at: -Infinity, names: new Map() }; // 刚说过的「没打上」（课号 → 名字）：成功的提示别把它盖掉
@@ -70,17 +70,12 @@ async function already(id, to) {
   try { return (await getJson('/api/route', { signal: AbortSignal.timeout(5000) })).weeks.flatMap(w => w.steps).find(x => x.id === id)?.done === to; } catch { return null; }
 }
 async function send(s, to) {
-  if (await already(s.id, to)) return; // 别处已经打过勾：再切一次反而切没了
-  // 读完到发出去之间别处又动了一下：回来的不是想要的就再切一次
-  for (let i = 0; i < 2; i++) {
-    const res = await postJson('/api/route/check/' + encodeURIComponent(s.id), {});
-    if (!res.ok) throw new Error('check ' + res.status);
-    if ((await res.json()).done === to) return;
-  }
+  const res = await postJson('/api/route/check/' + encodeURIComponent(s.id), { done: to }); // 说清要打上还是去掉：别处动过也不会切反
+  if (!res.ok || (await res.json()).done !== to) throw new Error('check ' + res.status);
 }
 // 返回存上没有；没轮到（同一步还在存、刚存完）返回 null
-function flip(s) {
-  if (saving.has(s.id) || resting(s.id)) return Promise.resolve(null);
+function flip(s, undo) { // 撤销是另一个钮，刚存完也算
+  if (saving.has(s.id) || (!undo && resting(s.id))) return Promise.resolve(null);
   const to = !s.done;
   saving.set(s.id, to);
   writes++;
@@ -92,7 +87,6 @@ function flip(s) {
     if (ok) view?.commit(s.id, to);
     saving.delete(s.id);
     rest(s.id);
-    rest('toast'); // 撤销钮刚换新：连点的第二下不算，也别把新的提示关掉
     if (performance.now() - failed.at > 5000) failed.names.clear();
     if (ok) failed.names.delete(s.id);
     else { failed.at = performance.now(); failed.names.set(s.id, nameOf(s)); }
@@ -191,7 +185,7 @@ export async function render(root, alive) {
   }
 
   // 焦点：重画会换掉按钮，记下是哪张卡的哪一个，画完找回来（先认课，再认名字，再认第几个）
-  const label = e => (e.getAttribute('aria-label') || e.textContent).trim(), stops = c => [...c.querySelectorAll('button, a[href]')];
+  const label = e => (e.getAttribute('aria-label') || e.textContent).trim(), stops = c => [...c.querySelectorAll('button, a[href], h2[tabindex]')];
   const spotOf = e => { if (!e || !body.contains(e)) return null; const c = e.closest('.k-card'); return c ? { e, card: '.' + c.className.match(/next|route|globe|today|kinds|due/)[0], id: e.dataset.id, name: label(e), i: stops(c).indexOf(e) } : { e }; };
   function focusOn(at) {
     if (!at || open || (document.activeElement !== document.body && document.activeElement?.isConnected)) return; // 人已经走到别处，不抢
@@ -215,8 +209,8 @@ export async function render(root, alive) {
 
   // ===== 一步一行：今天、那一周共用 =====
   // back：撤销以后把焦点放回打勾的地方
-  async function flipAndSay(s, back = () => {}) {
-    const to = !s.done, ok = await flip(s);
+  async function flipAndSay(s, back = () => {}, undo) {
+    const to = !s.done, ok = await flip(s, undo);
     if (!ok || !alive()) return;
     if (!to) { // 检查是绿的项目步，勾去掉了后台也还算它做完
       await pulled;
@@ -227,7 +221,7 @@ export async function render(root, alive) {
     const old = performance.now() - failed.at < 5000 && failed.names.size;
     say((old ? missed() + '；' : '') + `「${nameOf(s)}」${to ? '打上勾了' : '勾去掉了'}`, { bad: !!old, undo: () => {
       const s2 = flat.find(x => x.id === s.id);
-      if (s2 && s2.done === to) { document.activeElement?.blur(); flipAndSay(s2, back); }
+      if (s2 && s2.done === to) { document.activeElement?.blur(); flipAndSay(s2, back, true); }
     } });
   }
   const brief = s => kindOf(s).name + (s.min ? ` ${s.min} 分` : '');
@@ -287,11 +281,12 @@ export async function render(root, alive) {
     // 学完的三格：名字都两行内放得下才写名字，有一个放不下就一起写类别和分钟，全名在「今天」卡里看
     const flow = b.querySelector('.flow.names'), names = flow ? [...flow.querySelectorAll('b')] : [];
     flow?.classList.remove('brief');
-    b.classList.remove('tight');
+    b.classList.remove('tight', 'bare');
     if (names.some(x => x.offsetHeight > 41)) flow.classList.add('brief');
     for (const k of [...new Set(notes.map(x => x.dataset.spare))].sort().reverse()) if (over()) notes.forEach(x => { if (x.dataset.spare === k) x.hidden = true; });
     if (names.length && over()) flow.classList.add('brief');
     b.classList.toggle('tight', over()); // 小字都收了还差一点：手机主卡标题小一档、行距收紧
+    b.classList.toggle('bare', b.classList.contains('tight') && over()); // 还差：三步只留片段时间那一行，按钮要紧
   };
   const fit = new ResizeObserver(es => es.forEach(e => squeeze(e.target)));
   const squeezeAll = () => body.querySelectorAll('.k-card-b').forEach(squeeze); // 手机上主卡和页签卡分一屏高：画完、切页签、改窗口时先排好
@@ -338,7 +333,7 @@ export async function render(root, alive) {
       h('div', { class: 'wks', vars: { most } }, r.weeks.map(w => {
         const here = w.n === r.week;
         return tip(h('button', { class: 'wk', type: 'button', 'aria-current': here ? 'step' : null, 'aria-label': `${w.n}${named && w.short ? ` ${w.short}` : ''}，第 ${w.n} 周，${w.title}，已走 ${w.done} / ${w.total} 步${here ? '，这一周' : ''}`, onclick: () => weekSheet(w.n) },
-          h('span', { class: 'stack' }, w.steps.map((_, i) => h('i', { class: 'c' + (i < w.done ? ' on' : i === w.done && now.next?.week === w.n ? ' at' : '') }))), h('b', null, String(w.n)), named && h('small', null, w.short)), { title: `第 ${w.n} 周`, big: w.title, rows: [{ label: '已走', value: `${w.done} / ${w.total} 步` }] });
+          h('span', { class: 'stack' }, w.steps.map((_, i) => h('i', { class: 'c' + (i < w.done ? ' on' : i === w.done && now.next?.week === w.n ? ' at' : '') }))), h('b', null, String(w.n)), named && h('small', null, w.short)), { title: `第 ${w.n} 周${w.short ? `，${w.short}` : ''}`, big: w.title, rows: [{ label: '已走', value: `${w.done} / ${w.total} 步` }] });
       })),
       h('p', { class: 'aim' }, h('b', null, `${r.week == null ? '最后一周' : '这周'}：${now.cur.title}`), now.cur.goal && h('span', { 'data-spare': 0 }, `目标：${now.cur.goal}`)),
     ] });
@@ -412,14 +407,19 @@ export async function render(root, alive) {
   const sent = new Map(); // 答了、回包还没到的：不再问，免得记两次
   const todo = () => (due?.cards || []).filter(c => !sent.has(c.id)).slice(0, Math.max(0, ROUND - round.length - sent.size));
   const later = () => (due ? Math.max(0, due.due_total - due.broken - sent.size - todo().length) : 0); // 接口一次最多给 20 张，总数以 due_total 为准
-  function dueCard() {
-    if (!due) return card({ className: 'due', title: '要回头看', state: dueBad ? 'error' : 'loading', message: '读不到回测卡，稍后会自动再试', onRetry: () => { dueBad = false; draw(); loadDue(); } });
+  const dueCard = () => { const c = dueBody(); if (due || dueBad) c.querySelector('h2').tabIndex = -1; return c; }; // 没有题时焦点落在标题上；还在读时不让它接走焦点
+  function dueBody() {
+    if (!due) return card({ className: 'due', title: '要回头看', state: dueBad ? 'error' : 'loading', message: '读不到回测卡，稍后会自动再试', onRetry: async () => {
+      dueBad = false; draw(); await loadDue();
+      if (!alive() || document.activeElement !== document.body) return; // 人已经走到别处，不抢
+      const c = body.querySelector('.due'); (c.querySelector('button') || c.querySelector('h2'))?.focus({ preventScroll: true });
+    } });
     const left = todo(), cards = [...[...round, ...sent.values()].map(c => ({ ...c, answered: true })), ...left], lost = due.broken > 0 && `有 ${due.broken} 张读不出来`, old = stale(dueDay) ? dayName(dueDay) : '';
-    if (!cards.length) return card({ className: 'due', title: '要回头看', body: emptyState({ text: lost || (old ? `${old}没有要回头看的，今天的还没读到` : '没有要回头看的') }) });
-    return card({ className: 'due', title: '要回头看', note: left.length ? `${old ? `${old}读到` : '今天'} ${left.length} 张${later() ? `，后面还有 ${later()} 张` : ''}` : sent.size ? '正在记' : `${old || '今天'}的答完了`, body: [
+    if (!cards.length) return card({ className: 'due', title: '要回头看', body: emptyState({ text: (lost && lost + (later() ? `，后面还有 ${later()} 张，要等这些修好才取得到` : '')) || (old ? `${old}没有要回头看的，今天的还没读到` : '没有要回头看的') }) });
+    return card({ className: 'due', title: '要回头看', note: left.length ? `${old ? `${old}读到` : '今天'} ${left.length} 张${later() ? `，后面还有 ${later()} 张` : ''}` : sent.size ? '正在记' : lost && later() ? `后面还有 ${later()} 张` : `${old || '今天'}的答完了`, body: [
       h('div', { class: 'box', role: 'img', 'aria-label': INTERVALS.map((d, k) => `隔 ${d} 天的 ${cards.filter(c => c.stage === k).length} 张`).join('，') }, INTERVALS.map((d, k) => h('div', null, h('span', null, cards.filter(c => c.stage === k).map(c => h('i', { class: 'bit' + (c.answered ? ' on' : '') }))), h('small', null, `隔 ${d} 天`)))),
       lost && h('p', { class: 'lost' }, lost),
-      left.length ? h('p', { class: 'ask', 'data-spare': 0 }, prose(left[0].q.split(FENCE).filter((_, k) => k % 2 === 0).join(' '))) : h('p', { class: 'ask' }, '答对的隔更久再问，答错的明天再来。'),
+      left.length ? h('p', { class: 'ask', 'data-spare': 0 }, prose(left[0].q.split(FENCE).filter((_, k) => k % 2 === 0).join(' ')).replace(/`/g, '')) : h('p', { class: 'ask' }, '答对的隔更久再问，答错的明天再来。'),
       left.length > 0 && button({ label: '开始回测', icon: 'sync', onClick: () => quiz(todo()) }),
     ] });
   }
@@ -433,9 +433,10 @@ export async function render(root, alive) {
       }
     } catch { got = null; }
     if (!alive()) return;
-    if (!got) { if (!due) { dueBad = true; draw(); } return; } // 旧的留着，下次再读
-    const all = (Array.isArray(got.cards) ? got.cards : []), good = all.filter(askable);
-    got = { ...got, cards: good.map(c => ({ ...c, stage: num(c.stage) })), broken: all.length - good.length, due_total: num(got.due_total, all.length) };
+    // 样子不对也算没读到：没有清单、总数不是数或是负的、总数大于 0 却一张没给
+    if (!Array.isArray(got?.cards) || !(got.due_total >= 0) || (!got.cards.length && got.due_total > 0)) { if (!due) { dueBad = true; draw(); } return; } // 旧的留着，下次再读
+    const all = got.cards, good = all.filter(askable);
+    got = { ...got, cards: good.map(c => ({ ...c, stage: num(c.stage) })), broken: all.length - good.length };
     const again = round.length >= ROUND && good.length > 0, fresh = stale(dueDay); // 这一轮满了还有到期的：开下一轮
     dueDay = dayKey();
     if (again) round = [];
@@ -466,6 +467,7 @@ export async function render(root, alive) {
           const res = await postJson('/api/learn/due/grade', { id: c.id, ok });
           if (!res.ok) throw new Error('grade ' + res.status);
           g = await res.json();
+          if (g?.ok !== true) throw new Error('grade not ok');
         } catch {
           sent.delete(c.id);
           if (alive()) draw();
@@ -475,11 +477,12 @@ export async function render(root, alive) {
         }
         sent.delete(c.id);
         grades++;
-        if (ok) right++;
+        const passed = Number.isFinite(g.streak) ? g.streak > 0 : ok; // 同一张同一天记第二次，后端回的是第一次的结果
+        if (passed) right++;
         round.push(c);
         if (due) due = { ...due, due_total: due.due_total - 1, cards: due.cards.filter(x => x.id !== c.id) };
         const [, mm, dd] = txt(g.next_due).split('-').map(Number), when = dd ? `（${mm} 月 ${dd} 日）` : '';
-        after.append(h('p', { class: 'verdict' }, !ok ? `记下了，明天${when}再问一次` : g.days ? `稳过，${g.days} 天后${when}再问` : '稳过，隔更久再问'),
+        after.append(h('p', { class: 'verdict' }, (passed === ok ? '' : '这张今天记过一次，按第一次的算：') + (!passed ? `记下了，明天${when}再问一次` : g.days ? `稳过，${g.days} 天后${when}再问` : '稳过，隔更久再问')),
           h('p', { class: 'k-note' }, `出处：${src} `, c.href && h('a', { class: 'k-link', ...visit(c.href) }, h('span', null, '回原课'), icon('go'))),
           button({ label: i + 1 < list.length ? '下一张' : '完成这一轮', kind: 'primary', onClick: () => { rest('sheet'); i++; ask(); } }));
         if (alive()) { draw(); refill = loadDue(); }
@@ -512,8 +515,9 @@ export async function render(root, alive) {
   // 主卡打完勾就换成下一课、弹层换到下一题：连点的第二下会落在新的按钮上，或落到遮罩上把弹层关掉
   let tapped = { x: -99, y: -99, until: 0 };
   const guard = e => {
+    // 换题后半秒只挡键盘连按（焦点自动落在新选项上）；鼠标手指由「同一处」挡
     const t = performance.now(), ours = e.target.closest('.pg-learn, #scrim'), same = e.detail > 0 && t < tapped.until && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < 20;
-    if (same || (resting('next') && e.target.closest('.next')) || (resting('sheet') && scrim.contains(e.target)) || (resting('toast') && e.target.closest('.k-toast'))) { e.preventDefault(); e.stopPropagation(); return; }
+    if (same || (resting('next') && e.target.closest('.next')) || (e.detail === 0 && resting('sheet') && scrim.contains(e.target))) { e.preventDefault(); e.stopPropagation(); return; }
     if (ours && e.detail > 0) tapped = { x: e.clientX, y: e.clientY, until: t + REST };
   };
   document.addEventListener('click', guard, true);

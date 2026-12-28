@@ -446,3 +446,7 @@ body[data-m=review] .rv-stack .k-toast:not(.open){position:absolute;bottom:0}
 /* 窄电脑：没有空格的长课名折行，不横向撑开课程格 */
 @media(min-width:821px) and (max-width:899px){.pg-review .course{overflow-wrap:anywhere}.pg-review .course .caption{min-width:0}
 .pg-review .exam{overflow-wrap:anywhere;min-width:0}.pg-review .exam>span{flex:none;white-space:nowrap}}
+/* 电脑：问题和老师的话常常只有几行，高度让给章节列表 */
+@media(min-width:821px){.pg-review .rv-board{grid-template-rows:minmax(0,35fr) minmax(0,47fr) minmax(0,18fr)}}
+/* 窄电脑：章节、课程各排一列，考试日期放不下就换行，法语长词不从中间断开 */
+@media(min-width:821px) and (max-width:899px){.pg-review .chapter-list{grid-auto-flow:row;grid-template-columns:minmax(0,1fr);grid-template-rows:none}.pg-review .tiles{grid-template-columns:minmax(0,1fr)}.pg-review .exam{flex-wrap:wrap;gap:0 8px}.pg-review .overview{grid-template-columns:.7fr 1.3fr}}

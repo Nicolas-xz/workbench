@@ -43,14 +43,14 @@ const hook = async (p, body) => {
   if (id && body !== undefined) {
     if (S.hold) await S.hold;
     if (S.checkFail.has(id)) return [503, { detail: '编的原因' }];
-    if (!S.done.delete(id)) S.done.add(id);
+    if (body.done ?? !S.done.has(id)) S.done.add(id); else S.done.delete(id);
     return [200, { id, done: S.done.has(id) }];
   }
   if (p === '/api/learn/due/grade' && body !== undefined) {
     if (S.gradeFail) return [400, { detail: '编的原因' }];
     S.due = S.due.filter(c => c.id !== body.id);
     S.dueTotal--;
-    return [200, { ok: true, id: body.id, stage: 1, streak: 1, days: body.ok ? 3 : 1, next_due: '2026-03-04' }];
+    return [200, { ok: true, id: body.id, stage: 1, streak: body.ok ? 1 : 0, days: body.ok ? 3 : 1, next_due: '2026-03-04' }];
   }
 };
 
@@ -524,8 +524,8 @@ test('半秒从存完算起，换个位置点也不算：慢回包后马上再�
   await sleep(600);
   await tap('#modal', '下一张');
   await has('#modal', '第 2 /');
-  await tap('#modal', '对的那个'); // 不是同一个位置，也还在半秒内
-  await sleep(300);
+  await tap('#modal', '对的那个'); // 脚本点和键盘一样：换题后半秒内不认
+  await sleep(100);
   assert.equal(graded().length, 1);
   assert.doesNotMatch(await text('#modal'), /出处：/);
 });
@@ -700,14 +700,14 @@ test('别处已经打了勾，这页还是旧的再打：勾还在；切换接�
   }
 });
 
-test('这页读完路线、发出去之前别处刚好也打了勾：再切一次切回来', async () => {
+test('打勾带上 done：发出去之前别处刚好也打了勾，也不会切没', async () => {
   await open();
   const real = hook;
   let n = 0;
   me.hook = async (p, b) => { if (p.includes('/check/') && b !== undefined && !n++) S.done.add('w1'); return real(p, b); };
   await click(box('w1'));
   await toast('「编的课 w1」打上勾了');
-  assert.deepEqual([S.done.has('w1'), await ticked('w1'), checks()], [true, true, ['w1', 'w1']]);
+  assert.deepEqual([S.done.has('w1'), await ticked('w1'), checks(), me.posts.find(x => x[0].includes('/check/'))[1]], [true, true, ['w1'], { done: true }]);
 });
 
 test('接口里还有编码课链接也不给入口', async () => {
@@ -858,4 +858,117 @@ test('「还有几步」的清单里打勾再关，焦点回到「还有几步�
   await me.until(`${shut}&&!history.state?.learn`, '关掉');
   await sleep(300);
   assert.match(await focused(), /^还有 . 步/);
+});
+
+// ===== 上线后小修 =====
+
+test('打分回 200 但没有 ok: true：按没记上说', async () => {
+  for (const reply of [{}, { ok: false }, null]) {
+    S = fresh();
+    me.hook = async (p, b) => (p === '/api/learn/due/grade' && b !== undefined ? [200, reply] : hook(p, b));
+    await open();
+    await tap('.pg-learn .due', '开始回测');
+    await sleep(600);
+    await tap('#modal', '对的那个');
+    await has('#modal', '这张没记上，答案还在。');
+    assert.doesNotMatch(await text('#modal'), /稳过|出处/, JSON.stringify(reply));
+  }
+});
+
+test('回测缺项：{}、总数负数、总数大于 0 却一张没给，都说读不到，不说没有要回头看的', async () => {
+  for (const reply of [{}, { due_total: -1, cards: fresh().due.slice(0, 2) }, { due_total: 1, cards: [] }]) {
+    S = fresh();
+    me.hook = async (p, b) => (p === '/api/learn/due' ? [200, reply] : hook(p, b));
+    await open();
+    await has('.pg-learn .due', '读不到回测卡');
+    assert.doesNotMatch(await text('.pg-learn .due'), /没有要回头看|开始回测/, JSON.stringify(reply));
+  }
+});
+
+test('回测重试后焦点：有题到「开始回测」，没题到卡的标题，重画也不丢', async () => {
+  for (const [due, want] of [[fresh().due, '开始回测'], [[], '要回头看']]) {
+    S = fresh();
+    me.broken.add('/api/learn/due');
+    await open();
+    await has('.pg-learn .due', '读不到回测卡');
+    me.broken.clear();
+    S.due = due; S.dueTotal = due.length;
+    await me.ev(`(b=>{b.focus();b.click()})(${byText('.pg-learn .due', '再试')})`);
+    await me.until(`document.activeElement.innerText?.trim()===${JSON.stringify(want)}`, want);
+    assert.equal(await focused(), want);
+  }
+});
+
+test('同一张同一天记第二次：页面按后端回的第一次结果写', async () => {
+  for (const [first, pick, want] of [[{ streak: 0, days: 1 }, '对的那个', /记一次，按第一次的算：记下了，明天（3 月 4 日）再问一次/], [{ streak: 2, days: 7 }, '错的那个', /记过一次，按第一次的算：稳过，7 天后/]]) {
+    S = fresh();
+    me.hook = async (p, b) => (p === '/api/learn/due/grade' && b !== undefined ? [200, { ok: true, id: b.id, stage: 2, next_due: '2026-03-04', ...first }] : hook(p, b));
+    await open();
+    await tap('.pg-learn .due', '开始回测');
+    await sleep(600);
+    await tap('#modal', pick);
+    await has('#modal', '按第一次的算');
+    assert.match((await text('#modal')).replace('记过一次', first.streak ? '记过一次' : '记一次'), want);
+  }
+});
+
+test('刚勾完马上点撤销、刚换题马上点选项：换了个钮就算数；同一处第二下照旧不算', async () => {
+  evens();
+  await open();
+  await drawn();
+  await press(await spot(q(box('w1'))));
+  await toast('「编的课 w1」打上勾了');
+  await sleep(50);
+  await twice(q('.k-toast.open button'), 100);
+  await sleep(700);
+  assert.deepEqual(checks(), ['w1', 'w1']);
+  assert.equal(await ticked('w1'), false);
+  await tap('.pg-learn .due', '开始回测');
+  await sleep(600);
+  await tap('#modal', '对的那个');
+  await has('#modal', '出处：');
+  await press(await spot(byText('#modal', '下一张')));
+  await has('#modal', '第 2 /');
+  await press(await spot(byText('#modal', '对的那个')));
+  await has('#modal', '出处：');
+});
+
+test('坏卡占满 20 张：说后面还有几张', async () => {
+  S.due = S.due.map(c => ({ ...c, q: '' }));
+  await open();
+  await has('.pg-learn .due', '有 20 张读不出来，后面还有 7 张');
+});
+
+test('要回头看：不印反引号，字留着，只当文字', async () => {
+  S.due[0].q = '编的题 `<b>x</b>` 和 `[[1, 2]]` 有什么不同';
+  await open();
+  await has('.pg-learn .due', '编的题 <b>x</b> 和 [[1, 2]] 有什么不同');
+  assert.equal(await me.ev(`${q('.pg-learn .due .ask b')}`), null);
+});
+
+test('12 周路线：一格不到 72 像素名字全收起、只留周数，够宽才显示且隔开 8 像素；悬停和读屏仍给名字', async () => {
+  const names = ['认字入门', '查资料法', '做小助手啊', '评测方法', '看图识字', '上线发布', '复盘改进', '长期记忆', '多步任务', '安全防线', '面试准备', '作品收尾'];
+  const base = route();
+  S.route = { ...base, weeks: names.map((short, i) => ({ ...base.weeks[0], n: i + 1, short, steps: base.weeks[0].steps.map(s => ({ ...s, id: `${s.id}_${i}` })) })) };
+  for (const [size, shown] of [[[1280, 800], 0], [[1440, 900], 0], [[1912, 914], 12]]) {
+    await open(size);
+    const got = await me.ev(`[...document.querySelectorAll('.pg-learn .wk>small')].filter(s=>s.offsetWidth).map(s=>{const g=document.createRange();g.selectNodeContents(s);const r=g.getBoundingClientRect();return [r.left,r.right]})`);
+    assert.equal(got.length, shown, size.join('x'));
+    got.slice(1).forEach(([left], i) => assert.ok(left - got[i][1] >= 8, `${size} 第 ${i + 1}、${i + 2} 个隔 ${left - got[i][1]}`));
+    assert.match(await me.ev(`${q('.pg-learn .wk')}.getAttribute('aria-label')`), /认字入门/);
+  }
+  await open([1440, 900]);
+  await me.ev(`${q('.pg-learn .wk')}.dispatchEvent(new PointerEvent('pointerenter'))`);
+  await has('.k-tip', '认字入门');
+});
+
+test('360×640 长标题的视频步：「本周全部」还在主卡里', async () => {
+  S.done = new Set(['a1', 'i1', 'a2', 'w1', 'i2']);
+  S.plan = ['v1', 'a3', 'a4'];
+  S.titles.v1 = LONG60.slice(0, 50);
+  await open([360, 640]);
+  await sleep(300);
+  const [card, btn, clip] = await me.ev(`[${q('.pg-learn .next')},${byText('.pg-learn .next', '本周全部')},${q('.pg-learn .next .stay')}].map(e=>e.getBoundingClientRect().bottom)`);
+  assert.ok(btn <= card, `钮底 ${btn}，卡底 ${card}`);
+  assert.ok(clip > 0 && clip <= card, '片段时间还在');
 });

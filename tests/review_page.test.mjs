@@ -872,3 +872,53 @@ test('返工4 弄懂了回包没到就离开再回来、再点：只发一次，
   assert.deepEqual((await sent()).map(x=>x[0]), ['/api/log/questions/1/resolve']);
   assert.ok(!(await ids()).includes('resolve1'), '记上的那条不再列着');
 });
+
+// ===== 上线后小修 =====
+
+test('同一处每 400 毫秒一直点：隔一下算一下，不会永远不算', async () => {
+  await open4([1440, 900], '章节');
+  const at = await center(q('.pg-review [data-key=tick1]')), t = Date.now() / 1000;
+  await me.ev('__sent.length=0');
+  for (let k = 0; k < 5; k++) { await clickAt2(at, t + k * .4); await sleep(150); }
+  assert.equal(await me.ev('__sent.length'), 3);
+});
+
+test('老师的话两头的英文直引号去掉，只去最外面一对', async () => {
+  me.api['/api/review'][0].exam_note = '"会考 "推导" 一章"';
+  await open();
+  assert.equal(await me.ev(`${q('.pg-review .teacher')}.textContent`), '会考 "推导" 一章');
+});
+
+test('记上弄懂以后后端又改回没弄懂：这页照样列出来，能再记一次', async () => {
+  await open4([1440, 900], '问题与提示');
+  me.api['/api/log/questions'] = many().slice(0, 1);
+  await open([1440, 900]);
+  await click('.pg-review .resolve');
+  await me.until(`!${q('.pg-review .resolve')}`, '拿掉');
+  await me.ev("location.hash='#/week'");
+  await sleep(200);
+  await me.ev("location.hash='#/review'");
+  await me.until(`!!${q('.pg-review .resolve')}`, '又列出来', 3000);
+  await click('.pg-review .resolve');
+  await sleep(200);
+  assert.equal((await sent()).filter(x => x[0].includes('/resolve')).length, 2);
+});
+
+test('1280×800 章节名折成三行：前 4 行整行露出来，高度让给章节列表', async () => {
+  me.api['/api/review'][0].items = Array.from({ length: 12 }, (_, i) => item(i + 1, false, `第 ${i + 1} 章 ${'编的长章节名'.repeat(5)}`));
+  await open([1280, 800]);
+  await sleep(300);
+  const [list, rows] = await me.ev(`(l=>[l.getBoundingClientRect().bottom,[...l.querySelectorAll('.chapter')].slice(0,4).map(r=>Math.round(r.getBoundingClientRect().bottom))])(${q('.pg-review .chapter-list')})`);
+  assert.ok(rows.every(b => b <= list + 1), `列表底 ${list}，前 4 行底 ${rows}`);
+});
+
+test('821 和 860 宽：法语长词不从中间断开', async () => {
+  const fr = 'Électrophysiologie anticonstitutionnellement';
+  me.api['/api/review'] = [file(fr, [item(1, false, '第 1 章 Introduction à l’électroencéphalographie')], { days_left: 3 }), file('课程乙', [item(1, false)], { days_left: 20 })];
+  me.api['/api/review/weights'] = [{ name: fr, code: '', weight: 3, where: '', project: false }, { name: '课程乙', code: '', weight: 1, where: '', project: false }];
+  for (const size of [[821, 900], [860, 700]]) {
+    await open(size);
+    await sleep(300);
+    assert.deepEqual(await me.ev(`(()=>{const out=[],w=document.createTreeWalker(${q('.pg-review')},NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())for(const m of n.data.matchAll(/[A-Za-zÀ-ÿ]{3,}/g)){const r=document.createRange();r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);if(r.getClientRects().length>1)out.push(m[0])}return out})()`), [], size.join('x'));
+  }
+});
