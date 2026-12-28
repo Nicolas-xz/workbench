@@ -297,9 +297,9 @@ body[data-m=week] .top {display:none}
 .pg-week .board.lateMain .column {grid-template-rows:76px minmax(0,1fr) 140px}
 .pg-week .board.lateMain .night:not(:has(.live)) {align-items:start}
 .pg-week .board.lateMain .night .event:not(.live) {height:60px}
-.pg-week .night.multiple {display:grid;grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 22px}
+.pg-week .night.multiple {display:grid;grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 22px;justify-items:stretch}
 .pg-week .night.multiple:has(>.link[hidden]) {grid-template-rows:minmax(0,1fr)}
-.pg-week .nightList {display:flex;flex-direction:column;gap:4px;min-width:0;min-height:0;overflow:hidden;height:100%}
+.pg-week .nightList {display:flex;flex-direction:column;gap:4px;width:100%;min-width:0;min-height:0;overflow:hidden;height:100%}
 .pg-week .night.multiple .nightList .event:not(.live) {flex:none}
 .pg-week .board.lateMain .night.multiple .nightList .event:not(.live) {height:52px}
 .pg-week .night.multiple .nightList .event[hidden] {display:none}
@@ -308,6 +308,12 @@ body[data-m=week] .top {display:none}
 .pg-week .night.multiple .event:not(.live) .eventText {display:flex;align-items:center;gap:8px;padding:4px 6px}
 .pg-week .night.multiple .event:not(.live) .time {display:flex!important;font-size:11px}
 .pg-week .night.multiple .time svg {display:none}
+/* 窄格晚上小卡：标题占一整行、一行放不下用省略号，时间放下一行（1 件和多件统一） */
+.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .eventText {display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;padding:4px 6px}
+.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .title {display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:16px}
+.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .title span {display:inline;white-space:nowrap}
+.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live).cut .title span {mask-image:none}
+.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .time {line-height:14px}
 .pg-week .agenda .clearFilter {min-height:44px;background:var(--tint);border-radius:var(--r-in);color:var(--accent-ink)}
 .pg-week .k-top button:disabled {opacity:.55;cursor:default}
 .pg-week .panel .stat {grid-template-columns:28px 1fr 84px}

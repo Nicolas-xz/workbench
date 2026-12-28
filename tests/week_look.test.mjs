@@ -88,3 +88,71 @@ test('晚上那行被主卡撑高时：另外六天放得下就多露一件，�
   assert.equal(m.more, '另有 1 件', `数字应跟着变: ${JSON.stringify(m)}`);
   assert.equal(m.clip, false, `不许裁切: ${JSON.stringify(m)}`);
 });
+
+test('晚上小卡：和白天块左右对齐、窄格标题占一行时间在下一行、长标题省略号；1/2/3/6 件数量对得上', async () => {
+  const SIZES = [[1912, 914], [1440, 900], [1280, 800]];
+  const items = [
+    ['20:00', '20:20', '带括号的晚事（补充说明）', 'flex'],
+    ['20:20', '20:40', '十二个字的晚间小卡标题喔', 'flex'],
+    ['20:40', '21:00', '四字晚事', 'flex'],
+    ['21:00', '21:20', '第四件晚事', 'flex'],
+    ['21:20', '21:40', '第五件晚事', 'flex'],
+    ['21:40', '22:00', '第六件晚事', 'flex'],
+  ];
+  const bad = [];
+  // 单独补一组短标题（最容易露出 .nightList 没撑满居中）
+  await openWeek({
+    0: [['20:30', '22:00', '今晚主卡', 'proj']],
+    1: [['09:00', '10:00', '白天对照', 'flex'], ['20:00', '20:30', '晚事一', 'flex'], ['20:30', '21:00', '晚事二', 'flex'], ['21:00', '21:30', '晚事三', 'flex']],
+  }, { size: [1912, 914], hour: 21 });
+  const shortAlign = await r.ev(`(()=>{const cols=[...document.querySelectorAll('.pg-week .board .column')],col=cols[cols.findIndex(c=>c.classList.contains('today'))+1];
+    const dr=col.querySelector('.weekTrack .event').getBoundingClientRect();
+    return [...col.querySelectorAll('.night .event')].filter(e=>e.checkVisibility()).map(e=>{const er=e.getBoundingClientRect();return {t:e.querySelector('.title span').textContent,ld:Math.abs(er.left-dr.left),rd:Math.abs(er.right-dr.right),w:er.width,dw:dr.width};});})()`);
+  for (const c of shortAlign) if (c.ld > 1 || c.rd > 1) bad.push(`1912×914 短标题「${c.t}」左右没对齐白天块: L差${c.ld.toFixed(1)} R差${c.rd.toFixed(1)} (卡宽${c.w.toFixed(1)}/白${c.dw.toFixed(1)})`);
+  for (const size of SIZES) {
+    for (const cnt of [1, 2, 3, 6]) {
+      await openWeek({
+        0: [['20:30', '22:00', '今晚主卡', 'proj']],
+        1: [['09:00', '10:00', '白天对照', 'flex'], ...items.slice(0, cnt)],
+      }, { size, hour: 21 });
+      const m = await r.ev(`(()=>{
+        const cols=[...document.querySelectorAll('.pg-week .board .column')],col=cols[cols.findIndex(c=>c.classList.contains('today'))+1];
+        const day=col.querySelector('.weekTrack .event'),n=col.querySelector('.night'),dr=day.getBoundingClientRect(),nr=n.getBoundingClientRect();
+        const evs=[...n.querySelectorAll('.event')].filter(e=>e.checkVisibility()),more=n.querySelector('.link');
+        const cards=evs.map(e=>{
+          const er=e.getBoundingClientRect(),t=e.querySelector('.title'),ts=t.querySelector('span'),tm=e.querySelector('.time');
+          const tr=t.getBoundingClientRect(),tmr=tm?tm.getBoundingClientRect():null;
+          const rg=document.createRange();rg.selectNodeContents(ts);
+          const lineTops=new Set([...rg.getClientRects()].filter(x=>x.width>1).map(x=>Math.round(x.top))).size;
+          return {
+            text:ts.textContent,full:e.item.title,sr:e.querySelector('.sr').textContent,
+            leftDiff:Math.abs(er.left-dr.left),rightDiff:Math.abs(er.right-dr.right),
+            h:er.height,clip:e.scrollHeight>e.clientHeight+1,
+            lineTops,
+            titleBottom:tr.bottom,timeTop:tmr?.top??null,
+            ov:getComputedStyle(t).textOverflow,
+            w:er.width,dw:dr.width,
+            noParen:!/[（(]/.test(ts.textContent),
+          };
+        });
+        return {cards,shown:evs.length,more:more?.checkVisibility()?more.textContent.trim():'',moreBottom:more?.checkVisibility()?more.getBoundingClientRect().bottom-nr.bottom:0};
+      })()`);
+      const tag = `${size.join('×')} ${cnt}件`;
+      const left = cnt - m.shown;
+      const expectMore = left > 0 ? `另有 ${left} 件` : '';
+      if (m.more !== expectMore) bad.push(`${tag} 按钮不对: 实「${m.more}」期「${expectMore}」(shown=${m.shown})`);
+      if (cnt >= 2 && m.shown < 2) bad.push(`${tag} 至少应露 2 件，实际 ${m.shown}`);
+      if (m.moreBottom > 1) bad.push(`${tag} 另有按钮出底 ${m.moreBottom.toFixed(1)}`);
+      for (const c of m.cards) {
+        if (c.leftDiff > 1 || c.rightDiff > 1) bad.push(`${tag} 「${c.text}」左右没对齐白天块: L差${c.leftDiff.toFixed(1)} R差${c.rightDiff.toFixed(1)} (卡宽${c.w.toFixed(1)}/白${c.dw.toFixed(1)})`);
+        if (c.lineTops > 1) bad.push(`${tag} 「${c.text}」标题折了 ${c.lineTops} 行`);
+        if (cnt >= 2 && c.timeTop != null && c.timeTop < c.titleBottom - 1) bad.push(`${tag} 「${c.text}」时间没在标题下一行`);
+        if (c.clip) bad.push(`${tag} 「${c.text}」纵向裁字`);
+        if (!c.noParen) bad.push(`${tag} 「${c.text}」带了括号`);
+        if (!c.sr.includes(c.full)) bad.push(`${tag} 「${c.text}」读屏丢了全名`);
+      }
+      if (cnt >= 2 && m.cards[1] && m.cards[1].ov !== 'ellipsis') bad.push(`${tag} 长标题没开省略号: ${m.cards[1].ov}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
