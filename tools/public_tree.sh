@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 公开版 = 一个提交去掉它自己的 tools/publish-exclude.txt 里列的文件。publish.sh 推它，pre-push 钩子用 --check 认出没过滤的提交。
 # 用法：bash tools/public_tree.sh <提交>            打印过滤后的树的哈希（用临时 index，不碰工作区和暂存区）
-#       bash tools/public_tree.sh --check <提交...>  还有不该公开的文件就列出来、退出 1
+#       bash tools/public_tree.sh --check <提交...>  还有不该公开的文件，或文字里出现词表里的词，就列出来、退出 1
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export GIT_LITERAL_PATHSPECS=1
@@ -9,8 +9,10 @@ list_of() { git show "$1:tools/publish-exclude.txt" 2>/dev/null | tr -d '\r' | g
 
 if [ "${1:-}" = --check ]; then
   shift
-  # 过滤时清单自己也去掉了，所以树里还有清单就是没过滤，不管当前提交有没有清单
+  [ $# -gt 0 ] || exit 0
+  # 过滤时清单和词表自己也去掉了，所以树里还有就是没过滤，不管当前提交有没有清单
   list="tools/publish-exclude.txt
+tools/publish-words.txt
 $(list_of HEAD || true)"
   IFS=$'\n'; set -f
   bad=$(for c in "$@"; do
@@ -18,6 +20,21 @@ $(list_of HEAD || true)"
     git -c core.quotePath=false ls-tree -r --name-only "$c" -- $list
   done | sort -u)
   [ -z "$bad" ] || { echo "这些只在本机用，不能公开（用 tools/publish.sh 推，它会去掉）："; echo "$bad"; exit 1; }
+  words=tools/publish-words.txt
+  if [ -s "$words" ]; then
+    pat=$(mktemp); trap 'rm -f "$pat"' EXIT
+    tr -d '\r' < "$words" | grep -v -e '^[[:space:]]*$' -e '^#' > "$pat" || true
+    if [ -s "$pat" ]; then
+      hits=$(env -u GIT_LITERAL_PATHSPECS git -c core.quotePath=false grep -n -I -F -f "$pat" "$@" -- \
+        . ':!*.png' ':!*.jpg' ':!*.jpeg' ':!*.webp' ':!*.gif' ':!*.ico' ':!*.avif' ':!*.svg' \
+        ':!*.woff' ':!*.woff2' ':!*.ttf' ':!*.otf' ':!*.eot' | cut -d: -f1-3 | sort -u || true)
+      [ -z "$hits" ] || { echo "公开版文字里还有不该出现的词（只列位置）："; echo "$hits"; exit 1; }
+    else
+      echo "没查这类词"
+    fi
+  else
+    echo "没查这类词"
+  fi
   exit 0
 fi
 

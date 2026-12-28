@@ -239,3 +239,77 @@ def test_leftover_quant_file_stops_publish(listed):
     before = remote_head(listed)
     r = publish(listed)
     assert r.returncode == 1 and "web/Quant-new.js" in r.stdout and remote_head(listed) == before
+
+
+# ---- 公开版文字词表检查 ----
+WORDS = "tools/publish-words.txt"
+BAD_WORD = "XyzBlockedWord"
+
+
+def _add_words(repo, text=f"# 注释\n\n{BAD_WORD}\n"):
+    write(repo, WORDS, text)
+    old = (repo / LIST).read_text(encoding="utf-8")
+    if WORDS not in old.splitlines():
+        write(repo, LIST, old.rstrip("\n") + f"\n{WORDS}\n")
+    git(repo, "add", WORDS, LIST)
+    git(repo, "commit", "-q", "-m", "加词表")
+
+
+def test_word_list_blocks_hit_and_passes_when_removed(listed):
+    _add_words(listed)
+    # 过滤后的树不含词表本身
+    clean_tree = public_tree(listed, "HEAD").stdout.strip()
+    assert WORDS not in files(listed, clean_tree)
+    assert public_tree(listed, "--check", clean_tree).returncode == 0
+    # 放一处就红，只列文件和行号、不回显词本身
+    commit(listed, "docs/note.md", f"第一行\n这里写了{BAD_WORD}\n")
+    bad_tree = public_tree(listed, "HEAD").stdout.strip()
+    r = public_tree(listed, "--check", bad_tree)
+    out = r.stdout + r.stderr
+    assert r.returncode == 1 and "docs/note.md:2" in out and BAD_WORD not in out
+    assert publish(listed).returncode == 1
+    # 去掉就绿
+    commit(listed, "docs/note.md", "第一行\n改干净了\n")
+    ok_tree = public_tree(listed, "HEAD").stdout.strip()
+    assert public_tree(listed, "--check", ok_tree).returncode == 0
+    assert publish(listed).returncode == 0
+
+
+def test_word_list_skips_images_and_fonts(listed):
+    _add_words(listed)
+    for rel in ("docs/pic.png", "web/font.woff2", "docs/icon.svg"):
+        write(listed, rel, f"假文件内容 {BAD_WORD}\n")
+        git(listed, "add", rel)
+    git(listed, "commit", "-q", "-m", "加图片字体")
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    r = public_tree(listed, "--check", tree)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_missing_word_list_still_runs_and_warns(listed):
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    r = public_tree(listed, "--check", tree)
+    assert r.returncode == 0
+    assert "没查这类词" in r.stdout + r.stderr
+
+
+def test_word_list_file_itself_refused(listed):
+    # 就算忘了把词表写进清单，未过滤提交也不能过 --check
+    write(listed, WORDS, f"{BAD_WORD}\n")
+    git(listed, "add", WORDS)
+    git(listed, "commit", "-q", "-m", "词表没进清单")
+    r = public_tree(listed, "--check", "HEAD")
+    assert r.returncode == 1 and WORDS in r.stdout + r.stderr
+
+
+def test_word_list_crlf_and_comments_only(listed):
+    _add_words(listed)
+    (listed / WORDS).write_bytes(f"# 假词表\r\n\r\n{BAD_WORD}\r\n".encode("utf-8"))
+    commit(listed, "docs/a.txt", f"{BAD_WORD}\n")
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    r = public_tree(listed, "--check", tree)
+    assert r.returncode == 1 and "docs/a.txt:1" in r.stdout + r.stderr
+    # 只有注释和空行时不当空模式乱命中，照常提示「没查这类词」
+    (listed / WORDS).write_bytes(b"# only comment\r\n\r\n")
+    r = public_tree(listed, "--check", tree)
+    assert r.returncode == 0 and "没查这类词" in r.stdout + r.stderr
