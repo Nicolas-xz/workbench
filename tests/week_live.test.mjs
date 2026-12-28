@@ -899,10 +899,10 @@ test('周计划接真数据',async t=>{
    await owing();
    elsewhere((rows,i)=>rows[i]=['11:00','12:00','写周报','flex']);
    r.broken.clear();await sync();
-   await until('document.querySelector(".pg-week .stray")');
+   await until('JSON.parse(localStorage.'+MARKS+')[0]?.told==="gone"'); // 小标记早就在了，等它真说过「找不到」再挪回来
    elsewhere((rows,i)=>rows[i]=['10:00','11:00','写周报','flex']);
-   r.broken.add(DONE);await sync(); // 找着了却写不上：话跟着换，不再说找不到
-   await until('/还没跟上/.test(document.querySelector(".pg-week .notice").textContent)');
+   r.broken.add(DONE);await ev('__said.length=0');await sync(); // 找着了却写不上：话跟着换，不再说找不到
+   await until('__said.some(s=>/还没跟上/.test(s))');
    await click('.pg-week .stray');assert.match(await box(),/会自动补上/);assert.doesNotMatch(await box(),/找不到/);await shut();
    r.broken.clear();await sync();
    await until(find('写周报 10:00')+'?.classList.contains("done")&&!document.querySelector(".pg-week .stray")');
