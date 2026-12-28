@@ -20,15 +20,33 @@ $(list_of HEAD || true)"
     git -c core.quotePath=false ls-tree -r --name-only "$c" -- $list
   done | sort -u)
   [ -z "$bad" ] || { echo "这些只在本机用，不能公开（用 tools/publish.sh 推，它会去掉）："; echo "$bad"; exit 1; }
-  words=tools/publish-words.txt
-  if [ -s "$words" ]; then
-    pat=$(mktemp); trap 'rm -f "$pat"' EXIT
-    tr -d '\r' < "$words" | grep -v -e '^[[:space:]]*$' -e '^#' > "$pat" || true
-    if [ -s "$pat" ]; then
-      hits=$(env -u GIT_LITERAL_PATHSPECS git -c core.quotePath=false grep -n -I -F -f "$pat" "$@" -- \
+  if git cat-file -e "HEAD:tools/publish-words.txt" 2>/dev/null; then
+    tmpw=$(mktemp -d); trap 'rm -rf "$tmpw"' EXIT
+    raw="$tmpw/raw"; clean="$tmpw/clean"; pat="$tmpw/pat"; out="$tmpw/out"; err="$tmpw/err"
+    git show "HEAD:tools/publish-words.txt" > "$raw"
+    tr -d '\r' < "$raw" > "$clean"
+    rc=0
+    grep -v -e '^[[:space:]]*$' -e '^#' "$clean" > "$pat" 2>"$err" || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+      echo "处理词表出错（grep 退出 $rc）：" >&2
+      cat "$err" >&2
+      exit "$rc"
+    fi
+    if [ "$rc" -eq 0 ] && [ -s "$pat" ]; then
+      rc=0
+      env -u GIT_LITERAL_PATHSPECS git -c core.quotePath=false grep -n -I -F -f "$pat" "$@" -- \
         . ':!*.png' ':!*.jpg' ':!*.jpeg' ':!*.webp' ':!*.gif' ':!*.ico' ':!*.avif' ':!*.svg' \
-        ':!*.woff' ':!*.woff2' ':!*.ttf' ':!*.otf' ':!*.eot' | cut -d: -f1-3 | sort -u || true)
-      [ -z "$hits" ] || { echo "公开版文字里还有不该出现的词（只列位置）："; echo "$hits"; exit 1; }
+        ':!*.woff' ':!*.woff2' ':!*.ttf' ':!*.otf' ':!*.eot' > "$out" 2>"$err" || rc=$?
+      if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+        echo "扫公开版词表出错（git grep 退出 $rc）：" >&2
+        cat "$err" >&2
+        exit "$rc"
+      fi
+      if [ "$rc" -eq 0 ]; then
+        echo "公开版文字里还有不该出现的词（只列位置）："
+        cut -d: -f1-3 "$out" | sort -u
+        exit 1
+      fi
     else
       echo "没查这类词"
     fi

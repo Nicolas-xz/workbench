@@ -304,12 +304,86 @@ def test_word_list_file_itself_refused(listed):
 
 def test_word_list_crlf_and_comments_only(listed):
     _add_words(listed)
-    (listed / WORDS).write_bytes(f"# 假词表\r\n\r\n{BAD_WORD}\r\n".encode("utf-8"))
-    commit(listed, "docs/a.txt", f"{BAD_WORD}\n")
+    (listed / WORDS).write_bytes(f"# 假词表\r\n\r\n   \r\n{BAD_WORD}\r\n".encode("utf-8"))
+    git(listed, "add", WORDS)
+    git(listed, "commit", "-q", "-m", "CRLF 与空行词表")
+    commit(listed, "docs/a.txt", f"干净的一行\n{BAD_WORD}\n")
     tree = public_tree(listed, "HEAD").stdout.strip()
     r = public_tree(listed, "--check", tree)
-    assert r.returncode == 1 and "docs/a.txt:1" in r.stdout + r.stderr
+    out = r.stdout + r.stderr
+    assert r.returncode == 1 and "docs/a.txt:2" in out and "docs/a.txt:1" not in out
     # 只有注释和空行时不当空模式乱命中，照常提示「没查这类词」
-    (listed / WORDS).write_bytes(b"# only comment\r\n\r\n")
+    (listed / WORDS).write_bytes(b"# only comment\r\n\r\n   \r\n")
+    git(listed, "add", WORDS)
+    git(listed, "commit", "-q", "-m", "空词表")
     r = public_tree(listed, "--check", tree)
     assert r.returncode == 0 and "没查这类词" in r.stdout + r.stderr
+
+
+def test_word_list_reads_from_head_not_worktree(listed):
+    _add_words(listed)
+    commit(listed, "docs/leak.md", f"{BAD_WORD}\n")
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    # 工作区删掉词表（未提交），HEAD 里还有 -> 照样要查并拦住
+    (listed / WORDS).unlink()
+    r = public_tree(listed, "--check", tree)
+    out = r.stdout + r.stderr
+    assert r.returncode == 1 and "docs/leak.md:1" in out and "没查这类词" not in out
+
+
+def test_word_list_git_grep_error_fails(listed, tmp_path):
+    _add_words(listed)
+    commit(listed, "docs/clean.md", "ok\n")
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    real_git = shutil.which("git")
+    assert real_git
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    wrapper = fake_bin / "git"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        "for a in \"$@\"; do\n"
+        "  if [ \"$a\" = grep ]; then echo 'fatal: simulated git grep failure' >&2; exit 128; fi\n"
+        "done\n"
+        f"exec '{Path(real_git).as_posix()}' \"$@\"\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    os.chmod(wrapper, 0o755)
+    fake_bash_path = subprocess.check_output(
+        [BASH, "-c", f"printf '%s:%s' \"$(cygpath -u '{fake_bin.as_posix()}')\" \"$PATH\""], text=True
+    ).strip()
+    r = subprocess.run([BASH, "-c", f"PATH='{fake_bash_path}' bash tools/public_tree.sh --check '{tree}'"],
+                       cwd=listed, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "simulated" in (r.stdout + r.stderr)
+
+
+def test_word_list_grep_filter_error_fails(listed, tmp_path):
+    _add_words(listed)
+    commit(listed, "docs/clean.md", "ok\n")
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    real_grep = shutil.which("grep")
+    if not real_grep:
+        # Git Bash 里 grep 不一定在 Windows PATH 上，从 bash 找
+        real_grep = subprocess.check_output([BASH, "-c", "command -v grep"], text=True).strip()
+    fake_bin = tmp_path / "fakegrep"
+    fake_bin.mkdir()
+    wrapper = fake_bin / "grep"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        "for a in \"$@\"; do\n"
+        "  if [ \"$a\" = -v ]; then echo 'grep: simulated filter failure' >&2; exit 2; fi\n"
+        "done\n"
+        f"exec '{real_grep}' \"$@\"\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    os.chmod(wrapper, 0o755)
+    fake_bash_path = subprocess.check_output(
+        [BASH, "-c", f"printf '%s:%s' \"$(cygpath -u '{fake_bin.as_posix()}')\" \"$PATH\""], text=True
+    ).strip()
+    r = subprocess.run([BASH, "-c", f"PATH='{fake_bash_path}' bash tools/public_tree.sh --check '{tree}'"],
+                       cwd=listed, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "grep" in (r.stdout + r.stderr)
