@@ -18,6 +18,16 @@ const until = async (expression, why, ms = 8000) => {
 const open = async (hash, at = base) => { await cdp.send('Page.navigate', { url: 'about:blank' }); await cdp.send('Page.navigate', { url: `${at}/#/lesson?id=${hash}` }); };
 const FRAME = `document.querySelector('iframe.ls-page')`;
 const height = () => ev(`${FRAME}.getBoundingClientRect().height`);
+const stableHeight = async (why, { ms = 500, timeout = 5000 } = {}) => {
+  const seen = [];
+  let last = null, since = Date.now();
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(50)) {
+    const h = await height();
+    if (h !== last) { last = h; since = Date.now(); seen.push(h); }
+    else if (Date.now() - since >= ms) return h;
+  }
+  assert.fail(`高度没落定（${timeout}ms）：${why}；最后几次高度 = ${JSON.stringify(seen.slice(-10))}`);
+};
 const post = m => ev(`${FRAME}.contentWindow.postMessage(${m}, '*')`);
 const steps = () => ev(`[...document.querySelectorAll('.ls-step b')].map(x => x.textContent).join('|')`);
 const current = () => ev(`[...document.querySelectorAll('.ls-step')].findIndex(x => x.ariaCurrent === 'step')`);
@@ -141,7 +151,7 @@ try {
   await until(`!!${FRAME}`, '旧课的 iframe');
   await ev(`window.__old = ${FRAME}; location.hash = '#/lesson?id=good'`);
   await until(`parseFloat(${FRAME}?.style.height) > 300 && !__old.isConnected`, '新课的图文页');
-  const h1 = await height();
+  const h1 = await stableHeight('新课图文页高度');
   await ev(`dispatchEvent(new MessageEvent('message', { data: { lessonHeight: 999 } }))`); // 撤下来的 iframe 没有窗口，source 是 null 正好对上它
   await sleep(3500);
   assert.deepEqual(await ev(`[...document.querySelectorAll('iframe')].map(f => new URL(f.src).pathname)`), ['/api/lesson/good/page']);
