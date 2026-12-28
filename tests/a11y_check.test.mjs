@@ -102,9 +102,11 @@ const AXE = `globalThis.axe = { run: async () => {
   const h = location.hash, name = 'label-content-name-mismatch', v = (id, ...t) => ({ id, impact: 'serious', nodes: t.map(x => ({ target: [x] })) });
   if (h === '#/axe-broken') throw new Error('假 axe 坏了');
   if (h === '#/turns-bad') document.querySelector('#app').innerHTML = '<div class="k-state error">这一块读坏了</div>';
-  return { violations: { '#/gym': [v(name, '.gy-chart', '.not-listed'), v('color-contrast', '.gy-chart')], '#/known-only': [v(name, '.gy-chart')] }[h] || [] };
+  return { violations: { '#/gym': [v(name, '.x-chart', '.not-listed'), v('color-contrast', '.x-chart')], '#/known-only': [v(name, '.x-chart')] }[h] || [] };
 } };`;
 
+// 工具里的误报名单现在是空的：放一条进去，查它只认名单里的那条规则和那个类名
+const LISTED = ['const KNOWN = {};', 'const KNOWN = { "label-content-name-mismatch": [".x-chart"] };'];
 // 优先用 Chrome：下面切断外站域名后它不再外连；Edge 主进程会自己连微软，没有开关能关
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const browserEnv = process.env.ONE_SCREEN_BROWSER === undefined && fs.existsSync(CHROME) ? { ONE_SCREEN_BROWSER: CHROME } : {};
@@ -165,8 +167,8 @@ if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.st
       start('swap', quick, at('swap'), 'radar'),
       start('none', quick, at('none'), 'radar'),
       start('jump', [...quick, ['8790', banned]], at('jump'), 'radar'),
-      start('bad', [], at('good'), 'gym'),
-      start('good', [], at('good'), ',review,' + names(GOOD) + 'known-only,radar'),
+      start('bad', [LISTED], at('good'), 'gym'),
+      start('good', [LISTED], at('good'), ',review,' + names(GOOD) + 'known-only,radar'),
       start('port', [['8790', banned]], at('good'), 'calls-banned'),
       start('ws', [['8790', banned]], at('good'), 'ws-banned'),
     ]);
@@ -214,7 +216,7 @@ if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.st
     const { code, out } = runs.bad;
     assert.equal(code, 1, out);
     assert.equal(out.match(/label-content-name-mismatch（serious）×1  \.not-listed$/gm)?.length, 3, out);
-    assert.equal(out.match(/color-contrast（serious）×1  \.gy-chart$/gm)?.length, 3, out);
+    assert.equal(out.match(/color-contrast（serious）×1  \.x-chart$/gm)?.length, 3, out);
   });
   test('正常页面判通过，退出码 0：复习页的「没读到 课程权重.md」、标题中间的「读不到」、收起的别的警报、名单里的误报都不算；前沿页查了总览、阅读层、第一个有内容的领域', () => {
     const { code, out } = runs.good;

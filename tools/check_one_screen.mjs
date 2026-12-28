@@ -37,6 +37,8 @@ const DESKTOP_ONLY = /^#\/learn(\?|$)/;
 // 本机私有页里本来就往下滚的，名单在 local_extra.mjs；大屏两个尺寸仍只给前沿
 const RADAR = /^#\/radar(\?|$)/;
 const ALLOW_PAGE_SCROLL = new RegExp(`^#/(${["radar", ...(localExtra.SCROLL_PAGES ?? [])].join("|")})(\\?|$)`);
+// 健身页和训练页（同一张页）：900 宽及以下一列往下排，允许整页往下滑（2026-12-28 定）；1024 及以上照旧一屏。只免第 1 条，第 2–6 条照查
+const GYM_NARROW = /^#\/gym(\/train)?(\?|$)/, GYM_NARROW_MAX = 900;
 const only = opt("--only");
 const routes = [...(only !== null ? only.split(",") : ROUTES).map(r => "#/" + r), ...(opt("--extra") ? [opt("--extra")] : [])];
 if (routes.some(r => /^#\/map/.test(r))) { console.error("不检查 #/map"); process.exit(2); }
@@ -90,7 +92,7 @@ function radarFirstScreen(hash, { width, height }) {
 
 // 在页面里跑：校验路由、failNote 错误提示、#app 渲染以及一屏边界（空数组 = 一屏）
 function buildMeasureExpr(expectedHash, width, radar = null) {
-  const allowPageScroll = ALLOW_PAGE_SCROLL.test(expectedHash);
+  const allowPageScroll = ALLOW_PAGE_SCROLL.test(expectedHash) || (width <= GYM_NARROW_MAX && GYM_NARROW.test(expectedHash));
   return `(() => {
     const out = [], se = document.scrollingElement, H = innerHeight, W = ${width}; // 不用 innerWidth：手机页被撑宽时它会跟着变大，量不出横向溢出
     if (!se) return ['缺少文档根元素'];
@@ -288,16 +290,16 @@ function buildMeasureExpr(expectedHash, width, radar = null) {
       }
     }
     // 健身页人体图：显示着就得看得清，下限和 gym.css 是同一个数（读不到按 64）
-    for (const s of document.querySelectorAll('#app .gy-figs>svg')) {
+    for (const s of document.querySelectorAll('#app .pg-gym :is(.k-body-f, .gp-pair) svg')) {
       const h = s.getBoundingClientRect().height, min = parseFloat(css.get(s).getPropertyValue('--gy-fig-min')) || 64;
       if (s.getClientRects().length && h < min) out.push('人体图只有 ' + Math.round(h) + 'px 高，看不清（至少 ' + min + 'px，放不下就整块收掉）');
     }
-    // 健身页三张小卡（手机）：看得见的内容不许超出卡底；柱子要么看得清要么整块不画
-    for (const card of W <= 820 ? document.querySelectorAll('#app .gy-two>.gy-card') : []) {
+    // 健身页四张小卡（手机）：看得见的内容不许超出卡底；七天睡眠柱和水瓶要么看得清要么整块不画
+    for (const card of W <= 820 ? document.querySelectorAll('#app .pg-gym :is(.gy-act, .gy-weight, .gy-sleep, .gy-water)') : []) {
       const end = card.getBoundingClientRect().bottom;
       const over = Math.max(0, ...[...card.querySelectorAll('*')].filter(e => e.getClientRects().length && !deco(e)).map(e => e.getBoundingClientRect().bottom - end));
       if (over > 0.5) out.push('小卡内容掉出卡底 ' + name(card) + ' ' + Math.round(over) + 'px');
-      const pods = card.querySelector('.gy-pods'), min = parseFloat(css.get(card).getPropertyValue('--gy-pods-min')) || 16;
+      const pods = card.querySelector('.gy-nights, .gy-bottles'), min = parseFloat(css.get(card).getPropertyValue('--gy-pods-min')) || 16;
       if (pods?.getClientRects().length && pods.getBoundingClientRect().height < min) out.push('柱子只有 ' + Math.round(pods.getBoundingClientRect().height) + 'px 高 ' + name(card) + '（至少 ' + min + 'px，放不下就整块收掉）');
     }
     ${localExtra.CARD_CHECK ?? ""}

@@ -294,7 +294,9 @@ export async function render(root, alive) {
     if (goal !== (nx.week?.n || null)) { goal = nx.week?.n || null; if (chart?.isConnected) putLoad(); }
     const it = nextGym(nx, week?.days, dateKey), train = it?.j, moves = (nx.pairs || []).flatMap(p => [p.a, p.b]).filter(Boolean), v = vol && vol !== BAD && vol.chest != null ? vol : null; // 回来的是空的也算没读到，不写 0 组
     gymP.head.textContent = it?.what || '还没排下一次';
-    gymP.note.textContent = !it ? '' : nx.open ? '今天在练' : train && nx.day === dateKey ? '今天练' : train ? soon(nx.day, it.when.split(' ')[1]) : soon(nx.day);
+    const act = gymP.box.querySelector('.k-card-h a span');
+    if (act) act.textContent = !it ? '看看' : !train ? (nx.open ? '结束训练' : '看看') : nx.open ? '接着练' : '开练';
+    gymP.note.textContent = !it ? '' : nx.open ? (train ? '今天在练' : nx.open.n > 0 ? `已记 ${nx.open.n} 组` : '已停练') : train && nx.day === dateKey ? '今天练' : train ? soon(nx.day, it.when.split(' ')[1]) : soon(nx.day);
     const sum = v && PARTS.map(([name, ms]) => ({ label: name, muscles: ms, value: Math.round(ms.reduce((s, m) => s + (v[m] || 0), 0)) })), mean = sum && sum.reduce((s, o) => s + o.value, 0) / sum.length;
     gymP.put(sum ? k.bodyMap({ items: sum.map(o => ({ ...o, low: o.value < mean / 2 })), next: train ? moves.flatMap(m => m.primary || []) : [], title: '近四周组数', // 偏少：不到六块平均的一半
       note: train && moves.length ? [`${moves.length} 个动作`, nx.minutes && `约 ${nx.minutes} 分钟`].filter(Boolean).join('，') : it?.min ? `${it.min} 分钟` : null }) : k.errorState({ text: late('近四周组数'), onRetry: () => gymP.run() }));

@@ -37,8 +37,12 @@ export async function loadLog(week) {
 async function gymDetail(day) {
   const g = await load('/api/gym/next');
   if (!g) return [el('p', '动作单没读到，点「开始训练」看', { className: 'dim' })];
+  if (g.day === day.date && g.coach && g.coach.mode !== 'train') {
+    const c = g.coach, text = c.acute ? '今天先别练' : c.mode === 'cardio' ? (c.cardio_min > 0 ? `轻松有氧 ${c.cardio_min} 分钟` : '轻松有氧') : g.day === ymd(new Date()) ? '今天休息' : '下一次休息';
+    return [el('p', text, { className: 'dim' })];
+  }
   if (g.day !== day.date || !g.pairs.length) return [el('p', '这天的动作单到时候再排（看前面几次练没练），点「开始训练」看当天的', { className: 'dim' })];
-  const one = x => `${x.zh} ${x.sets} 组 × ${x.rep_low}–${x.rep_high} 次 · 留 ${x.rir} 次力气` + (x.weight == null ? ' · 第一次先试出重量' : ` · ${x.weight} kg`);
+  const one = x => `${x.zh} ${x.sets} 组 × ${x.rep_low}–${x.rep_high} 次` + (x.rir != null ? ` · 留 ${x.rir} 次力气` : '') + (x.weight == null ? ' · 第一次先试出重量' : ` · ${x.weight} kg`);
   const ol = el('ol', null, { className: 'steps' });
   // 热身是几步（各有要领和视频，在「开始训练」页看）；五分化里有的组只有一个动作（b 为空）
   ol.append(el('li', '热身：' + g.warmup.map(w => w.name).join(' → ')),

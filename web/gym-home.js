@@ -5,7 +5,7 @@ export function nextGym(nx, days, today) {
   const c = nx.coach, now = nx.day === today, date = `${nx.day.slice(8)}/${nx.day.slice(5, 7)}`;
   if (c && c.mode !== 'train') {
     const cardio = !c.acute && c.mode === 'cardio';
-    return { tag: '', j: '', what: c.acute ? '今天先别练' : cardio ? '轻松有氧' : now ? '今天休息' : '下一次休息', when: date, ...(cardio && c.cardio_min ? { min: c.cardio_min } : {}) };
+    return { tag: '', j: '', what: c.acute ? '今天先别练' : cardio ? '轻松有氧' : now ? '今天休息' : '下一次休息', when: date, ...(cardio && c.cardio_min > 0 ? { min: c.cardio_min } : {}) };
   }
   const at = days?.find(d => d.date === nx.day)?.rows?.find(r => /^健身/.test(r[2]))?.[0];
   return { tag: nx.open ? '今天在练' : '下一次', j: 'J' + nx.kind[1], what: nx.days?.find(x => x.kind === nx.kind)?.name || nx.title, when: nx.open ? '' : date + (at ? ' ' + at : '') };

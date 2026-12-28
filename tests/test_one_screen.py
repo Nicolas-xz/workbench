@@ -57,3 +57,53 @@ def test_radar_domains_redirect_is_not_followed(monkeypatch):
         for s in (srv, other):
             s.shutdown()
             s.server_close()
+
+
+def _marks(out, route):
+    """每种尺寸这一页是 ✓ 还是 ✗，连同它下面写的原因。"""
+    got, cur = {}, None
+    for line in out.splitlines():
+        if line.startswith(("✓", "✗")):
+            mark, _, w, hash_ = line.split()[:4]
+            cur = int(w.split("×")[0]) if hash_.split("（")[0] == route else None
+            if cur:
+                got.setdefault(cur, []).append(mark)
+        elif cur and line.startswith("    "):
+            got[cur].append(line.strip())
+    return got
+
+
+TALL = PAGE % "app.innerHTML = '<div style=\"height:3000px\">长</div>';"
+
+
+@pytest.mark.browser
+@requires_browser
+@pytest.mark.parametrize("route", ["#/gym", "#/gym/train"])
+def test_gym_may_scroll_only_at_900_and_below(route):
+    """健身页和训练页：900 宽及以下整页往下滑不算；1024 及以上照旧要一屏。"""
+    got = _marks(_check(TALL, "--extra", route).stdout, route)
+    assert {w for w, v in got.items() if "✗" in v} == {1440, 1280, 1366, 1180, 1024}, got
+    assert all(any("整页要往下滑" in x for x in got[w]) for w in (1440, 1024)), got
+    assert {w for w, v in got.items() if set(v) == {"✓"}} == {900, 860, 390, 375}, got
+
+
+@pytest.mark.browser
+@requires_browser
+def test_other_pages_still_one_screen_when_narrow():
+    """只放健身页和训练页：别的页窄了照样不许往下滑，地址只是开头像的也不放。"""
+    for route in ("#/week", "#/gymx"):
+        got = _marks(_check(TALL, "--extra", route).stdout, route)
+        assert all("✗" in v and any("整页要往下滑" in x for x in v) for v in got.values()) and len(got) == 9, got
+
+
+@pytest.mark.browser
+@requires_browser
+@pytest.mark.parametrize("route", ["#/gym", "#/gym/train"])
+def test_gym_narrow_still_checks_clipping(route):
+    """放的只是「整页往下滑」这一条：窄屏上卡片裁掉内容照样红。"""
+    page = PAGE % """
+      document.head.insertAdjacentHTML('beforeend', '<style>.k-card{height:40px;overflow:hidden}</style>');
+      app.innerHTML = '<div class="k-card"><p style="height:200px">放不下</p></div><div style="height:3000px">长</div>';"""
+    got = _marks(_check(page, "--extra", route).stdout, route)
+    for w in (900, 390):
+        assert "✗" in got[w] and any("卡片里被裁掉" in x for x in got[w]) and not any("整页要往下滑" in x for x in got[w]), got
