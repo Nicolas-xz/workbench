@@ -1172,4 +1172,32 @@ test('周计划接真数据',async t=>{
      assert.deepEqual(bad,[],size.join()+' '+hour);
    }
  });
+
+ // ---- 上线后小修：别把勾和备注弄丢 ----
+ const write=v=>ev('document.querySelector("dialog.pg-week textarea").value='+J(v));
+ const later=()=>ev('__at+=12e4'); // 刚写的也许还在路上，过一分钟才丢开；拨快两分钟
+
+ await t.test('没挪成，又在那个位置新建同名的并勾上：两件的勾和备注各归各的',async()=>{
+   for(const undo of [false,true]){
+     plan({0:DAY},WEEKLY);
+     await go();
+     const m=await perMin();
+     r.broken.add(EDIT);
+     await pull('写周报',p=>[p.x,p.y+60*m]);
+     await until('/时间没改成/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
+     r.broken.clear();
+     await click('.pg-week .create');await set('wksNlpIn','10:00 写周报');await click('#wksNSave');
+     await until('!document.querySelector("dialog.pg-week")&&'+find('写周报 10:00'));await idle();
+     await tap('写周报 10:00');await write('新的一份');await click('#wksEdDone');
+     await until(find('写周报 10:00')+'?.classList.contains("done")');await idle();await rest();
+     const both=[[today,'09:00','写周报','写了两页'],[today,'10:00','写周报','新的一份']];
+     assert.deepEqual(ticks(),both,'勾新的那件');
+     if(undo){
+       await tap('写周报 09:00');await click('#wksEdDone');
+       await until('!'+find('写周报 09:00')+'.classList.contains("done")');await idle();
+     }
+     await later();await sync();await paid();await rest();
+     assert.deepEqual(ticks(),both.slice(+undo),undo?'只撤原来那件的':'过一分钟再读');
+   }
+ });
 });

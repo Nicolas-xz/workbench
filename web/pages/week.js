@@ -424,7 +424,11 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  const keyOf=x=>({day:x.d.date,start:x.row[0],title:x.row[2]})
  // 一次保存要分几步写：哪步成了就记进 x.at（服务器上现在的样子），失败时说清哪些已经改好
- const stateOf=x=>x.at??={...keyOf(x),end:x.row[1]||'',kind:x.row[3],mark:x.record?keyOf(x):null,note:x.record?.note,owe:loose.findLast(o=>[o.from,...o.spots].some(k=>sameKey(k,keyOf(x))))}
+ const stateOf=x=>x.at??={...keyOf(x),seen:keyOf(x),end:x.row[1]||'',kind:x.row[3],mark:x.record?keyOf(x):null,note:x.record?.note,owe:loose.findLast(o=>ours(o,keyOf(x)))}
+ // 原位置上那件还在，就是没挪成：后来记的位置上是另外一件，不算它的
+ const ours=(o,k)=>sameKey(o.from,k)||!hits(week.days,o.from)&&o.spots.some(y=>sameKey(y,k))
+ // 这一条管得着哪几个位置上的勾：如今放着别的事的不管。own 是手上这件自己的位置，日程还没重读也认得出
+ const mine=(o,...own)=>[o.from,...o.spots].filter(k=>own.some(y=>y&&sameKey(k,y))||!hits(week.days,k))
  const placeOf=s=>({day:s.day,start:s.start,title:s.title})
  const sameKey=(a,b)=>a.day===b.day&&a.start===b.start&&norm(a.title||'')===norm(b.title||'')
  // 写日程的一步。want 是写成以后该多出来的那一行（删除没有）。没回音时重读那天，比写之前多一条就是写成了
@@ -471,8 +475,8 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  // 只有一条规矩：新位置写成了才撤旧的，没有新位置就一条不动、回 false。
  // 旧位置上都没有记录了，就是主人撤了勾，或者别的页面补完了，不再写
- async function follow(o,to){
-   const old=[o.from,...o.spots],span=old.map(k=>k.day).sort()
+ async function follow(o,to,seen){
+   const old=mine(o,to,seen),span=[o.from,...o.spots].map(k=>k.day).sort()
    const records=await load('/api/log?start='+span[0]+'&end='+span.at(-1))
    if(!Array.isArray(records))throw Error('读不到完成记录')
    const had=old.filter(k=>records.some(r=>isRecord(r,k)))
@@ -506,7 +510,7 @@ export async function render(host,alive,query=new URLSearchParams()){
  // 主人自己撤勾：新旧位置上的都撤
  async function forget(s){
    if(s.owe)await carrying
-   for(const k of s.owe?[s.owe.from,...s.owe.spots]:s.mark?[s.mark]:[])await record(k,false)
+   for(const k of s.owe?mine(s.owe,s.seen,placeOf(s)):s.mark?[s.mark]:[])await record(k,false)
    if(s.owe)settle(s.owe)
    s.owe=s.mark=null
  }
@@ -542,7 +546,7 @@ export async function render(host,alive,query=new URLSearchParams()){
      // 后端按「哪天、几点、标题」记完成，安排改了它不跟着走：先补新的再撤旧的，中间断了也不会丢勾
      if(s.owe)await step('完成记录',async()=>{
        await carrying
-       await follow(s.owe,placeOf(s))
+       await follow(s.owe,placeOf(s),s.seen)
        s.owe=null;s.mark=placeOf(s)
      })
    },fresh?'已添加':'已保存',{day:after&&to.day,item:{d:{date:to.day},row:[to.start,to.end,to.title]}})
