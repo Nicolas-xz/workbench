@@ -1289,4 +1289,25 @@ test('周计划接真数据',async t=>{
    await until(find('写周报 10:00')+'?.classList.contains("done")');await paid();
    assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页']]);
  });
+
+ await t.test('找不到挪去哪的小标记：照它说的做一遍，勾上了、标记也收得掉',async()=>{
+   await owing();
+   elsewhere((rows,i)=>rows[i]=['11:00','12:00','写周报','flex']);
+   r.broken.clear();await sync();
+   await until('/请看一眼/.test(document.querySelector(".pg-week .notice").textContent)');
+   await click('.pg-week .stray');
+   assert.match(await box(),/去那件上再勾一次，勾好后回这里点「不再提醒」/);
+   await shut();
+   await tap('写周报 11:00');await click('#wksEdDone');
+   await until(find('写周报 11:00')+'?.classList.contains("done")');await idle();
+   await click('.pg-week .stray');await click('dialog.pg-week .forget');
+   await until('!document.querySelector(".pg-week .stray")');
+   assert.equal(await kept(),0);
+ });
+
+ // 到主页去：同一份日程和完成记录，本机存的东西留着；钟拨到 9 点，10:00 那件还没过期
+ const home=async()=>{r.api['/api/today']={rows:days[6].rows};await r.open(PC,{hash:'#/',keep:true,hour:9});await until(CHECK)};
+ const CHECK='[...document.querySelectorAll(".hm-today .k-row")].find(e=>e.textContent.includes("10:00"))?.querySelector(".k-check")';
+ const tickHome=async(on,n)=>{await until(CHECK+'.getAttribute("aria-checked")==='+J(String(!on)));await ev(CHECK+'.click()');for(let i=0;i<200&&logs().length<n;i++)await rest(25);await rest(300)};
+ const list=()=>ev('localStorage.'+MARKS);
 });

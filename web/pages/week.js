@@ -760,7 +760,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    const list=loose.filter(o=>o.told)
    return list.length>0&&btn('stray link',list.length+' 条完成记录没跟上',()=>modal('没跟上的完成记录',list.map(o=>el('strayItem',
      el('summary',shown(o.from.title)),el('sub','打勾时是 '+date(o.from.day)+' '+(o.from.start||'没定时间')),o.note&&el('','备注：'+o.note),
-     el('',o.told==='gone'?'这件安排在别处改过或删掉了，找不到它现在在哪。完成记录和备注都还在，没有动。要算到改过的那件上，就去那件上再勾一次。':o.told==='drop'?'安排已经删了，完成记录还没撤掉，工作台好了会自动撤。':'安排已经挪了，完成记录还没写过去。记录和备注都还在，工作台好了会自动补上。'),
+     el('',o.told==='gone'?'这件安排在别处改过或删掉了，找不到它现在在哪。完成记录和备注都还在，没有动。要算到改过的那件上，就去那件上再勾一次，勾好后回这里点「不再提醒」。':o.told==='drop'?'安排已经删了，完成记录还没撤掉，工作台好了会自动撤。':'安排已经挪了，完成记录还没写过去。记录和备注都还在，工作台好了会自动补上。'),
      o.told==='gone'&&btn('forget action','不再提醒',()=>{settle(o);shutBox();render()})))),compact.matches?list.length+' 条没跟上':list.length+' 条完成记录没跟上',icon('go'))
  }
  function side(){
