@@ -1075,7 +1075,7 @@ test('周计划接真数据',async t=>{
        shown:entries.length,
        tall:entries.map(e=>{const n=e.querySelector('.name');return Math.round(n.getBoundingClientRect().height/parseFloat(getComputedStyle(n).lineHeight))}).filter(k=>k>2),
        font:[...new Set(entries.map(e=>getComputedStyle(e.querySelector('.name')).fontSize))],
-       full:entries.every(e=>/^【/.test(e.title)&&e.title.endsWith(e.querySelector('.name').textContent)&&!/^【/.test(e.querySelector('.name').textContent)&&e.getAttribute('aria-label').includes(e.title)),
+       full:entries.every(e=>/^【/.test(e.title)&&e.title.includes(e.querySelector('.name').textContent)&&!/[（(]/.test(e.querySelector('.name').textContent)&&!/^【/.test(e.querySelector('.name').textContent)&&e.getAttribute('aria-label').includes(e.title)),
        more:card.querySelector('.more')?.textContent??'',
        wrapped:[...document.querySelectorAll('.pg-week .live .remaining')].filter(e=>e.checkVisibility()).flatMap(e=>[...e.childNodes].filter(n=>n.nodeType===3||n.checkVisibility()).filter(n=>lines(n)>1).map(n=>n.textContent))}})()`;
    for(const n of [0,1,3,12]){

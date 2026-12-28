@@ -216,8 +216,28 @@ export async function render(root, alive) {
       !main.length && over.length ? h('h3', null, lateText) : null,
       list.length ? fitBox(list.map(rowOf), { onMore: all, foot: main.length && over.length ? h('button', { class: 'k-more slim', type: 'button', onclick: all }, lateText) : null }) : k.emptyState({ text: today.error || NOT_SCHEDULED }),
       main.length && over.length ? h('div', { class: 'hm-late' }, h('h3', null, lateText), fitBox(over.map(rowOf), { onMore: all })) : null);
+    fitToday();
     fillAll();
   }
+  // 晚间 main 只有一两件：按内容高固定 flex-basis，剩下的全给过期；避免 flex:0 1 auto 引起 ResizeObserver 循环
+  let dayRaf = 0;
+  function fitToday() {
+    const b = dayP.body, mainBox = b.querySelector(':scope > .k-fit'), lateBox = b.querySelector(':scope > .hm-late');
+    if (!mainBox || !lateBox || !lateBox.checkVisibility()) { if (mainBox) mainBox.style.flex = ''; return; }
+    const strip = b.firstElementChild, lateFit = lateBox.querySelector('.k-fit');
+    const sumH = xs => xs.reduce((s, e) => { const w = e.hidden; e.hidden = false; const v = e.offsetHeight; e.hidden = w; return s + v; }, 0);
+    const stripH = strip ? strip.offsetHeight + (parseFloat(getComputedStyle(strip).marginBottom) || 0) : 0;
+    const avail = b.clientHeight - stripH - (lateBox.offsetHeight - lateFit.clientHeight);
+    if (avail <= 0) return;
+    const mainRows = [...mainBox.querySelectorAll('.k-row')], lateRows = [...lateFit.querySelectorAll('.k-row')];
+    const mainNeed = sumH(mainRows), lateNeed = sumH(lateRows);
+    const lateFloor = Math.min(lateRows.length >= 2 ? 112 : 60, Math.round(avail * 0.4));
+    const h = mainNeed + lateNeed <= avail ? mainNeed : Math.min(mainNeed, Math.max(0, avail - Math.min(lateNeed, Math.max(lateFloor, avail - mainNeed))));
+    const next = `0 0 ${Math.floor(h)}px`;
+    if (mainBox.style.flex !== next) mainBox.style.flex = next;
+  }
+  const dayRO = new ResizeObserver(() => { cancelAnimationFrame(dayRaf); dayRaf = requestAnimationFrame(fitToday); });
+  dayRO.observe(dayP.body);
   // 「全部」弹窗：做完的、过期的、吃饭通勤都在；开着的时候跟着变
   function fillAll() {
     if (!allBox) return;
@@ -437,7 +457,7 @@ export async function render(root, alive) {
   every(() => { if (today && band) band.set(bandData()); }, 60000);
   const back = () => { if (!document.hidden) tick(); }; // 手机从后台回来先对一次钟，日期变了马上换天
   document.addEventListener('visibilitychange', back);
-  onLeave(() => { document.removeEventListener('visibilitychange', back); courseRO.disconnect(); barMO.disconnect(); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
+  onLeave(() => { document.removeEventListener('visibilitychange', back); cancelAnimationFrame(dayRaf); dayRO.disconnect(); courseRO.disconnect(); barMO.disconnect(); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
   await Promise.all(firsts.map(p => Promise.resolve(p).catch(err => console.error(err))));
   if (alive()) home.removeAttribute('aria-busy');
 }

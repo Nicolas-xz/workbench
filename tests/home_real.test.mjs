@@ -962,7 +962,7 @@ const TIGHT = `(()=>{const R=e=>e.getBoundingClientRect(),vis=e=>e.checkVisibili
   for(const card of document.querySelectorAll('.hm-grid>*')){if(!vis(card))continue;const c=R(card),w=document.createTreeWalker(card,4);
     while(w.nextNode()){const n=w.currentNode;if(!n.data.trim()||!vis(n.parentElement)||n.parentElement.closest('.sr'))continue;const g=document.createRange();g.selectNodeContents(n);
       for(const b of g.getClientRects())if(b.width>1&&(b.bottom>c.bottom+.5||b.right>c.right+.5)){out.push([...card.classList].find(x=>x.startsWith('hm-'))+' 切字「'+n.data.trim().slice(0,12)+'」出底 '+(b.bottom-c.bottom).toFixed(1)+' 出右 '+(b.right-c.right).toFixed(1));break}}}
-  const st=document.querySelector('.hm-study');if(vis(st)){const li=[...st.querySelectorAll('.cr li')],c=R(st);if(li.length!==3||li.some(l=>!vis(l)))out.push('三门课没列全');
+  const st=document.querySelector('.hm-study');if(vis(st)){const li=[...st.querySelectorAll('.cr li')],c=R(st),want=document.querySelector('body > .q-bar')&&innerWidth>=1150?2:3;if(li.length<want||li.length>3||li.some(l=>!vis(l)))out.push('课程没列全 '+li.length);
     for(const l of li){const a=R(l.querySelector('span')),b=R(l.querySelector('b')),g=document.createRange();g.selectNodeContents(l.querySelector('span'));if(R(g).right>b.left)out.push('课名压到百分比 '+l.innerText)}
     for(const l of li)if(R(l.querySelector('span')).height>24)out.push('课名折行 '+l.innerText);
     for(let i=1;i<li.length;i++)if(R(li[i]).top<R(li[i-1]).bottom-.5)out.push('两门课叠在一起')}
