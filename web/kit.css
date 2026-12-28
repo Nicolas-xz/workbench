@@ -291,12 +291,12 @@
   .k-mtile-f { grid-column: 2 / -1; }
 }
 /* 80 的图加最长的价格和涨跌（¥12,345.60 −12.3%）要 221：不到就让价格太长时涨跌落到下一行，图再让一点 */
-@container (min-width: 170px) and (max-width: 220.9px) {
+@container (170px <= width < 221px) {
   .k-mtile > div { grid-template-columns: min(var(--pic, 80px), 100cqw - 118px) minmax(0, 1fr); column-gap: 8px; }
-  .k-mtile-v { grid-column: 2; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 4px; }
+  .k-mtile-v { grid-column: 2 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 4px; }
 }
 /* 更窄：图再让就太小，改成图和名字一排，价格和涨跌在下面占满整宽 */
-@container (min-width: 144px) and (max-width: 169.9px) {
+@container (144px <= width < 170px) {
   .k-mtile > div { grid-template-columns: calc(var(--pic, 80px) * .6) 1fr auto; column-gap: 8px; }
   .k-mtile .k-thumb { grid-area: 1 / 1 / 2 / 2; }
   .k-mtile div > span:not(.k-thumb) { align-self: center; }
