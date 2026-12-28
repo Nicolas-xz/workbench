@@ -118,14 +118,17 @@ body[data-m=week] .top {display:none}
 .pg-week .now.across {height:0;border-top:1px solid var(--accent);width:12px;left:-4px}
 .pg-week .across .stamp {display:none}
 .pg-week .across::before {content:'';position:absolute;top:-5px;left:1px;width:8px;height:8px;border-radius:50%;background:var(--surface);box-shadow:0 0 0 2px var(--accent)}
-.pg-week .energy .filter .k-icon {width:32px;height:32px;padding:7px;border-radius:var(--r-in);background:var(--well)}
+/* 六类的行高跟着卡片走，图标跟着行高缩；再矮就少放一条过期 */
+.pg-week .energy .filters {grid-auto-rows:minmax(28px,1fr);min-height:168px}
+.pg-week .energy .filter .k-icon {height:100%;max-height:32px;width:auto;aspect-ratio:1;padding:7px;border-radius:var(--r-in);background:var(--well)}
 .pg-week .legend {padding-bottom:8px;border-bottom:1px solid var(--line)}
 .pg-week .energy .filter {gap:var(--gap)}
 .pg-week .foot .usage {gap:4px}
 .pg-week .now:not(.across) .stamp {left:0;right:auto;border-radius:8px}
 @media(max-height:780px){
  .pg-week .energy .k-dial {width:19vh}
- .pg-week .energy .filter .k-icon {width:24px;height:24px;padding:4px}
+ .pg-week .energy .filters {grid-auto-rows:minmax(24px,1fr);min-height:144px}
+ .pg-week .energy .filter .k-icon {max-height:24px;padding:4px}
 }
 .pg-week .day:hover,.pg-week .filter:hover,.pg-week .entry:hover {background:var(--well)}
 .pg-week .night {display:flex;align-items:stretch;justify-content:center;min-height:0}

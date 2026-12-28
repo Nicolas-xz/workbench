@@ -1383,4 +1383,20 @@ test('周计划接真数据',async t=>{
    assert.match(await row('健身'),/\/ 1 h/);
    assert.match(await row('私事'),/\/ 2\.5 h/);
  });
+
+ await t.test('这周用时：过期卡放满时最后一类离卡片下沿至少 12 像素，六类不叠、图标不出行',async()=>{
+   for(const [n,name] of [[3,'长'],[4,'短'],[5,'短'],[12,'长']]){
+     const rows=pile(n);
+     if(name==='短')for(const list of Object.values(rows))for(const x of list)x[2]='浇花 '+x[0];
+     plan(rows);
+     await go([1912,914]);
+     for(const [w,h] of [[1912,914],[1912,880],[1912,840],[1912,790],[1440,900],[1280,800],[1280,720],[1024,768]]){
+       await cdp.send('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false});await rest(200);
+       const see=await ev(`(()=>{const c=document.querySelector('.pg-week .energy').getBoundingClientRect(),f=[...document.querySelectorAll('.pg-week .energy .filter')].map(e=>[e.getBoundingClientRect(),e.querySelector('.k-icon').getBoundingClientRect()]);return {gap:c.bottom-f.at(-1)[0].bottom,row:f[0][0].height,icon:[f[0][1].width,f[0][1].height],bad:f.filter(([r,i],k)=>k&&r.top<f[k-1][0].bottom-.5||i.top<r.top-.5||i.bottom>r.bottom+.5).length}})()`),at=[w,h,n,name].join()+' '+J(see);
+       assert.ok(see.gap>=12&&!see.bad&&see.row>=23.5,at);
+       assert.ok(Math.abs(see.icon[0]-see.icon[1])<1&&see.icon[0]>=23.5&&see.icon[0]<=32.5,'图标是方的：'+at);
+       assert.ok((await ev(OVER)).every(k=>k<=1)&&await ev(SHOWN)>0,at);
+     }
+   }
+ });
 });

@@ -978,9 +978,11 @@ export async function render(host,alive,query=new URLSearchParams()){
    const ring=(onMore||held>=0)&&was.matches(':focus-visible')
    const boxes=[card.previousElementSibling,card.parentElement]
    const show=n=>{rows.forEach((r,i)=>r.hidden=i>=n);more.hidden=n===rows.length;more.textContent=more.hidden?'':n?'还有 '+(rows.length-n)+' 件':'看这 '+rows.length+' 件'}
+   // 光看溢出不够：最后一类可以把卡片下面的留白吃光还不算溢出，所以另量一次，至少留 12
+   const last=boxes[0].querySelector('.filter:last-child'),low=()=>boxes[0].getBoundingClientRect().bottom-last.getBoundingClientRect().bottom<12
    let n=rows.length
    show(n)
-   while(n&&boxes.some(b=>b.scrollHeight>b.clientHeight+1))show(--n)
+   while(n&&(boxes.some(b=>b.scrollHeight>b.clientHeight+1)||low()))show(--n)
    // 上面试放时会把停着焦点的按钮藏一下，浏览器就把焦点摘了：放回去；收起的落到最后一条
    if(held>=n||onMore)(more.hidden?rows.at(-1):more).focus({preventScroll:true,focusVisible:ring})
  }
