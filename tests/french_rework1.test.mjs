@@ -577,3 +577,31 @@ test('单5-9 过了夜点「再试一次」：还是原号（两个台上和首�
   await reactLost(); await overnight(); await exit(); await click('再试一次'); await sent('postReactionDone', 2); await sameId('postReactionDone');
   await gradeLost(); await overnight(); await exit(); await click('再试一次'); await sent('postCardGrade', 2); await sameId('postCardGrade');
 });
+
+// ===== 打分还在路上就退出再进：这条没记上走的是台上接手的那个 back =====
+const reenterLost = async () => {
+  await openPage(cdp, ''); await click('开口卡片');
+  await until(`!!document.querySelector('[data-stage="cards"] .fr-st-bigfr')`, '卡片台');
+  await click('翻面看答案');
+  await setFault(cdp, { postCardGrade: 'hold' });
+  await pressKey(cdp, '3'); await sent('postCardGrade', 1);
+  await exit(); await click('开口卡片');
+  await until(`!!document.querySelector('[data-stage="cards"]')`, '再进卡片台');
+  await setFault(cdp, { postCardGrade: 'lost', getPacks: '500' });
+  await failed(); await sleep(400); await setFault(cdp, {});
+};
+const retryOnce = async () => { await click('再试一次'); await sent('postCardGrade', 2); await sameId('postCardGrade'); };
+test('单6-1 退出再进后在卡片里点「再试一次」：原号', async () => { await reenterLost(); await retryOnce(); });
+test('单6-2 退出再进后回首页点「再试一次」：原号', async () => { await reenterLost(); await exit(); await retryOnce(); });
+test('单6-3 退出再进后过了夜：卡片里、首页点「再试一次」都是原号', async () => {
+  await reenterLost(); await overnight(); await retryOnce();
+  await reenterLost(); await overnight(); await exit(); await retryOnce();
+});
+test('单6-4 退出再进后直接再打同样的分：原号', async () => {
+  await reenterLost(); await click('翻面看答案'); await pressKey(cdp, '3'); await sent('postCardGrade', 2); await sameId('postCardGrade');
+});
+test('单6-5 首页带进来的「列表没刷新」不盖住卡片里的「没记上」', async () => {
+  await reenterLost();
+  const text = await failText(cdp);
+  assert.match(text, /没记上/, text); assert.doesNotMatch(text, /列表没刷新/);
+});

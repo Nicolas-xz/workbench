@@ -812,6 +812,7 @@ export async function render(host, alive) {
     const [, m, d] = loadedDay.split('-').map(Number);
     faultEl.show(`${lead}：${loadError}${isOld() ? `。现在看的是 ${m} 月 ${d} 日的数` : ''}`, async () => { await reload(lead); if (!stage) renderApp(); });
     staleList = true;
+    stage?.owe?.(); // 台上有没记上的，先露那条；列表下回取到了自然就新了
   }
 
   // 回首页：先用手上的数据画出来，再取新的
@@ -3151,7 +3152,7 @@ export async function render(host, alive) {
           d.putBack(busy || flipped || listening || said.trim() ? 1 : 0);
           repaint();
           if (!graded && !canSwap(d.card.id)) { faultEl.show(lostText([{ ...d, why }])); return; } // 已经换不了，再试没用
-          lost.push({ kind: d.kind, gid: d.gid, card: d.card, why });
+          lost.push({ ...d, why }); // 整条带过去：少了请求号和日期，「再试一次」就记两次
           at.owe();
         },
       });
