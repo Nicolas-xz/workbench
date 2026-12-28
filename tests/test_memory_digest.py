@@ -1,7 +1,12 @@
 """每天的原始记录摘要：对话框、工作台记录、Claude Code 会话、自动记忆、学习记录。测试数据都是编的句子。"""
 import json
 import os
-from datetime import date, datetime, timezone
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+import test_digest_gap as gap
 
 from workbench import log, memory_digest as md
 from workbench.config import Config
@@ -210,6 +215,26 @@ def test_old_session_with_status_tail_and_filtered_only_not_flagged_empty(tmp_pa
     assert _cc_body(tmp_path) == "（无）"
 
 
+def test_sdk_cli_program_input_is_not_owner_or_unreadable(tmp_path):
+    rec = {"type": "user", "entrypoint": "sdk-cli", "promptSource": "sdk", "timestamp": ts(9),
+           "message": {"role": "user", "content": "程序自动提交的任务"}}
+    session(tmp_path / "projects", "program", [rec])
+    stats = {}
+    out = run(tmp_path, stats=stats)
+    assert "程序自动提交的任务" not in out and "一句也没解析出来" not in out
+    assert stats["receipt"]["owner_total"] == 0 and stats["receipt"]["unreadable"] == {}
+
+
+def test_sdk_cli_missing_prompt_source_still_warns(tmp_path):
+    rec = {"type": "user", "entrypoint": "sdk-cli", "timestamp": ts(9),
+           "message": {"role": "user", "content": "来源不明的任务"}}
+    session(tmp_path / "projects", "unknown", [rec])
+    stats = {}
+    out = run(tmp_path, stats=stats)
+    assert "一句也没解析出来" in out
+    assert stats["receipt"]["unreadable"] == {"Claude Code 会话": 1}
+
+
 def test_unrecognized_user_record_on_day_still_flagged_empty(tmp_path):
     """反例：当天真出现认不出结构的 user 记录时，仍计入 empty 并报「可能格式变了」。"""
     p_bad_block = session(tmp_path / "projects", "unknown_block", [
@@ -279,28 +304,47 @@ def test_mixed_text_and_unknown_block_keeps_text_and_marks_suspicious(tmp_path):
     assert "一句也没解析出来" not in body
 
 
-def test_long_message_truncated(tmp_path):
+def _all_pages(tmp_path, **kw):
+    stats = {}
+    pages = [run(tmp_path, stats=stats, **kw)]
+    receipt = stats["receipt"]
+    for page in range(2, receipt["pages"] + 1):
+        pages.append(run(tmp_path, page=page, stats=stats, **kw))
+        assert stats["receipt"] == receipt
+    assert all(len(p) <= md.TOTAL for p in pages)
+    return pages, receipt
+
+
+def test_single_70000_char_message_continues_without_loss(tmp_path):
+    text = "".join(chr(0xE000 + i % 997) for i in range(70000))
+    session(tmp_path / "projects", "a", [human(text, ts(9))])
+    pages, r = _all_pages(tmp_path)
+    assert len(pages) >= 3 and all("接上一页" in p for p in pages[1:])
+    assert (r["owner_total"], r["shortened"], r["dropped"]) == (1, {}, {})
+    assert "".join(c for p in pages for c in p if 0xE000 <= ord(c) < 0xE000 + 997) == text
+
+
+def test_long_message_kept(tmp_path):
     session(tmp_path / "projects", "a", [human("长" * 3000, ts(9))])
     out = run(tmp_path)
-    assert "长" * md.PER_MSG + "…" in out and "长" * (md.PER_MSG + 1) not in out
+    assert "长" * 3000 in out
 
 
 def test_session_capped(tmp_path):
     session(tmp_path / "projects", "a", [human(f"第{i}句" + "字" * 1400, ts(9, i)) for i in range(20)])
     body = run(tmp_path).split("## Claude Code 会话")[1].split("## Claude Code 自动记忆")[0]
-    floor = 20 * (md.MIN_USER_MSG + 10)
-    assert len(body) <= max(md.PER_SESSION, floor) + 300
+    assert len(run(tmp_path)) <= md.TOTAL
     for i in range(20):
-        assert f"第{i}句" in body
+        assert body.count(f"第{i}句" + "字" * 1400) == 1
 
 
 def test_total_capped(tmp_path):
     for k in range(30):
         session(tmp_path / "projects", f"s{k}", [human(f"会话{k}" + "字" * 1400, ts(9, i)) for i in range(8)])
-    out = run(tmp_path)
-    floor = 30 * (40 + 8 * (md.MIN_USER_MSG + 10))
-    assert len(out) <= max(md.TOTAL, floor) + 800
-    assert "会话0" in out and "会话29" in out
+    pages, receipt = _all_pages(tmp_path)
+    assert len(pages) > 1 and receipt["owner_total"] == 240
+    for k in range(30):
+        assert sum(p.count(f"会话{k}" + "字" * 1400) for p in pages) == 8
 
 
 def test_auto_memory_changed_that_day(tmp_path):
@@ -536,9 +580,11 @@ def test_agy_drops_agent_mail_resume_and_settings(tmp_path):
     assert body.count("- 用户：") == 2
 
 
-def test_agy_worker_session_started_by_mail_skipped(tmp_path):
+def test_agy_worker_session_started_by_mail_keeps_uncertain_input(tmp_path):
     agy_session(tmp_path / "agy", [agy_in(MAIL, ts(9)), agy_in("派来的会话里后面的话", ts(9, 5))])
-    assert agy_body(tmp_path) == "（无）"
+    body = agy_body(tmp_path)
+    assert md._UNSURE + "派来的会话里后面的话" in body
+    assert all(t not in body for t in ("Agent mail", "STRUCTWORKER", "Payload"))
 
 
 def test_agy_local_day_boundary(tmp_path):
@@ -563,7 +609,7 @@ def test_agy_redacted_and_single_turn_truncated_within_budget(tmp_path):
     body = agy_body(tmp_path)
     assert "sk-ant" not in out and "〔已遮住〕" in body
     assert "回" * md.PER_REPLY + "…" in body and "回" * (md.PER_REPLY + 1) not in body
-    assert "字" * md.PER_MSG + "…" in body and "字" * (md.PER_MSG + 1) not in body
+    assert "字" * 3000 in body
 
 
 def test_agy_redacted_truncated_and_capped(tmp_path):
@@ -571,15 +617,14 @@ def test_agy_redacted_truncated_and_capped(tmp_path):
                 + [agy_in("字" * 3000, ts(9, i)) for i in range(10)])
     for k in range(10):
         agy_session(tmp_path / "agy", [agy_in(f"会话{k}" + "字" * 1400, ts(10, i)) for i in range(5)], conv=f"conv{k}")
-    out = run(tmp_path, agy=tmp_path / "agy")
-    body = agy_body(tmp_path)
-    floor = 11 * 40 + 61 * (md.MIN_USER_MSG + 10)
-    assert "sk-ant" not in out and "〔已遮住〕" in body
-    assert "回" * 10 not in body  # 超预算先丢助理回复
-    assert "字" * md.MIN_USER_MSG + "…" in body  # 每条主人消息保底前 200 字
-    assert "已省略助理回复" in body and "会话9" in body
-    assert len(body) <= max(md.CAPS["Antigravity 会话（Orca）"], floor) + 200
-    assert len(out) <= max(md.TOTAL, floor) + 800
+    pages, receipt = _all_pages(tmp_path, agy=tmp_path / "agy")
+    out = "".join(pages)
+    assert "sk-ant" not in out and "〔已遮住〕" in out
+    assert "回" * 10 not in out and "省了 1 条助理回复" in out
+    assert receipt["replies_omitted"] == 1 and len(pages) > 1
+    assert out.count("- 用户：" + "字" * 3000) == 10
+    for k in range(10):
+        assert out.count(f"- 用户：会话{k}" + "字" * 1400) == 5
 
 
 def test_agy_missing_dir_or_no_session_that_day(tmp_path):
@@ -634,7 +679,198 @@ def test_bot_section_none_when_no_bot_dirs_and_capped(tmp_path):
     assert bot_body(tmp_path) == "（无）"
     for k in range(10):
         session(tmp_path / "projects", f"s{k}", [human("字" * 1400, ts(9, k)) for _ in range(5)], folder=md.BOTS_PREFIX + "bot")
-    body = bot_body(tmp_path)
-    floor = 40 + 50 * (md.MIN_USER_MSG + 10)
-    assert len(body) <= max(md.CAPS["Orca 助理会话"], floor) + 200
-    assert "字" * md.MIN_USER_MSG + "…" in body
+    pages, receipt = _all_pages(tmp_path)
+    assert receipt["owner_total"] == 50 and len(pages) > 1
+    assert sum(p.count("- 用户：" + "字" * 1400) for p in pages) == 50
+
+
+@pytest.mark.parametrize("change", [{"origin": None}, {"entrypoint": "new-cli"}, {"promptSource": "typed"},
+                                    {"message": {"content": [{"type": "text", "text": "未知"}]}}])
+def test_sdk_exception_requires_every_field(tmp_path, change):
+    rec = {"type": "user", "entrypoint": "sdk-cli", "promptSource": "sdk", "timestamp": ts(9),
+           "message": {"content": "不能静默跳过"}, **change}
+    session(tmp_path / "projects", "variant", [rec])
+    assert gap.run(tmp_path)[1]["receipt"]["unreadable"] == {gap.CC: 1}
+
+
+@pytest.mark.parametrize("raw", [b"", b"\n \r\n\t", b"\x00" * 20])
+def test_blank_files_are_empty_but_nul_is_damage(tmp_path, raw):
+    for p in (gap.cc_session(tmp_path, "empty", []), gap.chat_rows(tmp_path, []), gap.agy_jsonl(tmp_path, [])):
+        p.write_bytes(raw)
+    out, stats = gap.run(tmp_path)
+    assert stats["receipt"]["unreadable"] == ({gap.CC: 1, gap.AGY: 1, gap.CHAT: 1} if b"\x00" in raw else {})
+    assert stats["receipt"]["owner_total"] == 0
+    assert ("一句也没解析出来" in out) == (b"\x00" in raw)
+
+
+@pytest.mark.parametrize("kind", ["user", "USER_INPUT", "attachment", None, "assistant", "system"])
+def test_damage_keeps_good_turns_and_separates_other_rows(tmp_path, kind):
+    raw = '{"timestamp":"' + ts(9) + '",' + (f'"type":"{kind}",' if kind else "")
+    gap.cc_session(tmp_path, "bad", [human("前句", ts(8)), raw, raw, human("后句", ts(10))])
+    out, stats = gap.run(tmp_path)
+    other = kind in ("assistant", "system")
+    assert stats["receipt"]["unreadable"] == ({} if other else {gap.CC: 1})
+    assert ("（有 2 行助理回复或系统记录没写完整，主人的话不受影响）" in gap.body_of(out, gap.CC)) == other
+    assert "前句" in out and "后句" in out
+
+
+@pytest.mark.parametrize("days_ago", [0, 20])
+def test_glued_owner_after_half_reply_checks_every_type_and_date(tmp_path, days_ago):
+    raw = '{"type":"assistant","timestamp":"' + ts(8, d=DAY - timedelta(days=days_ago)) + '","message":'
+    raw += json.dumps(human("粘在后面的输入", ts(10)))
+    gap.cc_session(tmp_path, "glued", [raw, human("好的记录", ts(11))])
+    out, stats = gap.run(tmp_path)
+    assert stats["receipt"]["unreadable"] == {gap.CC: 1} and "好的记录" in out
+    assert "主人的话不受影响" not in out
+
+
+@pytest.mark.parametrize("source", ["cc", "cc_broken", "transcript", "db"])
+@pytest.mark.parametrize("where,gap_days", [("first", 1), ("last", 1), ("middle", 1), ("middle", 20)])
+def test_undated_owner_rows_use_session_neighbors(tmp_path, source, where, gap_days):
+    old = DAY - timedelta(days=gap_days)
+    pos = {"first": 0, "middle": 1, "last": 2}[where]
+    if source == "db":
+        p = gap.agy_db(tmp_path, [("in", 9, 0, "测试")] * 3)
+        db = sqlite3.connect(p)
+        with db:
+            db.execute("UPDATE steps SET metadata=NULL WHERE idx=?", (pos,))
+            db.execute("UPDATE steps SET metadata=? WHERE idx=?",
+                       (gap._pb(1, gap._pb(1, gap.sec(9, d=old))), 1 if pos == 0 else 0))
+        db.close()
+    else:
+        make = agy_in if source == "transcript" else human
+        rows = [make("旧句", ts(9, d=old)), make("新句", ts(10))]
+        rows.insert(pos, '{"type":"user",' if source == "cc_broken" else make("没有时间", None))
+        if source.startswith("cc"):
+            gap.cc_session(tmp_path, "undated", rows)
+        else:
+            agy_session(tmp_path / "agy", rows)
+    for d, wanted in [(old, where != "last"), (DAY, where == "last" or (where == "middle" and gap_days == 1))]:
+        stats = {}
+        md.digest(cfg_for(tmp_path), d, tmp_path / "projects", prefix=gap.PREFIX, agy=tmp_path / "agy", stats=stats)
+        key = gap.CC if source.startswith("cc") else gap.AGY
+        assert stats["receipt"]["unreadable"] == ({key: 1} if wanted else {})
+
+
+def test_transcript_damage_uses_created_at_and_local_day(tmp_path):
+    old = ts(9, d=DAY - timedelta(days=1))
+    records = [dict(agy_in("旧", old), truncated_fields="content"),
+               '{"type":"USER_INPUT","created_at":"' + old + '",', agy_in("新", ts(11))]
+    agy_session(tmp_path / "agy", records)
+    assert gap.run(tmp_path)[1]["receipt"]["unreadable"] == {}
+    records.append(dict(agy_in("今天", ts(12)), truncated_fields=1))
+    agy_session(tmp_path / "agy", records)
+    out, stats = gap.run(tmp_path)
+    assert stats["receipt"]["unreadable"] == {gap.AGY: 1} and "今天" in out
+
+
+def test_source_truncation_counts_only_marked_owner_text(tmp_path):
+    gap.agy_jsonl(tmp_path, [("in", 8, 0, "长句" * 2500), ("in", 9, 0, "短句")])
+    out, stats = gap.run(tmp_path)
+    assert "短句" in out and stats["receipt"]["shortened"] == {gap.AGY: 1}
+
+
+def test_receipt_counts_any_future_unrecoverable_turns(tmp_path, monkeypatch):
+    # 现有两类漏话已经能补收。模拟将来来源确知有两条无法恢复，守住七字段接口。
+    collect = md.collect_bot_turns
+
+    def incomplete(*args, **kwargs):
+        result = collect(*args, **kwargs)
+        kwargs["stats"]["dropped"] = 2
+        return result
+
+    monkeypatch.setattr(md, "collect_bot_turns", incomplete)
+    gap.chat_rows(tmp_path, ["读到的一句"])
+    receipt = gap.run(tmp_path)[1]["receipt"]
+    assert receipt["owner_total"] == 3
+    assert receipt["dropped"] == {gap.BOT: 2}
+
+
+@pytest.mark.parametrize("size", [27000, 29640, 29700])
+def test_fixed_text_is_not_squeezed_and_every_page_has_counts(tmp_path, size):
+    learning = "学习内容" * 900
+    lr = tmp_path / "lr.md"
+    lr.write_text(f"### {DAY} 学习\n{learning}\n", encoding="utf-8")
+    assert "全天主人的话" not in run(tmp_path, learning_md=lr)
+    session(tmp_path / "projects", "long", [human("甲" * size, ts(9))])
+    pages, receipt = _all_pages(tmp_path, learning_md=lr)
+    assert len(pages) == 2 and receipt["owner_total"] == 1
+    assert "".join(pages).count(learning) == 1 and sum(p.count("甲") for p in pages) == size
+    for i, page in enumerate(pages, 1):
+        assert f"第 {i} / 2 页，全天主人的话 1 条" in page.splitlines()[-3:]
+
+
+# ---- 返工 2：本来就没时间戳的好记录不算坏；库里整段认不出时间的旧会话不天天报
+
+HALF_HINT = "行助理回复或系统记录没写完整"
+
+
+@pytest.mark.parametrize("source,half", [("cc", 0), ("cc", 1), ("transcript", 0), ("transcript", 1), ("db", 0)])
+def test_complete_records_without_time_are_not_damage(tmp_path, source, half):
+    if source == "cc":
+        rows = [{"type": "custom-title", "customTitle": "标题"}, human("一句", ts(9)),
+                {"type": "file-history-snapshot", "messageId": "m", "snapshot": {}}, {"type": "mode", "mode": "x"},
+                {"type": "attachment", "attachment": {"type": "todo"}}, reply("答", ts(9, 1)), {"type": "last-prompt", "sessionId": "x"}]
+        gap.cc_session(tmp_path, "ok", rows + ['{"type":"assistant","timestamp":"' + ts(9, 2) + '","message":'] * half)
+    elif source == "transcript":
+        rows = [agy_in("一句", ts(9)), {"type": "GENERIC", "source": "MODEL"}, {"type": "CHECKPOINT", "source": "SYSTEM"},
+                agy_out("答", ts(9, 1)), {"type": "SYSTEM_MESSAGE", "source": "SYSTEM"}]
+        agy_session(tmp_path / "agy", rows + ['{"type":"PLANNER_RESPONSE","created_at":"' + ts(9, 2) + '",'] * half)
+    else:
+        db = sqlite3.connect(gap.agy_db(tmp_path, [("in", 9, 0, "一句"), ("out", 9, 1, "答")] + [("out", 9, 2, "系统")] * 3))
+        with db:
+            for idx, kind in [(2, 132), (3, 101), (4, 23)]:
+                db.execute("UPDATE steps SET metadata=NULL, step_type=? WHERE idx=?", (kind, idx))
+        db.close()
+    out, stats = gap.run(tmp_path)
+    assert stats["receipt"]["unreadable"] == {} and stats["receipt"]["owner_total"] == 1
+    assert "- 用户：一句\n  AI：答" in out
+    assert out.count(HALF_HINT) == half and (f"（有 1 {HALF_HINT}" in out) == bool(half)
+
+
+@pytest.mark.parametrize("typed_today", [True, False])
+def test_whole_old_session_unreadable_in_orca_db_counts_only_without_typed_words(tmp_path, typed_today):
+    import test_learning_check as lc
+    who = "s1" if typed_today else "lost"
+    db = lc.orca_db(tmp_path, [(who, "user", 9, 0, "当天一句", lc.ME), ("old", "user", 9, 0, "旧", lc.ME)])
+    lc.set_record(db, "old", launchDirectory=str(tmp_path / "bots" / "dev"))
+    if not typed_today:
+        lc.set_record(db, "lost")
+    lc.break_row(db, 1, "{broken")
+    out, receipt = lc._digest_with_receipt(tmp_path)
+    assert receipt["unreadable"] == ({} if typed_today else {gap.BOT: 1})
+    assert receipt["owner_total"] == 1 and "当天一句" in out
+
+
+def test_agy_unrecognized_step_type_marks_unreadable(tmp_path):
+    gap.lines_to(
+        tmp_path / "agy" / "h1" / "brain" / "c1" / ".system_generated" / "logs" / "transcript.jsonl",
+        [gap.agy_in("正常一句", gap.ts(9, 0)), {"type": 123, "source": "USER_EXPLICIT", "created_at": gap.ts(9, 5)}],
+    )
+    out, stats = gap.run(tmp_path)
+    assert stats["receipt"]["unreadable"] == {gap.AGY: 1}
+    assert stats["receipt"]["owner_total"] == 1 and "正常一句" in out
+
+
+def test_claude_session_non_string_type_on_day_marks_unreadable(tmp_path):
+    gap.lines_to(
+        tmp_path / "projects" / gap.PREFIX / "s1.jsonl",
+        [gap.human("正常一句", gap.ts(9, 0)), {"type": 123, "timestamp": gap.ts(9, 5)}],
+    )
+    out, stats = gap.run(tmp_path)
+    assert stats["receipt"]["unreadable"] == {gap.CC: 1}
+    assert stats["receipt"]["owner_total"] == 1 and "正常一句" in out
+
+
+def test_auto_memory_uses_section_cap_not_per_session_cap(tmp_path):
+    mem_dir = tmp_path / "projects" / gap.PREFIX / "memory"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    tail = "AUTO_MEM_TAIL_MARKER"
+    content = "字" * (md.PER_SESSION + 500) + tail
+    p = mem_dir / "note.md"
+    p.write_text(content, encoding="utf-8")
+    at = datetime(gap.DAY.year, gap.DAY.month, gap.DAY.day, 10, 0).timestamp()
+    os.utime(p, (at, at))
+    out, _ = gap.run(tmp_path)
+    assert len(content) < md.CAPS["Claude Code 自动记忆"]
+    assert tail in out

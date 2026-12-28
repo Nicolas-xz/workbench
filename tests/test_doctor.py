@@ -1,7 +1,9 @@
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
+
+import test_digest_gap as gap
 
 from workbench import doctor
 from workbench.config import Config
@@ -90,3 +92,46 @@ def test_lost_ticks_are_reported_but_not_touched(cfg, capsys, monkeypatch, how, 
     out = capsys.readouterr().out
     assert f"✗ 学习路线：打勾记录 data/route-checks.json {says}：修好前，以前打的勾看不到" in out and str(p) not in out
     assert p.read_text(encoding="utf-8") == text
+
+
+def test_digest_noon_window_and_forward_compatible_receipt(tmp_path):
+    gap.put(tmp_path, gap.WEEK[0] - timedelta(days=2))
+    gap.lay(tmp_path, gap.WEEK[:-1])
+    before = datetime(2026, 12, 27, 11, 59)
+    noon = datetime(2026, 12, 27, 12)
+    assert "2026-12-19" in gap.bad(tmp_path, before)
+    assert "2026-12-26" in gap.bad(tmp_path, noon)
+    gap.put(tmp_path, gap.WEEK[-1], extra={"future": True})
+    assert "7 天齐全" in doctor._digest(gap.dcfg(tmp_path), now=noon)
+
+
+def test_digest_note_only_and_persistent_damage_have_distinct_instructions(tmp_path):
+    gap.put(tmp_path, gap.D23, daily=False)
+    now = datetime(2026, 12, 24, 12)
+    msg = gap.bad(tmp_path, now)
+    assert "请根据摘要补写 每日/2026-12-23.md" in msg and "补跑" not in msg
+    gap.put(tmp_path, gap.D23, receipt=None)
+    assert "1 天齐全" in doctor._digest(gap.dcfg(tmp_path), now=now)
+    gap.put(tmp_path, gap.D23, unreadable={gap.CC: 1})
+    msg = gap.bad(tmp_path, now)
+    assert "--day 2026-12-23" in msg and "先补跑" in msg and "补跑后还读不出来" in msg and "原文坏了" in msg and "源文件" in msg
+
+
+def test_digest_undated_sessions_wording_and_old_receipt_compat(tmp_path):
+    now = datetime(2026, 12, 24, 12)
+    gap.put(tmp_path, gap.D23, unreadable={gap.BOT: 1}, undated_sessions=2)
+    msg = gap.bad(tmp_path, now)
+    assert "有 2 个会话整段认不出时间，当天又没读到主人的话，分不清是旧会话还是格式变了" in msg
+    assert "源文件" not in msg and "原文坏了" not in msg and "原文损坏" not in msg and "--day 2026-12-23" in msg
+
+    gap.put(tmp_path, gap.D23, unreadable={gap.BOT: 2}, undated_sessions=1)
+    msg = gap.bad(tmp_path, now)
+    assert "有 1 个会话整段认不出时间" in msg and "读不出来 1 个" in msg and "源文件" in msg
+
+    # 旧回执没有 undated_sessions 字段仍按原格式读
+    gap.put(tmp_path, gap.D23, unreadable={gap.BOT: 1})
+    msg = gap.bad(tmp_path, now)
+    assert "读不出来 1 个" in msg and "先补跑" in msg and "源文件" in msg
+
+    gap.put(tmp_path, gap.D23, undated_sessions=-1)
+    assert "回执坏了" in gap.bad(tmp_path, now)

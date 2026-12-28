@@ -2,9 +2,10 @@
 
   uv run python -m workbench.doctor     每项一行 ✓ / ✗，有 ✗ 退出码 1
 """
+import json
 import re
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from workbench import code_course, french, lessons, map_sync, memory, practice, review, route, schedule
@@ -143,6 +144,90 @@ def _memory(cfg):
     return f"{len(memory.FILES)} 份，开场读 {len(text)} 字，{len(memory.unseen(cfg))} 条改动待看"
 
 
+def _receipt(path: Path, day: date) -> dict:
+    from workbench.memory_digest import SECTIONS
+
+    r = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(r, dict) or r.get("day") != day.isoformat():
+        raise ValueError
+    for field in ("owner_total", "pages", "replies_omitted"):
+        if type(r.get(field)) is not int or r[field] < (1 if field == "pages" else 0):
+            raise ValueError
+    for field in ("shortened", "dropped", "unreadable"):
+        if not isinstance(r.get(field), dict) or any(
+            key not in SECTIONS or type(n) is not int or n <= 0 for key, n in r[field].items()
+        ):
+            raise ValueError
+    if "undated_sessions" in r and (type(r["undated_sessions"]) is not int or r["undated_sessions"] < 0):
+        raise ValueError
+    return r
+
+
+def _digest(cfg, now: datetime | None = None) -> str:
+    """本机中午起昨天到期，此前查前天起往前七天。只查回执和笔记是否存在。"""
+    if not cfg.memory_dir:
+        return "未配置记忆目录，跳过"
+    now = now or datetime.now()
+    end = now.date() - timedelta(days=1 if now.hour >= 12 else 2)
+    folder = Path(cfg.db_path).parent / "digest_receipts"
+    first = None
+    try:
+        for path in folder.iterdir():
+            if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.json", path.name):
+                try:
+                    d = date.fromisoformat(path.stem)
+                except ValueError:
+                    continue
+                if first is None or d < first:
+                    first = d
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise Bad("回执目录读不了，请检查数据目录") from None
+    if first is None or first > end:
+        return "还没有到期的回执，跳过"
+
+    failures, notes = [], []
+    count = min((end - first).days + 1, 7)
+    for offset in reversed(range(count)):
+        day = end - timedelta(days=offset)
+        problems = []
+        try:
+            r = _receipt(folder / f"{day}.json", day)
+        except FileNotFoundError:
+            problems.append("没有回执")
+        except OSError:
+            problems.append("回执读不了")
+        except (ValueError, RecursionError):
+            problems.append("回执坏了")
+        else:
+            from workbench.memory_digest import BOT
+            undated = r.get("undated_sessions", 0)
+            for field, reason, unit in (("shortened", "缩短", "条"), ("dropped", "丢了", "条")):
+                problems.extend(f"{k} {reason} {n} {unit}" for k, n in r[field].items())
+            real_unreadable = False
+            for k, n in r["unreadable"].items():
+                if k == BOT and undated:
+                    problems.append(f"{k} 有 {undated} 个会话整段认不出时间，当天又没读到主人的话，分不清是旧会话还是格式变了")
+                    n -= 1
+                if n > 0:
+                    problems.append(f"{k} 读不出来 {n} 个")
+                    real_unreadable = True
+            if r["replies_omitted"]:
+                notes.append(f"{day} 省了 {r['replies_omitted']} 条助理回复")
+            if real_unreadable:
+                problems.append("先补跑；补跑后还读不出来，就是原文坏了，请检查该节的源文件")
+        rerun = bool(problems)
+        if not (Path(cfg.memory_dir) / "每日" / f"{day}.md").is_file():
+            problems.append(f"请根据摘要补写 每日/{day}.md")
+        if problems:
+            command = f"。补跑 uv run python -m workbench.memory_digest --day {day}" if rerun else ""
+            failures.append(f"{day} " + "，".join(problems) + command)
+    if failures:
+        raise Bad("；".join(failures))
+    return "；".join([f"{count} 天齐全", *notes])
+
+
 CHECKS = [
     ("知识库", _vault),
     ("日程", _schedule),
@@ -155,14 +240,16 @@ CHECKS = [
     ("法语纠错本", _french_note),
     ("法语规则表", _french_rules),
     ("AI 记忆", _memory),
+    ("每日整理", _digest),
 ]
 
 
-def run(cfg: Config) -> int:
+def run(cfg: Config, now: datetime | None = None) -> int:
     ok = True
     for name, fn in CHECKS:
         try:
-            print(f"✓ {name}：{fn(cfg)}")
+            message = fn(cfg, now=now) if fn is _digest else fn(cfg)
+            print(f"✓ {name}：{message}")
         except Exception as e:
             ok = False
             print(f"✗ {name}：{e if isinstance(e, Bad) else f'{type(e).__name__}: {e}'}")

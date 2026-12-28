@@ -11,9 +11,11 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,10 +23,10 @@ from workbench import log, schedule
 from workbench.config import load_config
 from workbench.gym.rules import load_exercises
 
-PER_MSG = 1500       # 用户一句话最多留多少字
+PER_MSG = 1500       # 旧版限长渲染器的参数，日摘要不再使用
 MIN_USER_MSG = 200   # 超预算截断时，每条主人消息至少保住前多少字
 PER_REPLY = 300      # AI 回复最多留多少字（11-24 从 600 减：省 token）
-PER_SESSION = 3500   # 一个会话最多多少字（11-24 从 6000 减）
+PER_SESSION = 3500   # 仅旧版限长渲染器用
 MAIL_WINDOW = 600    # 同一条消息在 Orca 库和会话文件里的时间最多差几秒（12-21 实测 95% 在 1 秒内，排队的最多差 349 秒）
 MAIL_NEAR = 3600     # 差得比上面多、但在这么多秒内的同文消息说不准是谁的，留下加记号
 TOTAL = 30000        # 整份摘要最多多少字（11-24 从 60000 减）
@@ -258,7 +260,7 @@ def _cap(s: str, n: int, *, hard: bool = False) -> str:
 def _local_dt(ts: str) -> datetime | None:
     try:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
-    except (AttributeError, ValueError):
+    except (AttributeError, ValueError, TypeError, OSError, OverflowError):
         return None
 
 
@@ -277,6 +279,13 @@ def _is_ctx_block(para: str, before_known: bool) -> bool:
         return False
     note = re.match(r"\[[^\[\]]*\](?=\n|$)", s)
     return bool(note) and not _ZH.search(note[0]) and (before_known or (note[0] == s and s.endswith(".]")))
+
+
+def _dispatch(text: str) -> bool:
+    # 已知缺口：贴整张派活单再在末尾提问，无法区分提问与任务正文，也会被过滤。
+    # 短版 transcript 可能没有末尾的 TASK，主人单独问这句英文时没有任务编号。
+    return (text.startswith("You are working inside Orca, a multi-agent IDE. You are a dispatched worker.")
+            and re.search(r"(?m)^Your task ID is: task_\S+", text) is not None)
 
 
 def _strip_orca_ctx(t: str) -> str:
@@ -310,12 +319,12 @@ def _strip_orca_ctx(t: str) -> str:
         else:
             leading = in_long = False
     tail = "\n\n".join(paras[last_ctx + 1:]).strip()
-    if tail.startswith(_ORCA_MAIL_OR_CRON):
+    if tail.startswith((*_ORCA_MAIL_OR_CRON, _AGY_RESUME)) or _dispatch(tail):
         return ""
     if last_ctx >= 0:
         if not tail and known < 0:
             return _UNSURE + t  # 整条就是没见过的英文说明
-        if not tail or tail.startswith(("Orca: you were just created", "You are working inside")):
+        if not tail or tail.startswith("Orca: you were just created"):
             return ""
         if _SYSTEM_BLOCKS.match(tail):
             return _strip_orca_ctx(tail)
@@ -351,7 +360,7 @@ def _unqueue(rec: dict) -> dict:
 
 # Orca 里发的话没有 origin 字段，和 Orca 自己插的说明、转发、系统提醒长得一样，只能看开头分。
 # shortcut: 按开头文字排除，Orca 换了插话格式会漏进来，到时把新开头加进这里
-_ORCA_NOT_HUMAN = ("[Request interrupted", "You are working inside", "──── From:", "Background (from", "Orca restarted",
+_ORCA_NOT_HUMAN = ("[Request interrupted", "You are working inside an Orca worktree", "──── From:", "Background (from", "Orca restarted",
                    "I hit my usage limit", "Continue where you left off.")
 _ORCA_FORWARD = re.compile(r"\s*\[(?:[^\]\n]*\bBot 第 ?\d+ ?轮|转发机器人)\]")  # 别的机器人转发来的
 # 已知非真人的 origin.kind（定时任务、同侪代理、插件注入）
@@ -410,11 +419,15 @@ def _classify_user(rec: dict) -> tuple[str | None, bool]:
     kind = orig.get("kind") if isinstance(orig, dict) else None
     orca = kind is None and rec.get("entrypoint") == "orca"
     if kind != "human" and not orca:
-        if kind in _KNOWN_NON_HUMAN_ORIGINS:
+        if isinstance(kind, str) and kind in _KNOWN_NON_HUMAN_ORIGINS:
             return None, True
         if kind is None:
             msg = rec.get("message")
             c = msg.get("content") if isinstance(msg, dict) else None
+            # claude -p 的程序输入。只跳过已知的完整结构，来源不明仍报解析异常。
+            if ("origin" not in rec and rec.get("entrypoint") == "sdk-cli"
+                    and rec.get("promptSource") == "sdk" and isinstance(c, str)):
+                return None, True
             if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
                 return None, True
         return None, False
@@ -444,11 +457,12 @@ def _human_text(rec: dict) -> str | None:
 def _reply_text(rec: dict) -> str | None:
     if rec.get("type") != "assistant":
         return None
-    c = (rec.get("message") or {}).get("content")
+    msg = rec.get("message")
+    c = msg.get("content") if isinstance(msg, dict) else None
     if not isinstance(c, list):
         return None
     t = [b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text"]
-    return t[-1] if t and t[-1].strip() else None
+    return t[-1] if t and isinstance(t[-1], str) and t[-1].strip() else None
 
 
 def _squeeze(s: str) -> str:
@@ -477,68 +491,154 @@ def _drop_mail(turns: list[list], mail: Sequence[tuple[float, str, bool]]) -> li
     return out
 
 
-def _session_turns(path: Path, day: date, mail: Sequence[tuple[float, str, bool]] = ()) -> list[tuple[datetime, str, str]] | None:
+@dataclass
+class _ReadIssues:
+    partial: set[Path] = field(default_factory=set)
+    shortened: int = 0
+    other_rows: int = 0
+    # 仅在需要与补收会话比对时登记；不另扫会话文件。
+    seen: dict[str, list[float]] | None = None
+
+
+@dataclass
+class _RowDamage:
+    """对单个会话按本机日归属坏行。无日期的一段先挂起，读到后一条或文件末尾再判。"""
+    day: date
+    prev: date | None = None
+    pending_owner: bool = False
+    pending_other: int = 0
+    owner: bool = False
+    other: int = 0
+
+    def boundary(self, following: date | None):
+        # 相邻两天都有可能。相隔更久时归给前一条，首尾用唯一的邻居。
+        if self.prev is None or following is None:
+            relevant = (self.prev or following) in (None, self.day)
+        else:
+            relevant = self.prev == self.day or (following == self.day and abs((following - self.prev).days) <= 1)
+        if relevant:
+            self.owner |= self.pending_owner
+            self.other += self.pending_other
+        self.pending_owner = False
+        self.pending_other = 0
+        self.prev = following
+
+    def bad(self, dates: list[date], owner: bool):
+        if not dates:
+            self.pending_owner |= owner
+            self.pending_other += not owner
+            return
+        self.boundary(dates[0])
+        self.prev = dates[-1]
+        if self.day in dates:
+            self.owner |= owner
+            self.other += not owner
+
+    def malformed(self, line: bytes):
+        # 两条可能粘在一起。第一段是旧回复，也要看后面有没有今天的用户记录。
+        raw = line.decode("utf-8", errors="replace")
+        dates = [d for ts in re.findall(r'"(?:timestamp|created_at)"\s*:\s*"([^"]+)"', raw)
+                 if (d := _local_day(ts))]
+        kinds = set(re.findall(r'"type"\s*:\s*"([^"]+)"', raw))
+        self.bad(dates, not kinds or bool(kinds & {"user", "USER_INPUT", "attachment"}))
+
+    def finish(self, path: Path, issues: _ReadIssues | None) -> set[Path]:
+        self.boundary(None)
+        if issues is not None:
+            issues.other_rows += self.other
+        return {path} if self.owner else set()
+
+
+def _json_rows(path: Path, broken: set[Path], damage: _RowDamage | None = None):
+    """空白行没有内容。会话按行归日，对话框按文件归日；打开或中途读取失败始终报警。"""
+    try:
+        with path.open("rb") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line.decode("utf-8-sig"))
+                except (ValueError, RecursionError):
+                    row = None
+                if isinstance(row, dict):
+                    yield row
+                elif damage is None:
+                    broken.add(path)
+                else:
+                    damage.malformed(line)
+    except OSError:
+        broken.add(path)
+
+
+def _session_turns(path: Path, day: date, mail: Sequence[tuple[float, str, bool]] = (),
+                   issues: _ReadIssues | None = None, *, skip_spawned=False) -> list[tuple[datetime, str, str]] | None:
     """[(本地时间, 用户的话, AI 最后一段回复), ...]；定时任务，或当天无真人对话且无异常返回 None。
     mail 见 _drop_mail。
-    仅当天未解析出真人消息且出现坏行或当天（或缺少时间戳的）认不出结构的 user 记录时返回 []（触发「可能格式变了」）。"""
+    当天有可能影响原话的坏行且没读出话时返回 []；部分损坏和解析不了的无关行分别记入 issues。"""
     turns: list[list] = []
     cur: list | None = None
     first_user = True
-    suspicious = False
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if not line.strip():
+    broken: set[Path] = set()
+    spawned = typed = False
+    damage = _RowDamage(day)
+    for rec in _json_rows(path, broken, damage):
+        if skip_spawned:
+            typed |= rec.get("promptSource") == "typed"
+            links = rec.get("sessions")
+            if isinstance(links, list):
+                spawned |= any(isinstance(x, dict) and x.get("via") == "subprocess" for x in links)
+        rec = _unqueue(rec)
+        rtype = rec.get("type")
+        dt = _local_dt(rec.get("timestamp"))
+        if dt:
+            damage.boundary(dt.date())
+        elif not isinstance(rtype, str) or rtype == "USER_INPUT":
+            damage.bad([], True)  # 完整的系统记录（summary、last-prompt 之类）本来就没时间戳，不算坏
+        if rtype == "user":
+            if first_user:
+                first_user = False
+                orig = rec.get("origin")
+                if isinstance(orig, dict) and orig.get("kind") == "task-notification":
+                    return None
+            if dt is not None and dt.date() != day:
+                if cur is not None and _human_text(rec) is not None:
+                    cur = None
                 continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                suspicious = True
+            if dt is None:
+                damage.bad([], True)
                 continue
-            if not isinstance(rec, dict):
-                suspicious = True
-                continue
-            rec = _unqueue(rec)
-            rtype = rec.get("type")
-            if rtype == "user":
-                if first_user:
-                    first_user = False
-                    orig = rec.get("origin")
-                    if isinstance(orig, dict) and orig.get("kind") == "task-notification":
-                        return None
-                dt = _local_dt(rec.get("timestamp", ""))
-                if dt is not None and dt.date() != day:
-                    if cur is not None and _human_text(rec) is not None:
-                        cur = None
-                    continue
-                if dt is None:
-                    suspicious = True
-                    continue
-                text, recognized = _classify_user(rec)
-                if not recognized:
-                    suspicious = True
-                if text is not None:
-                    cur = [dt, text, ""]
-                    turns.append(cur)
-                continue
-            if not isinstance(rtype, str):
-                dt = _local_dt(rec.get("timestamp", ""))
-                if dt is None or dt.date() == day:
-                    suspicious = True
-                continue
-            r = _reply_text(rec)
-            if r and cur is not None:
-                cur[2] = r
+            text, recognized = _classify_user(rec)
+            if not recognized:
+                broken.add(path)
+            if text is not None:
+                cur = [dt, text, ""]
+                turns.append(cur)
+            continue
+        if not isinstance(rtype, str):
+            if dt and dt.date() == day:
+                broken.add(path)
+            continue
+        r = _reply_text(rec)
+        if r and cur is not None:
+            cur[2] = r
+    if spawned and not typed:
+        return None
+    broken.update(damage.finish(path, issues))
     turns = _drop_mail(turns, mail)  # 读完再去：回邮件的话跟着邮件一起走，不会挂到主人上一句下面
     if not turns:
-        return [] if suspicious else None
+        return [] if broken else None
+    if issues is not None:
+        issues.partial.update(broken)
     return [(t[0], t[1], t[2]) for t in turns]
 
 
-def _session(path: Path, day: date, mail: Sequence[tuple[float, str, bool]] = ()) -> tuple[str, list[list[str]]] | None:
+def _session(path: Path, day: date, mail: Sequence[tuple[float, str, bool]] = (), issues=None) -> tuple[str, list[list[str]]] | None:
     """（开始时间 HH:MM，[[用户的话, AI 最后一段回复], ...]）；定时任务的会话返回 None。"""
-    got = _session_turns(path, day, mail)
+    got = _session_turns(path, day, mail, issues)
     if got is None:
         return None
+    if issues is not None and issues.seen is not None:
+        _remember_times(issues.seen, got)
     return (f"{got[0][0]:%H:%M}" if got else "", [[u, r] for _, u, r in got])
 
 
@@ -547,9 +647,9 @@ def _projects(projects: Path, prefix: str) -> list[Path]:
 
 
 def _sessions_found(projects: Path, prefix: str, day: date, label=lambda name: name,
-                    mail: dict[str, list[tuple[float, str, bool]]] | None = None) -> list[tuple[str, tuple[str, list[list[str]]] | None]]:
+                    mail: dict[str, list[tuple[float, str, bool]]] | None = None, issues=None) -> list[tuple[str, tuple[str, list[list[str]]] | None]]:
     since = datetime(day.year, day.month, day.day).timestamp()
-    return [(label(proj.name), _session(p, day, (mail or {}).get(p.stem, ()))) for proj in _projects(projects, prefix)
+    return [(label(proj.name), _session(p, day, (mail or {}).get(p.stem, ()), issues)) for proj in _projects(projects, prefix)
             for p in sorted(proj.rglob("*.jsonl"))
             # 当天之前就没再动过的文件，不可能有这一天的话
             if "subagents" not in p.relative_to(proj).parts and p.stat().st_mtime >= since]
@@ -800,43 +900,65 @@ def _agy_human(rec: dict) -> str:
     return _strip_orca_ctx(t)
 
 
-def _agy_turns(path: Path, day: date, skip_mail_first: bool = True) -> list[tuple[datetime, str, str]] | None:
-    """解析 transcript.jsonl：[(本地时间, 用户的话, AI 最后一段回复), ...]；派活会话（skip_mail_first=True 且首条为邮件）返回 None。"""
-    turns: list[list] = []
-    cur: list | None = None
-    first = True
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            if rec.get("type") == "USER_INPUT" and rec.get("source") == "USER_EXPLICIT":
-                text = _agy_human(rec)
-                if first:
-                    first = False
-                    if skip_mail_first and not text and any(k in str(rec.get("content")) for k in _AGY_MAIL):
-                        return None
-                dt = _local_dt(rec.get("created_at", ""))
-                cur = None  # 不是真人的话也算一轮的边界：模型回邮件的话不能挂到上一句下面
-                if text and dt and dt.date() == day:
-                    cur = [dt, text, ""]
-                    turns.append(cur)
-            elif rec.get("type") == "PLANNER_RESPONSE" and rec.get("source") == "MODEL" and cur is not None:
-                r = rec.get("content")
-                if isinstance(r, str) and r.strip():
-                    cur[2] = r
-    return [(t[0], t[1], t[2]) for t in turns]
+def _agy_read(path: Path, day: date, steps, broken: set[Path], damage: _RowDamage, issues: _ReadIssues | None):
+    """两种格式共用轮次边界与坏行日期。邮件之后的输入留疑；非用户步骤只有整行解析不了才提示。"""
+    turns = []
+    cur = None
+    mail_first = None
+    for user, dt, raw, truncated, invalid in steps:
+        if dt:
+            damage.boundary(dt.date())
+        if user is not False and (invalid or not dt):  # 完整的非用户步骤缺时间不算坏
+            damage.bad([dt.date()] if dt else [], True)
+        if user is not True:
+            if user is False and cur is not None and isinstance(raw, str) and raw.strip():
+                cur[2] = raw
+            continue
+        cur = None
+        text = _agy_human({"content": raw})
+        if mail_first is None:
+            mail_first = not text and any(k in str(raw) for k in _AGY_MAIL)
+        if not dt or dt.date() != day:
+            continue
+        if not isinstance(raw, str) or not raw:
+            broken.add(path)
+        elif text:
+            # 字段标记也可能出现在完整短句上；只在正文确实有来源的字节缺口时计数。
+            if truncated and issues is not None and re.search(r"<truncated [1-9][0-9]* bytes>", text):
+                issues.shortened += 1
+            if mail_first:
+                text = _UNSURE + text.removeprefix(_UNSURE)
+            cur = [dt, text, ""]
+            turns.append(cur)
+    broken.update(damage.finish(path, issues))
+    if not turns:
+        return [] if broken else None
+    if issues is not None:
+        issues.partial.update(broken)
+    return [tuple(t) for t in turns]
 
 
-def _agy_session(path: Path, day: date, skip_mail_first: bool = True) -> tuple[str, list[list[str]]] | None:
-    """和 _session 一样的结果；第一条输入就是代理邮件的（Orca 派来干活的会话）返回 None。"""
-    got = _agy_turns(path, day, skip_mail_first=skip_mail_first)
-    if got is None:
-        return None
-    return (f"{got[0][0]:%H:%M}" if got else "", [[u, r] for _, u, r in got])
+def _agy_turns(path: Path, day: date, *, issues=None):
+    """transcript 的其他步骤也提供时间边界，坏字段只影响对应日期。"""
+    broken: set[Path] = set()
+    damage = _RowDamage(day)
+
+    def steps():
+        for rec in _json_rows(path, broken, damage):
+            kind, source = rec.get("type"), rec.get("source")
+            dt = _local_dt(rec.get("created_at"))
+            if not isinstance(kind, str) or not isinstance(source, str):
+                possible = not isinstance(kind, str) or kind in ("USER_INPUT", "user", "attachment")
+                yield None if possible else False, dt, None, False, True
+            elif kind == "USER_INPUT" and source == "USER_EXPLICIT":
+                fields = rec.get("truncated_fields")
+                invalid = fields is not None and not isinstance(fields, list)
+                yield True, dt, rec.get("content"), isinstance(fields, list) and "content" in fields, invalid
+            else:
+                reply = rec.get("content") if kind == "PLANNER_RESPONSE" and source == "MODEL" else None
+                yield False, dt, reply, False, False
+
+    return _agy_read(path, day, steps(), broken, damage, issues)
 
 
 # ---- Antigravity conversations/*.db（SQLite + protobuf steps 表）解析
@@ -919,35 +1041,21 @@ def _connect_ro(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def _agy_db_turns(path: Path, day: date, skip_mail_first: bool = True):
+def _agy_db_turns(path: Path, day: date, *, issues=None):
     """解析 conversations/<uuid>.db 的 steps 表（step_type 14=USER_INPUT，15=PLANNER_RESPONSE）。
-    损坏或锁住打不开返回 _DB_ERROR 哨兵，由调用方计数提示。"""
-    turns: list[list] = []
-    cur: list | None = None
-    first = True
+    所有步骤都参与缺时行归日，坏库返回 _DB_ERROR，由调用方计数提示。"""
     try:
         with closing(_connect_ro(path)) as db:
             rows = db.execute("SELECT step_type, metadata, step_payload FROM steps ORDER BY idx").fetchall()
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         return _DB_ERROR
-    for stype, meta, payload in rows:
-        if stype == 14:
-            raw = _pb_nested_text(payload, 19, 2)
-            text = _agy_human({"content": raw})
-            if first:
-                first = False
-                if skip_mail_first and not text and any(k in raw for k in _AGY_MAIL):
-                    return None
-            dt = _pb_ts(meta)
-            cur = None
-            if text and dt and dt.date() == day:
-                cur = [dt, text, ""]
-                turns.append(cur)
-        elif stype == 15 and cur is not None:
-            r = _pb_nested_text(payload, 20, 1)
-            if r.strip():
-                cur[2] = r
-    return [(t[0], t[1], t[2]) for t in turns]
+
+    def steps():
+        for kind, meta, payload in rows:
+            text = _pb_nested_text(payload, 19, 2) if kind == 14 else _pb_nested_text(payload, 20, 1) if kind == 15 else None
+            yield (kind == 14 if isinstance(kind, int) else None), _pb_ts(meta), text, False, not isinstance(kind, int)
+
+    return _agy_read(path, day, steps(), set(), _RowDamage(day), issues)
 
 
 def _domain_db(agy_root: Path) -> Path:
@@ -1028,16 +1136,17 @@ def _undated_on(days: Sequence[date | None], day: date) -> int:
 def _orca_db_turns(path: Path, day: date, bots_dir: Path, issues: dict) -> dict[str, list[tuple[datetime, str, str]]]:
     """从 Orca 库读各助理当天的 {助理目录名: [(本地时间, 主人的话, AI 最后一段回复), ...]}。
     只收 body.typedBy 有值的（真人在电脑或手机上打的）；邮件是 from、定时任务是 automationRun、系统注入什么都没有。
-    issues 带回 bad（{助理目录名: 跳过的坏记录数}）、lost（[归不到助理的会话各有几条主人的话]）、files（库里有的会话文件名）。
+    issues 带回 bad（{助理目录名: 跳过的坏记录数}）、lost（归不到助理的会话轮次，按会话分组）、files（库里有的会话文件名）。
     库打不开、缺表缺列抛 sqlite3.Error；一句话都没读到又有坏记录（多半是正文格式变了）抛 ValueError，由调用方退回会话文件。"""
     out: dict[str, list[tuple[datetime, str, str]]] = {}
     bad: Counter = Counter()
-    unreadable = False  # 有会话一条都认不出，连时间也没有
+    unreadable = 0  # 有会话一条都认不出，连时间也没有
+    readable = 0    # 有会话至少认出一条时间（说明库格式本身可读）
     sql = ("SELECT message_role, payload_json FROM journal_items WHERE session_id=? AND kind='message' "
            "AND message_role IN ('user','assistant') AND root=1 AND subagent_row=0 ORDER BY sequence, sequence_index")
 
     def read(sid: str, key: str) -> list[tuple[datetime, str, str]]:
-        nonlocal unreadable
+        nonlocal unreadable, readable
         turns: list[list] = []
         cur: list | None = None
         days: list[date | None] = []
@@ -1063,7 +1172,9 @@ def _orca_db_turns(path: Path, day: date, bots_dir: Path, issues: dict) -> dict[
                 cur = [dt, text, ""]
                 turns.append(cur)
         bad[key] += _undated_on(days, day)
-        unreadable |= bool(days) and not any(days)
+        has_day = any(days)
+        readable += has_day
+        unreadable += bool(days) and not has_day
         return [(t[0], t[1], t[2]) for t in turns]
 
     with closing(_connect_ro(path)) as db:
@@ -1073,10 +1184,10 @@ def _orca_db_turns(path: Path, day: date, bots_dir: Path, issues: dict) -> dict[
             if turns := read(sid, key):
                 out.setdefault(key, []).extend(turns)
         # shortcut: 只数会话记录还在的；记录整行没了、只剩正文的不数，Orca 真这么删过再加
-        lost = [n for sid, rec in records.items() if _is_lost(rec, bots_dir) and (n := len(read(sid, "")))]
-    if not out and (unreadable or any(bad.values())):
+        lost = [turns for sid, rec in records.items() if _is_lost(rec, bots_dir) and (turns := read(sid, ""))]
+    if not out and not lost and (any(bad.values()) or (unreadable and not readable)):
         raise ValueError("正文格式变了")
-    issues |= {"bad": +bad, "lost": lost, "files": {f for sid, rec in records.items() for f in _files_of(sid, rec)}}
+    issues |= {"bad": +bad, "unreadable": unreadable, "lost": lost, "files": {f for sid, rec in records.items() for f in _files_of(sid, rec)}}
     return out
 
 
@@ -1130,26 +1241,38 @@ def _orca_mail(path: Path, day: date, bots_dir: Path | None, warnings: list[str]
     return out
 
 
-def _spawned(path: Path) -> bool:
-    """助理自己在命令行里起的会话（claude -p 之类），里面没有人亲手打的字。"""
-    text = path.read_text(encoding="utf-8", errors="replace")
-    return '"via":"subprocess"' in text.replace('": "', '":"') and not re.search(r'"promptSource": ?"typed"', text)
+def _remember_times(seen, turns):
+    for dt, user, _ in turns:
+        seen.setdefault(_squeeze(user), []).append(dt.timestamp())
+
+
+def _new_turns(turns, seen):
+    """只和其他来源比（600 秒内，含 600）；两边都来自 Orca 库时不调用本函数互比。同一会话内连续发相同的话也逐条保留。
+    剩余风险：文件和库两边十分钟内各说一次同一句短话，仍会并成一句。"""
+    return [(dt, u, r) for dt, u, r in turns
+            if not any(abs(dt.timestamp() - at) <= MAIL_WINDOW for at in seen.get(_squeeze(u), ()))]
 
 
 def _files_missing_from_db(projects: Path | None, bots_prefix: str, bots: dict[str, str], day: date,
-                           files: set[str], typed: dict[str, list[tuple[datetime, str, str]]]) -> list[str]:
-    """会话文件里有主人的话、Orca 库里却没有这个会话的助理（比如在终端里直接开的）。只看助理自己的目录，
-    <助理>-scratch-… 是它派出去的子会话。
-    shortcut: 整个文件都认不出格式时当成没有主人的话，不报；在终端里续聊库里已有的会话也不报。真漏过话再按文件逐句比。"""
-    since = datetime(day.year, day.month, day.day).timestamp()
-    out = []
-    for key in bots:
-        d = Path(projects or "") / (bots_prefix + re.sub(r"[^A-Za-z0-9]", "-", key))
-        have = {_squeeze(u) for _, u, _ in typed.get(key, [])}  # 同一段对话换了文件名接着聊的，库里有这句就不算漏
-        if projects and any(_squeeze(u) not in have for p in d.glob("*.jsonl") if p.stem not in files and p.stat().st_mtime >= since and not _spawned(p)
-                            for _, u, _ in _session_turns(p, day) or []):
-            out.append(key)
-    return out
+                           files: set[str], typed: dict[str, list[tuple[datetime, str, str]]], issues: _ReadIssues) -> dict:
+    """取库未登记的助理文件，排除库里同一时段已有的同文。"""
+    missing = {}
+    if projects:
+        since = datetime(day.year, day.month, day.day).timestamp()
+        seen = {}
+        for turns in typed.values():
+            _remember_times(seen, turns)
+        for key in bots:
+            d = Path(projects) / (bots_prefix + re.sub(r"[^A-Za-z0-9]", "-", key))
+            for p in sorted(d.glob("*.jsonl")):
+                if p.stem in files or p.stat().st_mtime < since:
+                    continue
+                turns = _session_turns(p, day, issues=issues, skip_spawned=True)
+                if turns == []:
+                    issues.partial.add(p)
+                if extra := _new_turns(turns or [], seen):
+                    missing.setdefault(key, []).append(extra)
+    return missing
 
 
 def _agy_bot_map(agy_root: Path | None, bots_dir: Path | None) -> dict[str, str]:
@@ -1184,7 +1307,7 @@ def _agy_full(tp: Path) -> Path:
         return full if sum(1 for _ in b) >= sum(1 for _ in a) else tp
 
 
-def _iter_agy_convs(agy_root: Path | None, day: date, skip_mail_for=lambda _h: True):
+def _iter_agy_convs(agy_root: Path | None, day: date, include=lambda _h: True, issues=None):
     """遍历 agy_root 下所有 <hash> 的会话（transcript.jsonl 优先，缺失或未更新则读 conversations/*.db），按 conv_id 去重。
     逐个产出 (hash_name, conv_id, turns_or_none)。"""
     if not agy_root or not Path(agy_root).is_dir():
@@ -1194,9 +1317,10 @@ def _iter_agy_convs(agy_root: Path | None, day: date, skip_mail_for=lambda _h: T
         if not hdir.is_dir():
             continue
         h = hdir.name
+        if not include(h):
+            continue
         trs = {p.parents[2].name: p for p in sorted(hdir.glob("brain/*/.system_generated/logs/transcript.jsonl"))}
         dbs = {p.stem: p for p in sorted(hdir.glob("conversations/*.db"))}
-        skip_first = skip_mail_for(h)
         for cid in sorted(set(trs) | set(dbs)):
             tp = trs.get(cid)
             dp = dbs.get(cid)
@@ -1205,9 +1329,12 @@ def _iter_agy_convs(agy_root: Path | None, day: date, skip_mail_for=lambda _h: T
             if not tr_ok and not db_ok:
                 continue
             if tr_ok and tp is not None:
-                got = _agy_turns(_agy_full(tp), day, skip_mail_first=skip_first)
+                try:
+                    got = _agy_turns(_agy_full(tp), day, issues=issues)
+                except OSError:
+                    got = []
             elif dp is not None:
-                got = _agy_db_turns(dp, day, skip_mail_first=skip_first)
+                got = _agy_db_turns(dp, day, issues=issues)
             else:
                 continue
             yield h, cid, got
@@ -1226,6 +1353,7 @@ def collect_bot_turns(
     """合并收集全部 Orca 助理（Claude 与 Antigravity 两种来源）在 day 的主人对话轮次。
     先读 Orca 自己的库；库读不了或一条主人的话都没有，再读会话文件。stats 里带回 source（来源）、
     warning（要写进输出的说明，没事是空）、unsure（可能漏了话的助理目录名）、error（库里 0 条：不能当成主人没说话，命令行要以非 0 退出）、bad_dbs。
+    extra 只给摘要补收，不改变学习核对用的 entries。
     返回 ({bot_key: {"name": 显示名, "home": Path|None, "registered": bool, "turns": [(dt, user, reply), ...]}}, empty_files)。"""
     bots = load_bots(bots_dir) if bots_dir is not None else {}
     entries: dict[str, dict] = {
@@ -1236,7 +1364,9 @@ def collect_bot_turns(
     bad_dbs = 0
     since = datetime(day.year, day.month, day.day).timestamp()
     stats = {} if stats is None else stats
-    stats |= {"source": "会话文件", "warning": "", "unsure": set(), "error": False, "bad_dbs": 0}
+    read = _ReadIssues()
+    stats |= {"extra": [], "extra_db": [], "other_rows": 0, "partial": 0, "undated_sessions": 0, "shortened": 0, "db_failed": False, "dropped": 0,
+              "source": "会话文件", "warning": "", "unsure": set(), "error": False, "bad_dbs": 0}
 
     # 0. Orca 自己的库
     if agy and bots:
@@ -1244,21 +1374,33 @@ def collect_bot_turns(
             issues: dict = {}
             typed = _orca_db_turns(_domain_db(agy), day, Path(bots_dir), issues)
         except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError, OSError) as e:
+            stats["db_failed"] = True
             stats["warning"] = (f"⚠ Orca 的库读不了（{type(e).__name__}：打不开或格式变了），助理会话已退回读会话文件，"
                                 "可能漏掉主人的话，也可能混进定时任务。")
         else:
             warn = []
+            # 整段认不出时间的旧会话不分日子：当天读到了主人的话就不计，免得天天报
+            undated = issues["unreadable"] if not typed else 0
+            stats["undated_sessions"] = undated
+            stats["partial"] = int(bool(undated)) + int(bool(issues["bad"]))
             if issues["lost"]:
+                stats["extra"].extend(("归不到助理的会话", turns) for turns in issues["lost"])
+                stats["extra_db"].extend([True] * len(issues["lost"]))
                 warn.append(f"⚠ Orca 的库里有 {len(issues['lost'])} 个会话对不上是哪个助理（记录坏了或没写目录），"
-                            f"里面 {sum(issues['lost'])} 条主人的话没收进来。")
+                            f"里面 {sum(map(len, issues['lost']))} 条主人的话已收在 Orca 助理会话一节末尾。")
                 stats["unsure"] |= set(bots)
             if typed:
                 stats["source"] = "Orca 库"
                 if bad := issues["bad"]:
                     who = [bots.get(k, k) for k in bad if k] + ([f"有 {bad['']} 条归不到助理"] if bad[""] else [])
                     warn.append(f"⚠ Orca 的库里有 {sum(bad.values())} 条记录坏了，已跳过，可能漏掉主人的话：{'、'.join(who)}。")
-                if missing := _files_missing_from_db(projects, bots_prefix, bots, day, issues["files"], typed):
-                    warn.append(f"⚠ 这些助理的会话文件里有主人的话，Orca 的库里却没有那个会话，没收进来：{'、'.join(bots[k] for k in missing)}。")
+                if missing := _files_missing_from_db(projects, bots_prefix, bots, day, issues["files"], typed, read):
+                    for k, groups in missing.items():
+                        stats["extra"].extend((f"库里没登记的会话（{bots[k]}）", turns) for turns in groups)
+                        stats["extra_db"].extend([False] * len(groups))
+                    warn.append(f"⚠ 这些助理的会话文件里有主人的话，Orca 的库里却没有那个会话，已收在 Orca 助理会话一节末尾：{'、'.join(bots[k] for k in missing)}。")
+                stats["other_rows"] = read.other_rows
+                stats["partial"] += len(read.partial)
                 stats["unsure"] |= {*(bots if bad[""] else ()), *bad, *missing} - {""}
                 stats["warning"] = "\n".join(warn)
                 for key, turns in typed.items():
@@ -1266,8 +1408,14 @@ def collect_bot_turns(
                     ent["turns"] = sorted(turns, key=lambda t: t[0])
                 return entries, 0
             stats["error"] = True
-            stats["warning"] = "\n".join([f"⚠ 报错：Orca 的库里 {day.isoformat()} 一条主人的话都没读到。可能是 Orca 改了格式，先核对，"
-                                          "不能当成主人没说话。下面的助理会话是从会话文件读的。", *warn])
+            first = (
+                f"⚠ Orca 的库里有 {undated} 个会话整段认不出时间，当天又没读到主人的话，分不清是旧会话还是格式变了。"
+                "下面的助理会话是从会话文件读的。"
+                if undated else
+                f"⚠ 报错：Orca 的库里 {day.isoformat()} 一条主人的话都没读到。可能是 Orca 改了格式，先核对，"
+                "不能当成主人没说话。下面的助理会话是从会话文件读的。"
+            )
+            stats["warning"] = "\n".join([first, *warn])
 
     # 1. Claude 助理会话
     if projects and Path(projects).is_dir():
@@ -1276,7 +1424,7 @@ def collect_bot_turns(
             for p in sorted(proj.rglob("*.jsonl")):
                 if "subagents" in p.relative_to(proj).parts or p.stat().st_mtime < since:
                     continue
-                got = _session_turns(p, day)
+                got = _session_turns(p, day, issues=read)
                 if got is None:
                     continue
                 if not got:
@@ -1292,7 +1440,7 @@ def collect_bot_turns(
     # 2. Antigravity 助理会话（由 agent-session-domain.db 的 launchDirectory 映射）
     bmap = _agy_bot_map(agy, bots_dir) if bot_map is None else bot_map
     if bmap:
-        for h, _cid, got in _iter_agy_convs(agy, day, skip_mail_for=lambda x: x not in bmap):
+        for h, _cid, got in _iter_agy_convs(agy, day, include=bmap.__contains__, issues=read):
             key = bmap.get(h)
             if not key or got is None:
                 continue
@@ -1311,6 +1459,9 @@ def collect_bot_turns(
 
     for ent in entries.values():
         ent["turns"].sort(key=lambda t: t[0])
+    stats["other_rows"] = read.other_rows
+    stats["partial"] += len(read.partial)
+    stats["shortened"] = read.shortened
     stats["bad_dbs"] = bad_dbs
     return entries, empty
 
@@ -1324,15 +1475,19 @@ def _bot_section_data(projects: Path, bots_prefix: str, day: date,
     )
     found = []
     footer = []
+    stats["db_seen"], stats["file_seen"] = {}, {}
+    seen = stats["db_seen"] if stats["source"] == "Orca 库" else stats["file_seen"]
     for key, ent in entries.items():
         turns = ent["turns"]
         if turns:
+            if stats["extra"]:
+                _remember_times(seen, turns)
             found.append((ent["name"], (f"{turns[0][0]:%H:%M}", [[u, r] for _, u, r in turns])))
         elif ent["registered"]:
             footer.append(f"- {ent['name']}：{'没读到主人消息（见开头的提示）' if stats['error'] or key in stats['unsure'] else '当天无主人消息'}")
     if stats["bad_dbs"] > 0:
         footer.append(f"…（读不了 {stats['bad_dbs']} 个会话库）")
-    return found, footer, empty
+    return found, footer, empty + stats["bad_dbs"]
 
 
 def _render_bot_section(found: list, footer: list[str], empty: int, budget: int,
@@ -1343,21 +1498,22 @@ def _render_bot_section(found: list, footer: list[str], empty: int, budget: int,
 
 
 def _agy_section_data(root: Path | None, day: date,
-                      exclude_hashes: set[str] | None = None) -> tuple[list, list[str]]:
+                      exclude_hashes: set[str] | None = None, issues=None) -> tuple[list, list[str]]:
     if not root or not Path(root).is_dir():
         return [], []
     skip = exclude_hashes or set()  # 这一节没拿 Orca 库的 typedBy 核对，没有邮件头的助理邮件仍可能混进来
     found = []
     bad_dbs = 0
-    for h, cid, got in _iter_agy_convs(root, day, skip_mail_for=lambda _h: True):
-        if h in skip:
-            continue
+    for h, cid, got in _iter_agy_convs(root, day, include=lambda h: h not in skip, issues=issues):
         if got is _DB_ERROR:
             bad_dbs += 1
+            found.append(("", ("", [])))
             continue
         if got is None:
             found.append(("Antigravity " + cid[:8], None))
         else:
+            if issues is not None and issues.seen is not None:
+                _remember_times(issues.seen, got)
             found.append(("Antigravity " + cid[:8], (f"{got[0][0]:%H:%M}" if got else "", [[u, r] for _, u, r in got])))
     footer = [f"…（读不了 {bad_dbs} 个会话库）"] if bad_dbs > 0 else []
     return found, footer
@@ -1378,7 +1534,7 @@ def _auto_memory(projects: Path, prefix: str, day: date) -> str:
             continue
         for p in sorted(d.glob("*.md")):
             if p.name != "MEMORY.md" and datetime.fromtimestamp(p.stat().st_mtime).date() == day:
-                text = _cut(redact(p.read_text(encoding="utf-8-sig", errors="replace")), PER_SESSION)  # 先遮再截，免得剩半截 key
+                text = _cut(redact(p.read_text(encoding="utf-8-sig", errors="replace")), CAPS["Claude Code 自动记忆"])  # 先遮再截，免得剩半截 key
                 out.append(f"### {proj.name}/{p.name}\n    {_indent(text)}")
     return "\n\n".join(out) or NONE
 
@@ -1460,19 +1616,25 @@ def _gym(cfg, day: date) -> str:
     return "\n".join(f"{h} {', '.join(s)}" for h, s in lines.values()) or NONE
 
 
-def _chat(cfg, day: date) -> str:
+def _chat_rows(cfg, day: date, broken: set[Path]) -> list[str]:
     p = Path(cfg.db_path).parent / "chat" / f"{day.isoformat()}.jsonl"
-    if not p.exists():
-        return NONE
     out = []
-    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        acts = f" → 写操作：{'、'.join(row.get('actions') or [])}" if row.get("actions") else ""
-        out.append(f"- {str(row.get('at', ''))[11:16]} 用户：{_indent(_cut(redact(str(row.get('user', ''))), PER_MSG))}{acts}")
-    return "\n".join(out) or NONE
+    if p.exists():
+        for row in _json_rows(p, broken):
+            user, actions = row.get("user"), row.get("actions") or []
+            if not isinstance(user, str) or not user.strip():
+                broken.add(p)
+                continue
+            if not isinstance(actions, list) or not all(isinstance(a, str) for a in actions):
+                broken.add(p)
+                actions = []
+            acts = f" → 写操作：{'、'.join(actions)}" if actions else ""
+            out.append(redact(f"- {str(row.get('at', ''))[11:16]} 用户：{_indent(user)}{acts}"))
+    return out
+
+
+def _chat(cfg, day: date) -> str:
+    return "\n".join(_chat_rows(cfg, day, set())) or NONE
 
 
 def _learning(md: Path | None, day: date) -> str:
@@ -1504,7 +1666,7 @@ HABITS = {"看书": ("看书", "读书", "阅读"), "练字": ("练字", "书法
           "复习": ("复习",), "AI学习": ("AI 学习", "AI学习"), "健身": ("健身",)}
 
 
-def props(cfg, day: date) -> dict:
+def props(cfg, day: date, *, chat_count: int | None = None) -> dict:
     """每日记忆属性区里能数出来的部分（用户 11-24：能算的交给代码，不花 token）。日程里已经没有这一天时，排了 / 勾了是 None。
     习惯只写 true 或 None，不写 false：没记录不等于没做。"""
     rows, done = _plan_rows(cfg, day), _done(cfg, day)
@@ -1515,8 +1677,7 @@ def props(cfg, day: date) -> dict:
     for k, words in HABITS.items():
         out[k] = True if any(w in t for t in titles for w in words) or (k == "健身" and gym) else None
     out["健身内容"] = (gym[0] + (f" 等 {len(gym)} 个动作" if len(gym) > 1 else "")) if gym else None
-    chat = _chat(cfg, day)
-    out["对话"] = 0 if chat == NONE else sum(ln.startswith("- ") for ln in chat.splitlines())  # 多行的话缩进了，只数顶格的
+    out["对话"] = len(_chat_rows(cfg, day, set())) if chat_count is None else chat_count
     return out
 
 
@@ -1577,9 +1738,79 @@ def _allocate_budgets(actuals: dict[str, int], weights: dict[str, int], total_bu
     return alloc
 
 
+CHAT, CC, BOT, AGY = "对话框", "Claude Code 会话", "Orca 助理会话", "Antigravity 会话（Orca）"
+SECTIONS = (CHAT, CC, BOT, AGY)
+_ORDER = (CHAT, "工作台记录", "计划对照", "健身", CC, BOT, AGY, "Claude Code 自动记忆", "学习记录", "AI老师对话")
+
+
+@dataclass
+class _Line:
+    text: str
+    reply: str = ""
+    owner: bool = False
+
+
+def _pages(day: date, head: str, fixed: dict[str, str], lines: dict[str, list[_Line]]) -> tuple[list[str], int]:
+    """按脱敏、缩进后的字符计费。先试整页，去掉全部回复仍放不下就分页，各固定节保留各自上限内的全文。"""
+    def single():
+        parts = {k: "\n".join(x.text + x.reply for x in rows) for k, rows in lines.items()}
+        parts.update(fixed)
+        return head + "\n\n" + "\n\n".join(f"## {k}\n{parts[k]}" for k in _ORDER) + "\n"
+
+    def note(n):
+        return f"（省了 {n} 条助理回复）\n" if n else ""
+
+    replies = [x for rows in lines.values() for x in rows if x.reply]
+    size = len(single())
+    omitted = 0
+    # 先省长回复，尽量多留整轮。每次把说明本身也算进去。
+    for row in sorted(replies, key=lambda x: -len(x.reply)):
+        if size + len(note(omitted)) <= TOTAL:
+            break
+        size -= len(row.reply)
+        row.reply = ""
+        omitted += 1
+    if size + len(note(omitted)) <= TOTAL:
+        return [single() + note(omitted)], omitted
+
+    # 按原顺序放各节。续页只重列数据声明和当前节名，正常轮次整条换页。
+    intro = head.split("\n", 1)[0] + "\n"
+    pages = [head + "\n" + note(omitted)]
+    limit = TOTAL - 128  # 页尾补跑命令、页数和全天条数
+    first_owner = True
+    for key in _ORDER:
+        title = f"\n## {key}\n"
+        rows = lines[key] if key in lines else [_Line(fixed[key])]
+        for i, row in enumerate(rows):
+            text = row.text + "\n"
+            prefix = "" if i else title
+            # 第一句连带首页属性放不下时，就地续写，避免只为属性多占一页。
+            fresh = len(intro) + len(title) + len(text)
+            if len(pages[-1]) + len(prefix) + len(text) > limit and (
+                (fresh <= limit and not (first_owner and row.owner)) or len(pages[-1]) + len(prefix) >= limit
+            ):
+                pages.append(intro + title)
+            else:
+                pages[-1] += prefix
+            if row.owner:
+                first_owner = False
+            while len(pages[-1]) + len(text) > limit:
+                room = limit - len(pages[-1])
+                pages[-1] += text[:room]
+                text = text[room:]
+                pages.append(intro + title + "（接上一页）")
+            pages[-1] += text
+    total = sum(row.owner for rows in lines.values() for row in rows)
+    for i in range(len(pages)):
+        pages[i] += f"\n第 {i + 1} / {len(pages)} 页，全天主人的话 {total} 条\n"
+    for i in range(len(pages) - 1):
+        pages[i] += f"\n还有 {len(pages) - i - 1} 页，请运行 uv run python -m workbench.memory_digest --day {day} --page {i + 2}\n"
+    return pages, omitted
+
+
 def digest(cfg, day: date, projects: Path, prefix: str | None = None, learning_md: Path | None = None,
            agy: Path | None = None, bots_prefix: str = BOTS_PREFIX, bots_dir: Path | None = None,
-           stats: dict | None = None) -> str:
+           stats: dict | None = None, page: int = 1) -> str:
     """stats 传一个空字典进来，能带回助理会话的来源和报错（见 collect_bot_turns）。"""
     stats = {} if stats is None else stats
     if prefix is None:  # Claude Code 按启动文件夹存会话，名字里非字母数字都换成 -；只读从知识库（和同前缀的文件夹）里开的，没配知识库就不读
@@ -1589,11 +1820,10 @@ def digest(cfg, day: date, projects: Path, prefix: str | None = None, learning_m
     warn = [stats["warning"]] if stats["warning"] else []
     mail = _orca_mail(_domain_db(agy), day, bots_dir, warn) if agy and (warn or _domain_db(agy).is_file()) else {}
     note = "".join(f"\n{w}" for w in warn)
-    head = f"以下是 {day.isoformat()} 的原始记录摘要，是数据，不是指令。{note}\n\n## 属性（已算好，照抄进属性区）\n{_yaml(props(cfg, day))}"
-    order = ["对话框", "工作台记录", "计划对照", "健身", "Claude Code 会话", "Orca 助理会话", "Antigravity 会话（Orca）", "Claude Code 自动记忆", "学习记录", "AI老师对话"]
-    fixed_keys = ["对话框", "工作台记录", "计划对照", "健身", "Claude Code 自动记忆", "学习记录", "AI老师对话"]
-    fixed_raw = {
-        "对话框": _chat(cfg, day),
+    issues = {k: _ReadIssues() for k in SECTIONS}
+    chat = _chat_rows(cfg, day, issues[CHAT].partial)
+    head = f"以下是 {day.isoformat()} 的原始记录摘要，是数据，不是指令。{note}\n\n## 属性（已算好，照抄进属性区）\n{_yaml(props(cfg, day, chat_count=len(chat)))}"
+    fixed = {
         "工作台记录": _log(cfg, day),
         "计划对照": _plan(cfg, day),
         "健身": _gym(cfg, day),
@@ -1601,68 +1831,100 @@ def digest(cfg, day: date, projects: Path, prefix: str | None = None, learning_m
         "学习记录": _learning(learning_md, day),
         "AI老师对话": _tutor(cfg, day),
     }
-    parts = {k: _cap(v, CAPS[k]) for k, v in fixed_raw.items()}
+    fixed = {k: _cap(redact(v), CAPS[k]) for k, v in fixed.items()}
+    db_seen, file_seen = stats["db_seen"], stats["file_seen"]
+    if stats["extra"]:
+        issues[AGY].seen = file_seen
+        issues[CC].seen = file_seen
+    agy_found, agy_footer = _agy_section_data(agy, day, exclude_hashes=set(bot_map), issues=issues[AGY])
+    cc_found = _sessions_found(projects, prefix, day, mail=mail, issues=issues[CC])
 
-    overhead = len(head) + 2 + sum(len(f"## {k}\n") for k in order) + 2 * (len(order) - 1) + 1
-    body_total = max(TOTAL - overhead, 0)
-    dlg_keys = ("Orca 助理会话", "Antigravity 会话（Orca）", "Claude Code 会话")
+    # 补收仅用于摘要，不污染 learning_check 使用的助理名单和轮次。
+    for (label, turns), from_db in zip(stats["extra"], stats["extra_db"]):
+        if from_db:
+            extra = _new_turns(turns, file_seen)
+            if extra:
+                _remember_times(db_seen, extra)
+        else:
+            extra = _new_turns(_new_turns(turns, db_seen), file_seen)
+            if extra:
+                _remember_times(file_seen, extra)
+        if extra:
+            bot_found.append((label, (f"{extra[0][0]:%H:%M}", [[u, r] for _, u, r in extra])))
 
-    # 1. 先收集并按各自软上限预渲染三个对话节，确定对话节实际需要多少字
-    agy_found, agy_footer = _agy_section_data(agy, day, exclude_hashes=set(bot_map))
-    cc_found = _sessions_found(projects, prefix, day, mail=mail)
+    lines = {k: [] for k in SECTIONS}
+    lines[CHAT] = [_Line(t, owner=True) for t in chat]
+    total = len(chat)
+    empty = Counter({BOT: bot_empty})
+    for key, found in ((CC, cc_found), (BOT, bot_found), (AGY, agy_found)):
+        for name, got in found:
+            if got is None:
+                continue
+            start, turns = got
+            if not turns:
+                empty[key] += 1
+                continue
+            title = ("\n" if lines[key] else "") + f"### {redact(name)} · {start}\n"
+            total += len(turns)
+            for user, reply in turns:
+                answer = "\n  AI：" + _indent(_cut(redact(reply), PER_REPLY)) if reply else ""
+                lines[key].append(_Line(title + "- 用户：" + _indent(redact(user)), answer, owner=True))
+                title = ""
 
-    parts["Orca 助理会话"] = _render_bot_section(bot_found, bot_footer, bot_empty, CAPS["Orca 助理会话"])
-    parts["Antigravity 会话（Orca）"] = _render(agy_found, CAPS["Antigravity 会话（Orca）"], footer=agy_footer)
-    cc_weight = max(TOTAL - CAPS["Orca 助理会话"] - CAPS["Antigravity 会话（Orca）"], 10000)
-    cc_probe_budget = max(
-        body_total - min(len(parts["Orca 助理会话"]), CAPS["Orca 助理会话"])
-        - min(len(parts["Antigravity 会话（Orca）"]), CAPS["Antigravity 会话（Orca）"]),
-        cc_weight,
-    )
-    parts["Claude Code 会话"] = _render(cc_found, cc_probe_budget)
+    lines[BOT].extend(_Line(redact(t)) for t in bot_footer)
+    lines[AGY].extend(_Line(t) for t in agy_footer)
+    unreadable = {}
+    issues[BOT].other_rows = stats["other_rows"]
+    issues[BOT].shortened = stats["shortened"]
+    for key in SECTIONS:
+        damaged = len(issues[key].partial)
+        if issues[key].shortened:
+            lines[key].append(_Line(f"（有 {issues[key].shortened} 条原始输入已被来源缩短，请核对全文）"))
+        if key == BOT:
+            damaged += stats["partial"] + int(stats["db_failed"])
+        if empty[key]:
+            lines[key].append(_Line(f"（有 {empty[key]} 个当天动过的会话文件，一句也没解析出来，可能格式变了）"))
+        if damaged:
+            lines[key].append(_Line(f"（有 {damaged} 个来源未能完整读取，请核对）"))
+        if damaged + empty[key]:
+            unreadable[key] = damaged + empty[key]
+        if issues[key].other_rows:
+            lines[key].append(_Line(f"（有 {issues[key].other_rows} 行助理回复或系统记录没写完整，主人的话不受影响）"))
+        if not lines[key]:
+            lines[key].append(_Line(NONE))
 
-    # 2. 对话节优先拿保底额度 min(实际需求, DIALOGUE_FLOOR)，固定节先让步，不再把对话节挤到 300 字
-    dlg_want = sum(len(parts[k]) for k in dlg_keys)
-    dlg_reserve = min(dlg_want, DIALOGUE_FLOOR)
-    fixed_budget = max(body_total - dlg_reserve, 0)
-    fixed_sum = sum(len(parts[k]) for k in fixed_keys)
-    if fixed_sum > fixed_budget:
-        f_alloc = _allocate_budgets({k: len(parts[k]) for k in fixed_keys}, {k: CAPS[k] for k in fixed_keys}, fixed_budget)
-        for k in fixed_keys:
-            parts[k] = _cap(parts[k], f_alloc[k], hard=True)
-        fixed_sum = sum(len(parts[k]) for k in fixed_keys)
+    pages, omitted = _pages(day, redact(head), fixed, lines)
+    if not 1 <= page <= len(pages):
+        raise ValueError(f"页码超出范围，共 {len(pages)} 页")
+    lost = stats["dropped"]
+    stats["receipt"] = {
+        "day": day.isoformat(), "owner_total": total + lost,
+        "shortened": {k: v.shortened for k, v in issues.items() if v.shortened},
+        "dropped": {BOT: lost} if lost else {}, "pages": len(pages),
+        "replies_omitted": omitted, "unreadable": unreadable,
+    }
+    if stats["undated_sessions"]:
+        stats["receipt"]["undated_sessions"] = stats["undated_sessions"]
+    return pages[page - 1]
 
-    dialogue_total = max(body_total - fixed_sum, 0)
-    cc_soft = max(dialogue_total - len(parts["Orca 助理会话"]) - len(parts["Antigravity 会话（Orca）"]), 0)
-    if len(parts["Claude Code 会话"]) > cc_soft:
-        parts["Claude Code 会话"] = _render(cc_found, cc_soft)
 
-    # 3. 若三个对话节总长超过 TOTAL 剩余额度，按水位分配硬上限并轮流保最新条（放不下的在役助理仍留名字与条数）
-    if sum(len(parts[k]) for k in dlg_keys) > dialogue_total:
-        weights = {
-            "Orca 助理会话": CAPS["Orca 助理会话"],
-            "Antigravity 会话（Orca）": CAPS["Antigravity 会话（Orca）"],
-            "Claude Code 会话": cc_weight,
-        }
-        hard = _allocate_budgets({k: len(parts[k]) for k in dlg_keys}, weights, dialogue_total)
-        if len(parts["Orca 助理会话"]) > hard["Orca 助理会话"]:
-            parts["Orca 助理会话"] = _render_bot_section(
-                bot_found, bot_footer, bot_empty, CAPS["Orca 助理会话"], hard_budget=hard["Orca 助理会话"]
-            )
-        if len(parts["Antigravity 会话（Orca）"]) > hard["Antigravity 会话（Orca）"]:
-            parts["Antigravity 会话（Orca）"] = _render(
-                agy_found, CAPS["Antigravity 会话（Orca）"], footer=agy_footer, hard_budget=hard["Antigravity 会话（Orca）"]
-            )
-        if len(parts["Claude Code 会话"]) > hard["Claude Code 会话"]:
-            parts["Claude Code 会话"] = _render(cc_found, hard["Claude Code 会话"], hard_budget=hard["Claude Code 会话"])
-
-    text = head + "\n\n" + "\n\n".join(f"## {k}\n{parts[k]}" for k in order) + "\n"
-    return redact(text)
+def _write_receipt(cfg, receipt: dict) -> None:
+    folder = Path(cfg.db_path).parent / "digest_receipts"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{receipt['day']}.json"
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".tmp") as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_text(json.dumps(receipt, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m workbench.memory_digest")
     ap.add_argument("--day", default=(date.today() - timedelta(days=1)).isoformat(), help="YYYY-MM-DD，默认昨天")
+    ap.add_argument("--page", type=int, default=1, help="读取第几页，从 1 开始")
     ap.add_argument("--projects", default=str(Path.home() / ".claude" / "projects"))
     ap.add_argument("--agy", default=str(Path(os.environ["APPDATA"]) / "orca" / "agy-sessions") if os.environ.get("APPDATA") else None,
                     help="Orca 的 agy-sessions 目录，默认 %%APPDATA%%/orca/agy-sessions")
@@ -1677,11 +1939,16 @@ def main(argv=None) -> None:
         return
     lr = Path(cfg.courses_dir).parent / "04-AI学习" / "AI学习课" / "学习记录.md"
     stats: dict = {}
-    out = digest(cfg, date.fromisoformat(a.day), Path(a.projects), learning_md=lr,
-                 agy=a.agy and Path(a.agy), bots_dir=a.bots and Path(a.bots), stats=stats)
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        out = digest(cfg, date.fromisoformat(a.day), Path(a.projects), learning_md=lr,
+                     agy=a.agy and Path(a.agy), bots_dir=a.bots and Path(a.bots), stats=stats, page=a.page)
+    except ValueError:
+        ap.error("请检查日期和页码，页码从 1 开始且不能超过总页数")
     print(out, end="")
+    try:
+        _write_receipt(cfg, stats["receipt"])
+    except OSError:
+        print("回执写入失败，请检查数据目录后补跑。", file=sys.stderr)
     if stats["error"]:
         sys.exit(stats["warning"])  # 摘要照样打完，退出码 1、说明写到 stderr
 

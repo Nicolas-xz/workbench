@@ -248,8 +248,8 @@ def test_agy_dual_formats_and_domain_db_mapping(tmp_path):
     assert "假导师助理" not in agy_sec and "假自媒体助理" not in agy_sec
 
 
-def test_truncation_drops_replies_first_and_keeps_200_chars_per_owner_message(tmp_path):
-    """超预算时先丢助理回复，并保证每个助理的每条主人消息至少保住前 200 字。"""
+def test_keep_600_char_owner_messages_and_count_only_omitted_replies(tmp_path):
+    """四十句各六百字全文保留，剩余空间留给回复，省掉的条数与回执一致。"""
     bots = tmp_path / "bots"
     prefix = "FAKE-BOTS-"
     marks = []
@@ -262,21 +262,21 @@ def test_truncation_drops_replies_first_and_keeps_200_chars_per_owner_message(tm
             tag = f"主{b}条{m}开头"
             body_head = tag + ("甲" * (200 - len(tag)))
             full_msg = body_head + ("尾" * 400)
-            marks.append(body_head)
+            marks.append(full_msg)
             recs.append(orca_user(full_msg, ts(9 + b, m)))
             recs.append(claude_reply(f"助理回复标记{b}_{m}" + ("回" * 280), ts(9 + b, m)))
         make_claude_session(tmp_path / "projects", prefix + f"b{b}", "s1", recs)
 
-    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots)
+    stats = {}
+    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots, stats=stats)
+    assert len(out) <= md.TOTAL
     bot_sec = out.split("## Orca 助理会话\n")[1].split("\n## ")[0]
-
-    # 1. 助理回复应先被丢弃
-    assert "助理回复标记" not in bot_sec
-    # 2. 全部 4 个助理、每条主人消息的前 200 字都必须在
     for b in range(4):
         assert f"### 测试助理{b}" in bot_sec
-    for head in marks:
-        assert head in bot_sec
+    _check_words({md.BOT: bot_sec}, md.BOT, marks)
+    kept = sum(f"AI：助理回复标记{b}_{m}" + "回" * 280 in bot_sec for b in range(4) for m in range(10))
+    assert 0 < kept < 40
+    assert kept + stats["receipt"]["replies_omitted"] == 40
 
 
 def test_learning_check_detects_recorded_and_unrecorded_and_redacts_secrets(tmp_path):
@@ -380,8 +380,8 @@ def test_learning_check_cli_json_supports_agy_and_skills_grep(tmp_path, capsys):
     assert "skills/demo/SKILL.md:2" in items[0]["命中"]
 
 
-def test_single_oversized_session_capped_without_dropping_other_sessions_replies(tmp_path):
-    """严重 1：单会话保底(<上限)超长时，只截这个会话到 <= PER_SESSION + 小余量，别的会话回复仍在。"""
+def test_large_and_small_sessions_keep_all_replies_under_total(tmp_path):
+    """总量放得下时，大会话十轮和九个小会话的原话与回复都保留。"""
     big_recs = []
     for i in range(10):
         big_recs.append(orca_user(f"大话{i}" + ("甲" * 1450), ts(9, i)))
@@ -402,19 +402,41 @@ def test_single_oversized_session_capped_without_dropping_other_sessions_replies
     assert len(blocks) == 10
 
     big_blk = [b for b in blocks if "大话0" in b][0]
-    assert len(big_blk) <= md.PER_SESSION + 200
-    assert "大回复0" not in big_blk
+    assert len(out) <= md.TOTAL
     for i in range(10):
-        assert f"大话{i}" + ("甲" * (md.MIN_USER_MSG - len(f"大话{i}"))) in big_blk
+        assert big_blk.count(f"大话{i}" + "甲" * 1450) == 1
+        assert big_blk.count(f"AI：大回复{i}" + "回" * 200) == 1
 
     for k in range(1, 10):
         assert f"小问{k}" in sec and f"AI：小回复{k}" in sec
 
 
-def test_extreme_volume_enforces_hard_total_cap_with_exact_omitted_count(tmp_path):
-    """严重 2：极端量下 digest 总长 <= TOTAL，轮流保住最新若干条(每条前 200 字)，另有 N 条省略且 N 对得上。"""
-    import re
+def _paged_sections(tmp_path, bots, prefix):
+    """读取全部页，只合并同名节正文，排除页眉、翻页命令和接续记号。"""
+    stats = {}
+    sections = {}
+    page = 1
+    while True:
+        out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots, stats=stats, page=page)
+        assert len(out) <= md.TOTAL
+        assert all(word not in out for word in ("主人消息省略", "共省略", "放不下"))
+        for block in out.split("\n## ")[1:]:
+            title, _, body = block.partition("\n")
+            body = body.split("\n第 ", 1)[0].strip().removeprefix("（接上一页）")
+            sections.setdefault(title, []).append(body)
+        if page == stats["receipt"]["pages"]:
+            break
+        page += 1
+    return {title: "\n".join(parts) for title, parts in sections.items()}
 
+
+def _check_words(sections, key, expected):
+    actual = [line.removeprefix("- 用户：") for line in sections[key].splitlines() if line.startswith("- 用户：")]
+    assert sorted(actual) == sorted(expected)
+
+
+def test_extreme_volume_keeps_240_turns_per_section_across_pages(tmp_path):
+    """两节各 240 句都保留全文，六个助理和末尾两节仍在。"""
     bots = tmp_path / "bots"
     prefix = "FAKE-BOTS-"
     for b in range(6):
@@ -431,24 +453,12 @@ def test_extreme_volume_enforces_hard_total_cap_with_exact_omitted_count(tmp_pat
         recs = [orca_user(f"库{s}条{m:02d}" + ("丙" * 1400), ts(10 + (m // 60), m % 60)) for m in range(40)]
         make_claude_session(tmp_path / "projects", "D--Notes-Vault---", f"kb{s}", recs)
 
-    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots)
-    assert len(out) <= md.TOTAL
-    assert "## 学习记录" in out and "## AI老师对话" in out
-
-    omitted_re = re.compile(r"另有 (\d+) 条主人消息省略（用 tools/learning_check\.py 或原始会话查）")
-    for sec_name, expected_total in (("Orca 助理会话", 240), ("Claude Code 会话", 240)):
-        sec = out.split(f"## {sec_name}\n")[1].split("\n## ")[0]
-        m = omitted_re.search(sec)
-        assert m is not None, f"{sec_name} 缺少省略条数说明"
-        kept = sum(1 for ln in sec.splitlines() if ln.startswith("- 用户："))
-        assert kept + int(m.group(1)) == expected_total
-        assert kept > 0
-
-    bot_sec = out.split("## Orca 助理会话\n")[1].split("\n## ")[0]
+    sections = _paged_sections(tmp_path, bots, prefix)
+    assert "学习记录" in sections and "AI老师对话" in sections
     for b in range(6):
-        assert f"### 极端助理{b}" in bot_sec
-        head = f"助{b}条39" + ("乙" * (md.MIN_USER_MSG - len(f"助{b}条39")))
-        assert head in bot_sec  # 轮流保住每个助理最新的那条前 200 字
+        assert f"### 极端助理{b} ·" in sections[md.BOT]
+    _check_words(sections, md.BOT, (f"助{b}条{m:02d}" + "乙" * 1400 for b in range(6) for m in range(40)))
+    _check_words(sections, md.CC, (f"库{s}条{m:02d}" + "丙" * 1400 for s in range(6) for m in range(40)))
 
 
 def test_agy_db_text_column_and_corrupt_or_locked_db_counted(tmp_path):
@@ -482,24 +492,26 @@ def test_agy_db_text_column_and_corrupt_or_locked_db_counted(tmp_path):
     assert "读不了 2 个会话库" in agy_sec
 
 
-def _fill_all_fixed_sections(monkeypatch) -> None:
-    """用 monkeypatch 把 7 个固定节都填到接近各自 CAPS 上限（全部是假数据）。"""
+def _fill_all_fixed_sections(monkeypatch) -> list[str]:
+    """把六个固定节和对话框填到接近原 CAPS，返回对话框的预期各行。"""
     def _lines(tag: str, cap: int) -> str:
         unit = f"- {tag}：" + ("固" * 70) + "\n"
         return (unit * ((cap - 20) // len(unit) + 1))[: cap - 20]
 
-    monkeypatch.setattr(md, "_chat", lambda cfg, day: _lines("对话", md.CAPS["对话框"]))
+    chat_rows = [f"- 09:{i:02d} 用户：" + "固" * 120 for i in range(60)]
+    monkeypatch.setattr(md, "_chat_rows", lambda cfg, day, broken: chat_rows.copy())
     monkeypatch.setattr(md, "_log", lambda cfg, day: _lines("记录", md.CAPS["工作台记录"]))
     monkeypatch.setattr(md, "_plan", lambda cfg, day: _lines("计划", md.CAPS["计划对照"]))
     monkeypatch.setattr(md, "_gym", lambda cfg, day: _lines("健身", md.CAPS["健身"]))
     monkeypatch.setattr(md, "_auto_memory", lambda projects, prefix, day: _lines("记忆", md.CAPS["Claude Code 自动记忆"]))
     monkeypatch.setattr(md, "_learning", lambda lr, day: _lines("学习", md.CAPS["学习记录"]))
     monkeypatch.setattr(md, "_tutor", lambda cfg, day: _lines("老师", md.CAPS["AI老师对话"]))
+    return chat_rows
 
 
-def test_dialogue_floor_reserved_when_fixed_sections_are_full(tmp_path, monkeypatch):
-    """7 个固定节塞满时，固定节先让步，对话节拿到保底额度，3 个助理共 15 条消息全留名字且总长 <= TOTAL。"""
-    _fill_all_fixed_sections(monkeypatch)
+def test_full_fixed_sections_keep_all_owner_words_by_paging(tmp_path, monkeypatch):
+    """固定节塞满时，主人的话靠分页留全，不被挤掉。"""
+    chat_rows = _fill_all_fixed_sections(monkeypatch)
 
     bots = tmp_path / "bots"
     prefix = "FAKE-BOTS-"
@@ -513,28 +525,25 @@ def test_dialogue_floor_reserved_when_fixed_sections_are_full(tmp_path, monkeypa
         ]
         make_claude_session(tmp_path / "projects", prefix + f"b{idx}", "s1", recs)
 
-    # 再加 2 个知识库会话，使三个对话节总需求超过保底额度，验证保底生效而非固定节挤占
+    # 再加两个知识库会话，让对话框和两节原话合计超过一页。
     for s in range(2):
         cc_recs = [orca_user(f"知识库{s}第{m}条" + ("库" * 950), ts(14 + s, m)) for m in range(5)]
         make_claude_session(tmp_path / "projects", "D--Notes-Vault---", f"kb{s}", cc_recs)
 
-    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots)
-    assert len(out) <= md.TOTAL
-
-    bot_sec = out.split("## Orca 助理会话\n")[1].split("\n## ")[0]
-    agy_sec = out.split("## Antigravity 会话（Orca）\n")[1].split("\n## ")[0]
-    cc_sec = out.split("## Claude Code 会话\n")[1].split("\n## ")[0]
-    dlg_len = len(bot_sec.strip()) + len(agy_sec.strip()) + len(cc_sec.strip())
-
+    sections = _paged_sections(tmp_path, bots, prefix)
+    chat = sections[md.CHAT]
+    assert len(chat) >= md.CAPS["对话框"] * 0.9
+    assert chat.splitlines() == chat_rows
     for name in bot_names:
-        assert name in bot_sec, f"助理名消失：{name}"
-    floor = getattr(md, "DIALOGUE_FLOOR", 14000)
-    assert dlg_len >= floor, f"对话节总长 {dlg_len} 小于保底 {floor}"
-    assert hasattr(md, "DIALOGUE_FLOOR") and dlg_len >= md.DIALOGUE_FLOOR
+        assert f"### {name} ·" in sections[md.BOT]
+    _check_words(sections, md.BOT, (f"{name}第{m}条" + "主" * 950 for name in bot_names for m in range(5)))
+    _check_words(sections, md.CC, (f"知识库{s}第{m}条" + "库" * 950 for s in range(2) for m in range(5)))
+    dlg_len = sum(len(sections[k]) for k in (md.BOT, md.AGY, md.CC))
+    assert dlg_len >= max(14000, md.DIALOGUE_FLOOR)
 
 
 def test_fixed_sections_full_does_not_squeeze_bots_only_day(tmp_path, monkeypatch):
-    """复现 review116-r2：7 个固定节塞满、仅 3 个助理共 15 条主人消息时，3 个助理名都在且 15 条消息不丢。"""
+    """固定节和对话框塞满时，跨页保留三个助理名及全部十五句。"""
     _fill_all_fixed_sections(monkeypatch)
 
     bots = tmp_path / "bots"
@@ -549,18 +558,15 @@ def test_fixed_sections_full_does_not_squeeze_bots_only_day(tmp_path, monkeypatc
         ]
         make_claude_session(tmp_path / "projects", prefix + f"b{idx}", "s1", recs)
 
-    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots)
-    assert len(out) <= md.TOTAL
-
-    bot_sec = out.split("## Orca 助理会话\n")[1].split("\n## ")[0]
+    sections = _paged_sections(tmp_path, bots, prefix)
+    bot_sec = sections[md.BOT]
     for name in bot_names:
         assert f"### {name}" in bot_sec
-    assert sum(1 for ln in bot_sec.splitlines() if ln.startswith("- 用户：")) == 15
-    assert "条主人消息省略" not in bot_sec
+    _check_words(sections, md.BOT, (f"{name}第{m}条" + "原" * 950 for name in bot_names for m in range(5)))
 
 
-def test_dropped_active_assistants_keep_name_and_count_line(tmp_path, monkeypatch):
-    """极端超限放不下某些助理时，每个有主人消息的在役助理至少留一行名字与条数说明，绝不静默消失。"""
+def test_legacy_budget_lists_names_and_digest_pages_keep_all_turns(tmp_path, monkeypatch):
+    """旧渲染器列出放不下的助理，日摘要则逐页保留名字与全文。"""
     import re
 
     # 1. 直接压紧 hard_budget（部分放得下 / 全部放不下两种边界）
@@ -587,7 +593,7 @@ def test_dropped_active_assistants_keep_name_and_count_line(tmp_path, monkeypatc
         assert f"- 假助理{i}：5 条主人消息，放不下（用 tools/learning_check.py 查）" in ultra
     assert "- 空闲假助理：当天无主人消息" in ultra
 
-    # 2. 端到端 digest：7 固定节满 + 25 个在役助理 + 知识库会话同时超载，所有助理名都在且总长 <= TOTAL
+    # 2. 日摘要按页输出，25 个助理名字和两节原话都应保留。
     _fill_all_fixed_sections(monkeypatch)
     bots = tmp_path / "bots"
     prefix = "FAKE-BOTS-"
@@ -602,16 +608,15 @@ def test_dropped_active_assistants_keep_name_and_count_line(tmp_path, monkeypatc
         cc_recs = [orca_user(f"大库{s}第{m}条" + ("丙" * 1000), ts(10, m)) for m in range(10)]
         make_claude_session(tmp_path / "projects", "D--Notes-Vault---", f"kb{s}", cc_recs)
 
-    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots)
-    assert len(out) <= md.TOTAL
-    bot_sec = out.split("## Orca 助理会话\n")[1].split("\n## ")[0]
+    sections = _paged_sections(tmp_path, bots, prefix)
     for b in range(25):
-        assert f"超载助理{b:02d}" in bot_sec
-    assert "条主人消息，放不下（用 tools/learning_check.py 查）" in bot_sec
+        assert f"### 超载助理{b:02d} ·" in sections[md.BOT]
+    _check_words(sections, md.BOT, (f"超载助理{b:02d}第{m}条" + "忙" * 500 for b in range(25) for m in range(5)))
+    _check_words(sections, md.CC, (f"大库{s}第{m}条" + "丙" * 1000 for s in range(6) for m in range(10)))
 
 
-def test_empty_fixed_both_dialogue_sections_heavy_keeps_all_bot_turns(tmp_path):
-    """问题 1：固定节为空、助理节与知识库节都很重但放得下每条 200 字保底时，助理节不省略任何主人消息。"""
+def test_empty_fixed_sections_keep_both_dialogues_across_pages(tmp_path):
+    """固定节为空时，助理节和知识库节各 60 句都完整出现一次。"""
     bots = tmp_path / "bots"
     prefix = "FAKE-BOTS-"
     for b in range(6):
@@ -625,21 +630,15 @@ def test_empty_fixed_both_dialogue_sections_heavy_keeps_all_bot_turns(tmp_path):
         cc_recs = [orca_user(f"库{s}条{m:02d}" + ("乙" * 1000), ts(10, m)) for m in range(10)]
         make_claude_session(tmp_path / "projects", "D--Notes-Vault---", f"kb{s}", cc_recs)
 
-    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots)
-    assert len(out) <= md.TOTAL
-
-    bot_sec = out.split("## Orca 助理会话\n")[1].split("\n## ")[0]
-    cc_sec = out.split("## Claude Code 会话\n")[1].split("\n## ")[0]
+    sections = _paged_sections(tmp_path, bots, prefix)
     for b in range(6):
-        assert f"### 重度助理{b}" in bot_sec
-    assert sum(1 for ln in bot_sec.splitlines() if ln.startswith("- 用户：")) == 60
-    assert "条主人消息省略" not in bot_sec and "共省略" not in bot_sec and "放不下" not in bot_sec
-    assert sum(1 for ln in cc_sec.splitlines() if ln.startswith("- 用户：")) == 60
+        assert f"### 重度助理{b} ·" in sections[md.BOT]
+    _check_words(sections, md.BOT, (f"助{b}条{m:02d}" + "甲" * 1000 for b in range(6) for m in range(10)))
+    _check_words(sections, md.CC, (f"库{s}条{m:02d}" + "乙" * 1000 for s in range(6) for m in range(10)))
 
 
-def test_150_active_assistants_still_enforces_hard_total_cap(tmp_path, monkeypatch):
-    """问题 2：150 个在役助理同时超载时，合并尾部放不下名字行，仍严格保证总长 <= TOTAL。"""
-    import re
+def test_150_assistants_and_vault_keep_every_turn_across_pages(tmp_path, monkeypatch):
+    """150 个助理共 750 句和知识库 60 句逐条保留，每页不超总上限。"""
 
     _fill_all_fixed_sections(monkeypatch)
     bots = tmp_path / "bots"
@@ -655,14 +654,9 @@ def test_150_active_assistants_still_enforces_hard_total_cap(tmp_path, monkeypat
         cc_recs = [orca_user(f"海量库{s}第{m}条" + ("丙" * 1000), ts(10, m)) for m in range(10)]
         make_claude_session(tmp_path / "projects", "D--Notes-Vault---", f"kb{s}", cc_recs)
 
-    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", bots_prefix=prefix, bots_dir=bots)
-    assert len(out) <= md.TOTAL
-    bot_sec = out.split("## Orca 助理会话\n")[1].split("\n## ")[0]
-    assert re.search(r"- 另有 \d+ 个助理共 \d+ 条主人消息，放不下（用 tools/learning_check\.py 查）", bot_sec)
-    m = re.search(r"共省略 (\d+) 条主人消息", bot_sec)
-    assert m is not None
-    kept = sum(1 for ln in bot_sec.splitlines() if ln.startswith("- 用户："))
-    assert kept + int(m.group(1)) == 750
+    sections = _paged_sections(tmp_path, bots, prefix)
+    _check_words(sections, md.BOT, (f"海量助理{b:03d}第{m}条" + "多" * 400 for b in range(150) for m in range(5)))
+    _check_words(sections, md.CC, (f"海量库{s}第{m}条" + "丙" * 1000 for s in range(6) for m in range(10)))
 
 
 
@@ -1330,13 +1324,15 @@ def test_antigravity_owner_words_quoting_mail_are_kept(tmp_path, quote):
     assert [u.removeprefix(UNSURE) for _, u, _ in md._agy_db_turns(db, DAY)] == texts
 
 
-def test_antigravity_mail_is_still_dropped(tmp_path):
+def test_antigravity_drops_mail_but_marks_later_input(tmp_path):
+    """两种来源都只去第一封邮件，后续输入带疑似注入记号。"""
     for i, mail in enumerate([AGY_MAIL, f"{NOTE}\n{AGY_MAIL}", f"[Some new note.]\n\n{AGY_MAIL}"]):
         assert md._agy_human({"content": mail}) == ""
         p = tmp_path / "transcript.jsonl"
         p.write_text("\n".join(json.dumps(agy_in(t, ts(9)), ensure_ascii=False) for t in [mail, "派活会话里的话"]), encoding="utf-8")
-        assert md._agy_turns(p, DAY) is None
-        assert md._agy_db_turns(make_agy_db(tmp_path / f"{i}.db", [(14, epoch_sec(9), mail), (14, epoch_sec(9, 1), "派活会话里的话")]), DAY) is None
+        db = make_agy_db(tmp_path / f"{i}.db", [(14, epoch_sec(9), mail), (14, epoch_sec(9, 1), "派活会话里的话")])
+        for turns in (md._agy_turns(p, DAY), md._agy_db_turns(db, DAY)):
+            assert [(u, r) for _, u, r in turns] == [("（可能是系统注入）派活会话里的话", "")]
 
 
 # 必修 4：助理邮件写进会话文件比库里晚
@@ -1427,3 +1423,125 @@ def test_ordinary_encoded_urls_and_words_ending_in_sk_are_kept():
     for text in ["https://example.com/s?q=%E4%BD%A0%E5%A5%BD%20hello%20world&page=2", "https://example.com/%E4%BD%A0/task-" + "long-words-" * 4 + "end",
                  "https://example.com/?q=%20desk-" + "long-words-" * 4 + "end", "task-" + "long-words-" * 4 + "end", "desk-" + "long-words-" * 4 + "end"]:
         assert md.redact(text) == text
+
+
+def _digest_with_receipt(tmp_path):
+    stats = {}
+    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", agy=tmp_path / "orca" / "agy-sessions",
+                    bots_prefix=PREFIX, bots_dir=tmp_path / "bots", stats=stats)
+    return out, stats["receipt"]
+
+
+def test_extra_sessions_keep_repeated_inputs_and_replies_without_changing_learning(tmp_path):
+    db = orca_db(tmp_path, [("s1", "user", 8, 0, "正常输入", ME),
+                            ("lost", "user", 9, 0, "继续", ME), ("lost", "assistant", 9, 1, "第一次答", {}),
+                            ("lost", "user", 9, 10, "继续", ME), ("lost", "assistant", 9, 11, "第二次答", {})])
+    set_record(db, "lost")
+    make_claude_session(tmp_path / "projects", PREFIX + "dev", "terminal",
+                        [orca_user("未登记输入", ts(10)), claude_reply("未登记回复", ts(10, 1))])
+    assert collect(tmp_path)[0] == [("正常输入", "")]
+    out, receipt = _digest_with_receipt(tmp_path)
+    assert "### 归不到助理的会话 · 09:00" in out and out.count("- 用户：继续") == 2
+    assert "继续\n  AI：第一次答" in out and "继续\n  AI：第二次答" in out
+    assert "### 库里没登记的会话（开发假助理） · 10:00\n- 用户：未登记输入\n  AI：未登记回复" in out
+    assert head_of(out).count("已收在 Orca 助理会话一节末尾") == 2 and "没收进来" not in out
+    assert receipt["owner_total"] == 4 and receipt["dropped"] == {}
+
+
+@pytest.mark.parametrize("copy", ["db", "fallback", "vault"])
+def test_extra_sessions_deduplicate_only_nearby_copies(tmp_path, copy):
+    rows = [] if copy == "fallback" else [("s1", "user", 9, 0, "相同一句", ME)]
+    if copy != "db":
+        rows.append(("lost", "user", 10, 0, "另一 句", ME))
+    db = orca_db(tmp_path, rows)
+    if copy != "db":
+        set_record(db, "lost")
+    if copy == "db":
+        make_claude_session(tmp_path / "projects", PREFIX + "dev", "terminal",
+                            [orca_user("相同 一句", ts(9, 10)), orca_user("相同一句", ts(9, 11))])
+    else:
+        folder = KB if copy == "vault" else PREFIX + "dev"
+        make_claude_session(tmp_path / "projects", folder, "copy", [orca_user("另一句", ts(10, 1))])
+    out, receipt = _digest_with_receipt(tmp_path)
+    assert receipt["owner_total"] == (1 if copy == "fallback" else 2) and receipt["dropped"] == {}
+    assert out.count("相同一句") == (2 if copy == "db" else 1 if copy == "vault" else 0)
+    assert "相同 一句" not in out and "另一 句" not in out
+
+
+def test_quiet_database_is_not_unreadable_but_broken_database_is(tmp_path):
+    db = orca_db(tmp_path, [("s1", "user", 9, 0, "只有邮件", {"from": {"kind": "agent"}})])
+    out, receipt = _digest_with_receipt(tmp_path)
+    assert "一条主人的话都没读到" in out and receipt["unreadable"] == {}
+    db.write_bytes(b"not sqlite" * 100)
+    assert _digest_with_receipt(tmp_path)[1]["unreadable"] == {md.BOT: 1}
+
+
+@pytest.mark.parametrize("gap_min,expected", [(5, 1), (10, 1), (11, 2), (30, 2), (59, 2), (61, 2)])
+def test_file_vs_db_deduplicates_only_within_mail_window(tmp_path, gap_min, expected):
+    orca_db(tmp_path, [("s1", "user", 9, 0, "继续", ME)])
+    make_claude_session(tmp_path / "projects", PREFIX + "dev", "terminal",
+                        [orca_user("继续", ts(9 + gap_min // 60, gap_min % 60))])
+    out, receipt = _digest_with_receipt(tmp_path)
+    assert out.count("- 用户：继续") == expected and receipt["owner_total"] == expected
+
+
+@pytest.mark.parametrize("gap_min", [0, 5, 30])
+def test_db_vs_db_sessions_never_deduplicate(tmp_path, gap_min):
+    db = orca_db(tmp_path, [
+        ("s1", "user", 9, 0, "继续", ME),
+        ("lost1", "user", 9, gap_min, "继续", ME),
+        ("lost2", "user", 9, gap_min, "继续", ME),
+    ])
+    set_record(db, "lost1")
+    set_record(db, "lost2")
+    out, receipt = _digest_with_receipt(tmp_path)
+    assert out.count("- 用户：继续") == 3 and receipt["owner_total"] == 3
+
+
+def test_lost_antigravity_session_deduplicated_against_agy_section(tmp_path):
+    import hashlib
+    lost_sid = "orca_session_id:lost-agy"
+    db = orca_db(tmp_path, [
+        ("s1", "user", 9, 0, "对助理说的一句", ME),
+        (lost_sid, "user", 10, 0, "归不到的反重力一句", ME),
+    ])
+    set_record(db, lost_sid, provider="antigravity")
+    h32 = hashlib.sha256(lost_sid.encode()).hexdigest()[:32]
+    tr = tmp_path / "orca" / "agy-sessions" / h32 / "brain" / "c0nv-1" / ".system_generated" / "logs" / "transcript.jsonl"
+    tr.parent.mkdir(parents=True, exist_ok=True)
+    tr.write_text(json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": ts(10, 0),
+                              "content": "<USER_REQUEST>\n归不到的反重力一句\n</USER_REQUEST>"}, ensure_ascii=False) + "\n",
+                  encoding="utf-8")
+    out, receipt = _digest_with_receipt(tmp_path)
+    assert out.count("用户：归不到的反重力一句") == 1
+    assert receipt["owner_total"] == 2
+    assert "归不到的反重力一句" in out.split(f"## {md.AGY}\n", 1)[1]
+    assert "归不到的反重力一句" not in out.split(f"## {md.BOT}\n", 1)[1].split("\n## ", 1)[0]
+
+
+@pytest.mark.parametrize("with_lost,with_bad", [(False, False), (True, False), (True, True)])
+def test_orca_db_whole_undated_sessions_reports_real_reason(tmp_path, with_lost, with_bad):
+    rows = [("s1", "user", 9, 0, "昨天一句", {**ME, "d": -1}),
+            ("old1", "user", 9, 0, "旧1", ME), ("old2", "user", 9, 0, "旧2", ME)]
+    if with_lost:
+        rows.append(("lost", "user", 10, 0, "归不到的话", ME))
+    if with_bad:
+        rows.append(("s1", "user", 11, 0, "坏的当天行", ME))
+    db = orca_db(tmp_path, rows)
+    set_record(db, "old1", launchDirectory=str(tmp_path / "bots" / "dev"))
+    set_record(db, "old2", launchDirectory=str(tmp_path / "bots" / "dev"))
+    if with_lost:
+        set_record(db, "lost")
+    break_row(db, 1, "{broken")
+    break_row(db, 2, "{broken")
+    if with_bad:
+        break_row(db, 4, f'{{"observedAt":{epoch_sec(11, 0) * 1000},"body":坏了')
+    stats = {}
+    out = md.digest(cfg_for(tmp_path), DAY, tmp_path / "projects", prefix=KB,
+                    agy=tmp_path / "orca" / "agy-sessions", bots_dir=tmp_path / "bots", stats=stats)
+    assert not stats["db_failed"] and stats["error"]
+    assert "库读不了" not in stats["warning"]
+    assert "有 2 个会话整段认不出时间，当天又没读到主人的话，分不清是旧会话还是格式变了" in stats["warning"]
+    assert stats["receipt"]["unreadable"] == {md.BOT: 2 if with_bad else 1}
+    assert stats["receipt"]["undated_sessions"] == 2
+    assert "库读不了" not in out
