@@ -1,6 +1,6 @@
 import {h,card,icon,topBar,tip,dial,sheet,span,clock,hideTip} from '../kit.js'
 import {every,live,onLeave,foldButton} from '../app.js'
-import {load,ymd,kit} from '../plan.js'
+import {load,ymd,kit,alone} from '../plan.js'
 import {shown,tidy,minutes,postJson} from '../ui.js'
 import {goLinks} from '../golinks.js'
 import {norm} from '../calendar.js'
@@ -201,7 +201,8 @@ function catToBackendKind(catId, origK) {
   }
 
 // 安排挪了、完成记录还没跟上的：记在本机，弹层关了、页面关了以后也能接着补。
-// from 打勾时的位置，spots 后来可能挪到的位置，told 已经跟主人说过哪一句，drop 安排是主人自己删的
+// from 打勾时的位置，spots 后来可能挪到的位置，told 已经跟主人说过哪一句，drop 只剩撤勾：安排删了，或者主人在主页撤了勾，
+// busy 已经动手搬了：两边都没有记录也不是主人撤的，要补回来
 const LOOSE='wb_week_marks'
 const isSpot=k=>!!k?.day&&typeof k.title==='string'
 function readLoose(){try{return JSON.parse(localStorage.getItem(LOOSE)).filter(o=>o?.id&&isSpot(o.from)&&Array.isArray(o.spots)&&o.spots.every(isSpot))}catch{return []}}
@@ -481,7 +482,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    keep([...loose.filter(y=>y.id!==o.id),s.owe])
  }
  // 几句备注合成一句：一样的、已经包在里面的不重复
- const blend=notes=>notes.filter(Boolean).reduce((a,b)=>a.includes(b)?a:b.includes(a)?b:a+'；'+b,'')
+ const blend=notes=>notes.map(n=>n?.trim()).filter(Boolean).reduce((a,b)=>a.includes(b)?a:b.includes(a)?b:a+'；'+b,'')
  // 没删成：为删除记的那一笔退掉；本来就欠着的照旧等着补
  function undrop(s){
    const o=s.owe
@@ -490,25 +491,38 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  // 只有一条规矩：新位置写成了才撤旧的，没有新位置就一条不动、回 false。
  // 旧位置上都没有记录了，就是主人撤了勾，或者别的页面补完了，不再写
- async function follow(o,to,seen){
+ const follow=(o,to,seen)=>alone(async()=>{
    const span=[o.from,...o.spots].map(k=>k.day).sort()
-   const records=await load('/api/log?start='+span[0]+'&end='+span.at(-1))
-   if(!Array.isArray(records))throw Error('读不到完成记录')
-   const had=mine(o,to,seen).filter(k=>records.some(r=>isRecord(r,k)))
-   if(had.length&&!to&&!o.drop)return false
-   const old=had.filter(k=>!to||!sameKey(k,to)),there=to&&records.find(r=>isRecord(r,to))
-   if(to&&old.length){
-     // 打勾那处的备注以清单里的为准：主人补勾时可能改过
-     const own=recall().find(y=>y.id===o.id)?.note??o.note
-     const note=blend([own,...old.filter(k=>!sameKey(k,o.from)).map(k=>records.find(r=>isRecord(r,k)).note),there?.note])
-     // 后端不改已有那条的备注，只能撤了重写。先把合好的存进清单，断在中间下次还接得上
-     if(there&&note!==(there.note||'')){noted(o,note);await record(to,false)}
-     if(!there||note!==(there.note||''))await record(to,true,note)
+   const read=async()=>{
+     const r=await load('/api/log?start='+span[0]+'&end='+span.at(-1))
+     if(!Array.isArray(r))throw Error('读不到完成记录')
+     return r
    }
-   for(const k of old)await record(k,false)
+   const records=await read(),now=recall().find(y=>y.id===o.id)
+   if(!now)return true // 排队的时候别的页面补完了，或者主人撤了勾
+   if(now.at!==o.at)throw Error('这件安排刚又动过，下次再补')
+   const had=mine(o,to,seen).filter(k=>records.some(r=>isRecord(r,k)))
+   if((had.length||now.busy)&&!to&&!o.drop)return false
+   const old=had.filter(k=>!to||!sameKey(k,to)),there=to&&records.find(r=>isRecord(r,to))
+   if(to&&(old.length||now.busy)){
+     // 打勾那处的备注以清单里的为准：主人补勾时可能改过
+     const note=blend([now.note,...old.filter(k=>!sameKey(k,o.from)).map(k=>records.find(r=>isRecord(r,k)).note),there?.note])
+     // 别的页面、别的设备也可能在动：撤旧的之前、划掉清单之前，各看一眼新位置真有、备注也对
+     const check=async()=>{if(!(await read()).some(r=>isRecord(r,to)&&(r.note||'')===note))throw Error('新位置上的勾没写稳')}
+     // 后端不改已有那条的备注，只能撤了重写。先把合好的存进清单，断在中间下次还接得上
+     keep(recall().map(y=>y.id===o.id?{...y,note,busy:true}:y))
+     if(there&&note!==(there.note||'')){
+       try{await record(to,false)}
+       finally{if(!recall().some(y=>y.id===o.id))keep([...loose,{...now,note,busy:true}])} // 别的页面刚好划掉了：我又撤了它写的，写回之前得有底
+     }
+     if(!there||note!==(there.note||''))await record(to,true,note)
+     await check()
+     for(const k of old)await record(k,false)
+     await check()
+   }else for(const k of old)await record(k,false)
    settle(o)
    return true
- }
+ })
  // 弹层关掉以后接着补；补不上就留着，下次重读再补，同一句话只说一次
  const carry=()=>carrying??=catchUp().finally(()=>carrying=null)
  async function catchUp(){
@@ -520,7 +534,10 @@ export async function render(host,alive,query=new URLSearchParams()){
      if(to&&(o.drop||to===o.from)&&Date.now()-o.at<60000)continue // 没挪成、没删成；刚写的也许还在路上，过一分钟再丢开
      if(!to&&!week.days.some(d=>d.date===o.from.day)){settle(o);continue}
      let told
-     try{if(await follow(o,to))moved=true;else told='gone'}catch{told=o.drop?'drop':to?'wait':o.told||'wait'}
+     try{if(await follow(o,to))moved=true;else told='gone'}catch{
+       if(recall().find(y=>y.id===o.id)?.at!==o.at)continue // 这一条别处刚动过或补完了，不归这一趟说
+       told=o.drop?'drop':to?'wait':o.told||'wait'
+     }
      if(!told||told===o.told)continue
      keep(recall().map(y=>y.id===o.id?{...y,told}:y))
      say.push('『'+shown(o.from.title)+'』'+TOLD[told])
@@ -533,8 +550,10 @@ export async function render(host,alive,query=new URLSearchParams()){
  // 主人自己撤勾：新旧位置上的都撤
  async function forget(s){
    if(s.owe)await carrying
-   for(const k of s.owe?mine(s.owe,s.seen,placeOf(s)):s.mark?[s.mark]:[])await record(k,false)
-   if(s.owe)settle(s.owe)
+   await alone(async()=>{
+     for(const k of s.owe?mine(s.owe,s.seen,placeOf(s)):s.mark?[s.mark]:[])await record(k,false)
+     if(s.owe)keep(recall().filter(y=>y.id!==s.owe.id)) // 哪一版都划掉：留着的话会当成没搬完，又补回来
+   })
    s.owe=s.mark=null
  }
  function save(x,to,after=true){
@@ -765,7 +784,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    const list=loose.filter(o=>o.told)
    return list.length>0&&btn('stray link',list.length+' 条完成记录没跟上',()=>modal('没跟上的完成记录',list.map(o=>el('strayItem',
      el('summary',shown(o.from.title)),el('sub','打勾时是 '+date(o.from.day)+' '+(o.from.start||'没定时间')),o.note&&el('','备注：'+o.note),
-     el('',o.told==='gone'?'这件安排在别处改过或删掉了，找不到它现在在哪。完成记录和备注都还在，没有动。要算到改过的那件上，就去那件上再勾一次，勾好后回这里点「不再提醒」。':o.told==='drop'?'安排已经删了，完成记录还没撤掉，工作台好了会自动撤。':'安排已经挪了，完成记录还没写过去。记录和备注都还在，工作台好了会自动补上。'),
+     el('',o.told==='gone'?'这件安排在别处改过或删掉了，找不到它现在在哪。完成记录和备注都还在，没有动。要算到改过的那件上，就去那件上再勾一次，勾好后回这里点「不再提醒」。':o.told==='drop'?'安排已经不在这个时间，勾也不要了，这里的完成记录还没撤掉。工作台好了会自动撤。':'安排已经挪了，完成记录还没写过去。记录和备注都还在，工作台好了会自动补上。'),
      o.told==='gone'&&btn('forget action','不再提醒',()=>{settle(o);shutBox();render()})))),compact.matches?list.length+' 条没跟上':list.length+' 条完成记录没跟上',icon('go'))
  }
  function side(){

@@ -1351,6 +1351,112 @@ test('周计划接真数据',async t=>{
    assert.equal(await list(),kept0);
  });
 
+ // ---- 返工：两页同时补同一条、主页撤一半 ----
+ // 让某一页停在第几个完成记录请求前（撤10:00、写10:00、读），叫 __go() 才发；die：发出去以后这一页就没了下文，和正好被关掉一样
+ const TWO='document.getElementById("two").contentWindow';
+ const halt=(win,steps,die)=>ev(`(w=>{const f=w.fetch,steps=${J(steps)}.map(x=>RegExp(x));w.__go=null;w.fetch=async(a,o)=>{
+   const u=String(a.url||a),b=o?.method==='POST'&&u.includes('${DONE}')&&JSON.parse(o.body),tag=b?(b.done?'写':'撤')+b.start:u.includes('/api/log?')?'读':'';
+   if(!tag||!steps.length||!steps[0].test(tag))return f(a,o);
+   steps.shift();if(steps.length)return f(a,o);
+   await new Promise(k=>w.__go=k);
+   const x=await f(a,o);if(${!!die})await new Promise(()=>{});return x}})(${win})`);
+ const pair=async (locks,die=true)=>{
+   plan({0:[['10:00','11:00','写周报','flex'],['16:00','17:00','修自行车','flex']]},[[0,'09:00','写周报','写了两页'],[0,'10:00','写周报','补了图']]);
+   await go();await second();
+   if(!locks)await ev(`[window,${TWO}].forEach(w=>Object.defineProperty(w.navigator,'locks',{value:undefined}))`);
+   await ev('localStorage.'+MARKS+'=JSON.stringify([{id:1,from:{day:'+J(today)+',start:"09:00",title:"写周报"},note:"写了两页",spots:[{day:'+J(today)+',start:"10:00",title:"写周报"}],at:1}])');
+   await halt(TWO,['^撤10'],die);
+   await ev(TWO+'.document.querySelector(".pg-week .sync").click()');await until(TWO+'.__go');
+ };
+ // 第二页那一下撤勾这时才到，到了页面就关掉
+ const strike=async()=>{const n=logs().length;await ev(TWO+'.__go()');for(let i=0;i<200&&logs().length===n;i++)await rest(25);assert.deepEqual([logs()[n].done,logs()[n].start],[false,'10:00']);await ev('document.getElementById("two").remove()')};
+ await t.test('两页同时补同一条，一页撤了新位置就关掉：勾和两句备注都还在',async()=>{
+   await pair(true);
+   await sync();await rest(700); // 第二页还停在半路，这一页要等它
+   await strike();await rest();await sync();await paid();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']]);
+ });
+ await t.test('浏览器不能排队时靠核对：撤旧的之前、划掉清单之前新位置没了或备注不对，都留着下次补',async()=>{
+   for(const [name,steps] of [['撤旧的之前没了',['^写10','.']],['划掉清单之前没了',['^撤09']]]){
+     await pair(false);
+     await halt('window',steps);await sync();await until('window.__go');
+     await strike();await ev('__go()');await rest();
+     assert.equal(await kept(),1,name+'：清单要留着');
+     await sync();await paid(name);
+     assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']],name);
+   }
+   // 这一页全补完、清单也划掉了，第二页那一下撤勾才到，接着写又没写成：第二页要把清单补回来
+   await pair(false,false);
+   await ev(`(w=>{const f=w.fetch;w.fetch=(a,o)=>o?.method==='POST'&&JSON.parse(o.body).done?Promise.reject(TypeError('编的：没送到')):f(a,o)})(${TWO})`);
+   await sync();await paid();
+   await ev(TWO+'.__go()');await rest(700);
+   assert.deepEqual([ticks(),await kept()],[[],1],'新位置撤了又没写回：清单要在');
+   await ev('document.getElementById("two").remove()');await sync();await paid();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']]);
+   await pair(false);await ev('document.getElementById("two").remove()');
+   await halt('window',['^写10','.']);await sync();await until('window.__go');
+   log=log.map(x=>x.start==='10:00'?{...x,note:'别处写的'}:x);
+   await ev('__go()');await rest();
+   assert.equal(log.length,2,'备注不对，旧的先不撤');
+   await sync();await paid();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图；别处写的']]);
+ });
+
+ // 挪到 10:00、勾没跟上，到主页把 10:00 勾上
+ const homeOwing=async()=>{await owing();r.broken.clear();await home();const n=logs().length+1;await tickHome(true,n);assert.equal(log.length,2);return n+1};
+ await t.test('主页撤勾，老位置上那份没撤成：清单留着，回周计划接着撤，不留没主的勾',async()=>{
+   for(const how of ['没送到','没送到，回来还是不行','读不到日程']){
+     const n=await homeOwing();
+     if(how==='读不到日程')r.broken.add('/api/week');else await fault(DONE,'ok','drop');
+     await tickHome(false,n);
+     assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']],how);
+     assert.equal(await kept(),1,how+'：清单没留住，这个勾没人管了');
+     r.broken.clear();
+     if(how.includes('还是不行')){
+       r.broken.add(DONE);
+       await go(PC,{keep:true});await until('document.querySelector(".pg-week .stray")');
+       await click('.pg-week .stray');
+       assert.match(await box(),/完成记录还没撤掉[^]*会自动撤/);assert.doesNotMatch(await box(),/安排已经删了/,'安排没删，只是撤了勾');
+       await shut();r.broken.clear();await sync();
+     }else await go(PC,{keep:true});
+     await paid(how);await rest();
+     assert.deepEqual(ticks(),[],how);
+     assert.equal(await count('.event.done'),0,how);
+   }
+   // 读不到日程，其实根本没挪成：原来那件的勾不能动
+   plan({0:DAY},WEEKLY);
+   await go();const m=await perMin();
+   r.broken.add(EDIT);await pull('写周报',p=>[p.x,p.y+60*m]);
+   await until('/时间没改成/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
+   r.broken.clear();days[6].rows.push(['10:00','11:00','写周报','flex']);
+   await home();const n=logs().length;await tickHome(true,n+1);
+   r.broken.add('/api/week');await tickHome(false,n+2);
+   r.broken.clear();await go(PC,{keep:true});await later();await sync();await paid();await rest();
+   assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']]);
+ });
+ await t.test('主页撤勾，原位置在 6 天以外、日程里读不到：说不准还在不在，那天的勾不动',async()=>{
+   plan({0:[['10:00','11:00','写周报','flex']]},[[-8,'09:00','写周报','写了两页']]);
+   await go();
+   await ev('localStorage.'+MARKS+'='+J(J([{id:1,from:{day:plus(today,-8),start:'09:00',title:'写周报'},note:'写了两页',spots:[{day:today,start:'10:00',title:'写周报'}],at:1}])));
+   await home();await tickHome(true,1);await tickHome(false,2);
+   assert.deepEqual(ticks(),[[plus(today,-8),'09:00','写周报','写了两页']]);
+   await go(PC,{keep:true});await rest(700);
+   assert.deepEqual(ticks(),[[plus(today,-8),'09:00','写周报','写了两页']]);
+   assert.equal(await kept(),0);
+ });
+ await t.test('主页撤勾时，开着的周计划正补到一半：撤掉的勾不又冒出来',async()=>{
+   await homeOwing();
+   log=log.map(x=>x.start==='10:00'?{...x,note:'补了图'}:x);
+   await ev('localStorage.__was=localStorage.'+MARKS+';localStorage.'+MARKS+'="[]"');
+   await second();
+   await ev('localStorage.'+MARKS+'=localStorage.__was');
+   await halt(TWO,['^撤10']);
+   await ev(TWO+'.document.querySelector(".pg-week .sync").click()');await until(TWO+'.__go');
+   await ev(CHECK+'.click()');await rest(700);
+   await ev(TWO+'.__go()');await rest(1500);await paid();
+   assert.deepEqual(ticks(),[]);
+ });
+
  // ---- 看不清的几处 ----
  await t.test('【…】前缀：格子、主卡、过期卡、手机列表先露正文；详情、悬停、读屏仍是全名；只有前缀的照旧',async()=>{
    const A='【单盆单午·花艺课】修剪月季',B='【阳台课】复习 换盆',C='【只有前缀】',D='【灯光课】布光；第一步；第二步',E='【阳台课】早上浇水';
