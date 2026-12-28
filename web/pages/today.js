@@ -325,12 +325,36 @@ export async function render(root, alive) {
       k.cells({ done: core.filter(x => x.total && x.done >= x.total).length, total: core.length, label: 'AI 路线学完几周' }),
       h('p', { class: 'k-note ro-n' }, n ? h('a', { href: noCode(n.href) }, `下一步：${n.title}`) : rt.stuck ? '后面的课还没写好' : '整条路线走完了'));
   });
+  let courseList = [], shownCourses = '';
+  const pickCourses = () => {
+    if (!courseList.length) return [];
+    const bar = !!document.body.querySelector(':scope > .q-bar') && innerWidth >= 1150;
+    if (!bar || courseList.length <= 2) return courseList.slice(0, 3);
+    const w = courseP.box.clientWidth, rowH = w >= 300 ? 20 : w >= 220 ? 25 : 23, need3 = 8 + rowH * 3 + 8;
+    if (!courseP.box.clientHeight || courseP.box.clientHeight >= need3) return courseList.slice(0, 3);
+    const rank = c => (c.days_left != null && c.days_left >= 0 ? c.days_left : Infinity);
+    return [...courseList].sort((a, b) => rank(a) - rank(b)).slice(0, 2);
+  };
+  const fitCourses = () => {
+    if (!courseList.length) { shownCourses = ''; return; }
+    const pick = pickCourses(), key = pick.map(c => `${c.name}:${c.done}/${c.total}`).join('|');
+    if (key === shownCourses) return;
+    shownCourses = key;
+    courseP.put(k.progressList(pick.map(c => ({ label: c.name, value: c.done, max: c.total, text: `${Math.round(c.done / c.total * 100)}%` }))));
+  };
+  const courseRO = new ResizeObserver(fitCourses);
+  const barMO = new MutationObserver(fitCourses);
+  courseRO.observe(courseP.box);
+  barMO.observe(document.body, { childList: true });
   const drawCourses = guard(line(courseP, '课程进度'), (list, ws) => {
     if (Array.isArray(ws)) weights.splice(0, weights.length, ...ws);
     const wt = Object.fromEntries(weights.map(w => [w.name, w.weight])), xs = list.filter(c => c.total).sort((x, y) => (wt[y.name] || 0) - (wt[x.name] || 0));
     const ex = xs.filter(c => c.days_left != null && c.days_left >= 0).sort((x, y) => x.days_left - y.days_left)[0];
     exam.textContent = !xs.length || xs[0].days_left === undefined ? '' : ex ? `${ex.name} ${ex.days_left} 天后考` : '考试日期还没填'; // undefined = 上次存的、隔了天，先不说
-    courseP.put(xs.length ? k.progressList(xs.slice(0, 3).map(c => ({ label: c.name, value: c.done, max: c.total, text: `${Math.round(c.done / c.total * 100)}%`})))  : h('p', { class: 'k-note' }, '还没有复习清单'));
+    courseList = xs;
+    shownCourses = '';
+    if (xs.length) fitCourses();
+    else courseP.put(h('p', { class: 'k-note' }, '还没有复习清单'));
   });
 
   // ===== 前沿：整张换，点开是雷达页那个讲解层 =====
@@ -412,7 +436,7 @@ export async function render(root, alive) {
   every(() => { if (today && band) band.set(bandData()); }, 60000);
   const back = () => { if (!document.hidden) tick(); }; // 手机从后台回来先对一次钟，日期变了马上换天
   document.addEventListener('visibilitychange', back);
-  onLeave(() => { document.removeEventListener('visibilitychange', back); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
+  onLeave(() => { document.removeEventListener('visibilitychange', back); courseRO.disconnect(); barMO.disconnect(); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
   await Promise.all(firsts.map(p => Promise.resolve(p).catch(err => console.error(err))));
   if (alive()) home.removeAttribute('aria-busy');
 }

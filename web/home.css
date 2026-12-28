@@ -175,16 +175,20 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 }
 /* 再压上 48px 的警报条：外边距和卡里的行距收一档 */
 @media (min-width: 1150px) and (max-height: 820px) {
-  .hm .cr .k-prog { margin-top: 2px; }
-  .hm .cr .k-prog li { line-height: 14px; }
+  body:not(:has(> .q-bar)) .hm .cr .k-prog { margin-top: 2px; }
+  body:not(:has(> .q-bar)) .hm .cr .k-prog li { line-height: 14px; }
   .hm .small .now-left b { font-size: 28px; line-height: 28px; }
   .hm .k-body { grid-template-columns: minmax(0, 1fr) 100px; gap: 8px; }
   .hm .k-body li { gap: 4px; }
   .hm .k-body-f p { font-size: 11px; }
   body:has(> .q-bar) .hm .k-top { height: 48px; padding-bottom: 6px; }
   body:has(> .q-bar) .hm { grid-template-rows: 48px minmax(0, 1fr); padding-bottom: 12px; --pad: 10px; --gap: 10px; }
-  body:has(> .q-bar) .hm-grid { grid-template-rows: minmax(0, 224fr) minmax(0, 196fr) minmax(0, 236fr); }
+  body:has(> .q-bar) .hm-grid { grid-template-rows: minmax(0, 220fr) minmax(0, 212fr) minmax(0, 224fr); }
   body:has(> .q-bar) .hm .k-body li { line-height: 17px; }
+}
+/* 821–880 高再扣掉 48px 警报条，中间那行给课程多留点，不压行距也不贴卡底 */
+@media (min-width: 1150px) and (min-height: 821px) and (max-height: 880px) {
+  body:has(> .q-bar) .hm-grid { grid-template-rows: minmax(0, 256fr) minmax(0, 232fr) minmax(0, 304fr); }
 }
 
 /* 1280×720 这一档：没有警报条也收 */
@@ -198,8 +202,10 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 @media (min-width: 1150px) {
   .hm .hm-study { padding-bottom: max(var(--pad), 12px); }
   .hm .ro > .cr { container-type: size; }
-  @container cr (max-height: 84px) { .hm .cr .k-prog { margin-top: 2px; } .hm .cr .k-prog li { line-height: 14px; column-gap: 2px; } }
-  @container cr (max-height: 62px) { .hm .cr .k-prog li > i { display: none; } }
+  @container cr (max-height: 84px) { body:not(:has(> .q-bar)) .hm .cr .k-prog { margin-top: 2px; } body:not(:has(> .q-bar)) .hm .cr .k-prog li { line-height: 14px; column-gap: 2px; } }
+  @container cr (max-height: 62px) { body:not(:has(> .q-bar)) .hm .cr .k-prog li > i { display: none; } }
+  body:has(> .q-bar) .hm .ro .k-prog { margin-top: 8px; gap: 4px; }
+  body:has(> .q-bar) .hm .cr .k-prog li { row-gap: 4px; }
 }
 
 /* 屏幕再矮一点（1366×768 这一档）：前沿少列一条，条和条之间留得出空 */

@@ -1165,3 +1165,44 @@ T('每周健身借地方的开关：切「次数」、切回「时长」、数�
   await r.ev("document.querySelectorAll('.hm-load .k-seg button').forEach(b=>b.click())");
   assert.deepEqual((await r.ev('__errs')).filter(e => !made.includes(e)), []);
 });
+
+T('学习卡有报警横条时：课名底到细条顶 ≥4、下一步底到第一门课顶 ≥8，放不下留考试最近的两门且不压行距；没横条照旧', async () => {
+  const courses = [
+    { name: '课程甲', done: 3, total: 8, days_left: 30 },
+    { name: '课程乙', done: 2, total: 6, days_left: 5 },
+    { name: '课程丙', done: 1, total: 5, days_left: 12 },
+  ];
+  const weights = [{ name: '课程甲', weight: 5 }, { name: '课程乙', weight: 3 }, { name: '课程丙', weight: 2 }];
+  const measure = () => r.ev(`(()=>{const R=e=>e.getBoundingClientRect(),ai=document.querySelector('.hm .ro-n'),li=[...document.querySelectorAll('.hm .cr li')].filter(e=>e.checkVisibility());
+    const topGap=li.length?R(li[0]).top-R(ai).bottom:null;
+    const rows=li.map(e=>{const sp=e.querySelector('span'),bar=e.querySelector('i'),lh=parseFloat(getComputedStyle(e).lineHeight),fs=parseFloat(getComputedStyle(e).fontSize);return {name:sp.textContent,gap:bar&&bar.checkVisibility()?R(bar).top-R(sp).bottom:null,lh,fs};});
+    const cr=document.querySelector('.hm .cr'),st=document.querySelector('.hm-study'),over=li.length?R(li.at(-1)).bottom-R(st).bottom:0;
+    return {count:li.length,names:li.map(e=>e.querySelector('span').textContent),topGap,rows,crH:R(cr).height,over};})()`);
+  // 有横条
+  r.api['/api/review'] = courses;
+  r.api['/api/review/weights'] = weights;
+  r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: [{ id: 'h', kind: 'dd', text: '编：状态超线' }] };
+  await home({}, PC);
+  await r.until("document.querySelector('.q-bar')", '警报横条');
+  const bad = [];
+  for (const size of [[1912, 914], [1440, 900], [1280, 800], [1280, 720]]) {
+    await r.cdp.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
+    await r.ev('new Promise(k=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(k)),80))');
+    const m = await measure();
+    const at = size.join('×');
+    if (m.topGap < 7.9) bad.push(`${at} 下一步到第一门课 ${m.topGap.toFixed(1)}`);
+    for (const row of m.rows) {
+      if (row.gap == null || row.gap < 3.9) bad.push(`${at} ${row.name} 课名到细条 ${row.gap?.toFixed(1)}`);
+      if (row.lh < (row.fs >= 14 ? 17.9 : 15.9)) bad.push(`${at} ${row.name} 行距被压 ${row.lh}/${row.fs}`);
+    }
+    if (m.over > -11.9) bad.push(`${at} 离卡底太近 ${(-m.over).toFixed(1)}`);
+    if (m.count === 2 && JSON.stringify(m.names) !== JSON.stringify(['课程乙', '课程丙'])) bad.push(`${at} 留的不是考试最近的两门 ${m.names}`);
+    if (m.count < 2 || m.count > 3) bad.push(`${at} 门数不对 ${m.count}`);
+  }
+  // 没横条照旧：3 门都在
+  r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: [] };
+  await home({}, PC);
+  const plain = await measure();
+  if (plain.count !== 3) bad.push(`没横条门数不是 3：${plain.count}`);
+  assert.deepEqual(bad, []);
+}, OWN);
