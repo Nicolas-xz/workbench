@@ -1,113 +1,116 @@
-import { failNote, shown, tidy, minutes, endMin } from '../ui.js';
-import { doneKey } from '../calendar.js';
-import { every, live, onLeave, retryLater } from '../app.js';
-import { ymd, load, loadLog, kit } from '../plan.js';
+import {h,card,icon,topBar,tip,dial,sheet,span,clock,hideTip} from '../kit.js'
+import {every,live,onLeave,foldButton} from '../app.js'
+import {load,ymd,kit} from '../plan.js'
+import {shown,tidy,minutes,postJson} from '../ui.js'
+import {goLinks} from '../golinks.js'
+import {norm} from '../calendar.js'
 
-// 本周计划 · V3 Studio（极速零卡顿 GPU 合成版）
-// 核心优化：
-// - 筛选 / Focus / 选中日程态全部纯 CSS / class 切换，绝不销毁重建日历 DOM（保留按压触感 + 0 布局抖动）
-// - 拖拽全程用 GPU translate3d，不改 top 触发回流
-// - 零常驻 filter:blur 动画、零每帧 @property 重绘；抽屉使用非对称丝滑曲线（开 280ms / 关 200ms）
+const el=(cls,...kids)=>h('div',{class:cls},kids)
+const btn=(cls,label,onclick,...kids)=>h('button',{class:cls,type:'button','aria-label':label,onclick},kids.length?kids:label)
+const hm=m=>clock(m%1440).padStart(5,'0')
+const mins=s=>+s.slice(0,2)*60 + +s.slice(3)
+const hours=m=>+(m/60).toFixed(1)+' h'
+// 没写结束时间的按半小时算，和格子上画的、空闲里扣的是同一个数
+const sum=items=>items.reduce((v,x)=>v+(x.row[0]?x.end-x.start:0),0)
+const shift=(day,n)=>new Date(Date.parse(day)+n*86400000).toISOString().slice(0,10)
+const monday=day=>shift(day,-(new Date(day+'T12:00').getDay()+6)%7)
+const wd=day=>'周'+'日一二三四五六'[new Date(day+'T12:00').getDay()]
+// 课表直接来的天、还没排的天，日程文件里没有这一天，后端不收改动
+const shut=d=>d.missing||d.source===null||d.source==='timetable'
+const ROUTE=/\b\d{1,2}[AB]\b|\d+ ?路|公交|大巴|\bctre\b|\bcentre\b|出门|回家/i
+const date=d=>+d.slice(5,7)+' 月 '+ +d.slice(8)+' 日'
+const cats=[['AI 学习','learn','proj'],['上课','course','class'],['健身','gym','must'],['习惯','sync','must'],['私事','inbox','flex'],['吃饭','plan','life']]
+const ids=['ai','class','sport','habit','perso','meal']
+// 后端把吃饭和起床、睡觉、通勤都存成「生活」，只能从标题认；别的生活类不进周计划格子
+const MEAL=/饭|餐|吃|repas|déj|dîner/i
+function category([,,raw,k]){
+ const s=raw.trim()
+ if(/^(早餐|午餐|晚餐|早饭|午饭|晚饭|Petit-déj|Déjeuner|Dîner)/i.test(s))return 5
+ if(k==='life')return MEAL.test(s)?5:-1
+ if(k==='class')return 1
+ if(k==='flex'||/打电话|appel/i.test(s))return 4
+ if(/^健身|力量训练|肩背训练|游泳|骑行|晨跑|\b(sport|gym|jambes|pect|dos)\b/i.test(s))return 2
+ if(k==='proj'||/^(学习路线|编码课|学习地图)|parcours\s*ia|\b(py\d|pj\d|python)\b/i.test(s))return 0
+ return 3
+}
+const range=x=>x.row[0]?(x.carry?'昨天 ':'')+(x.row[1]?hm(x.start)+' – '+(x.end>=1440?x.carry?'今天 ':'次日 ':'')+hm(x.end):hm(x.start)):'时间待定'
+// 块上的短标题；全名在悬停、读屏和详情里。本来就短的不缩：「复习线性代数」缩成「今日复习」反而看不出是哪门
+const SHORT=[[/^早饭/,'早饭'],[/^午饭/,'午饭'],[/^晚饭/,'晚饭'],[/^法语/,'法语'],[/练腿|第 3 天 · 腿/,'练腿'],[/少胸 \+ 肩 \+ 三头/,'少胸 + 肩'],[/肩 \+ 三头/,'肩 + 三头'],[/背 \+ 二头 \+ 肩强化/,'背 + 二头 + 肩'],[/上肢泵感/,'上肢'],[/胸 \+ 腹/,'胸 + 腹'],[/背 \+ 二头/,'背 + 二头'],[/^健身/,'健身'],
+ [/pj01-1/,'AI 学习 · pj01-1'],[/第一段/,'AI 学习 · 第一段'],[/第二段/,'AI 学习 · 第二段'],[/^学习路线/,'AI 学习'],[/^预习/,'预习'],[/^复习/,'今日复习'],[/^手写代码/,'手写代码'],[/投递/,'投递'],[/^练字/,'练字'],[/^看书/,'看书'],[/打电话/,'打电话'],[/^称体重/,'称体重']]
+function shortLabel(raw,title){
+ const s=shown(raw).trim()
+ if([...title].length<=8)return title
+ if(/^\(TP\d|^CM |^Présentation/.test(s))return s.replace(/ · .*$/,'')
+ if(/^TP /.test(s))return s.replace(/ \(.*$| · .*$/,'')
+ if(/^CC\d/.test(s))return '真题 '+s.slice(0,3)
+ if(s.startsWith('课程复习')){const m=s.match(/课程复习[：:]\s*([^\s（(]+)/);return m?'复习 · '+m[1]:'课程复习'}
+ return SHORT.find(([re])=>re.test(s))?.[1]||tidy(title)||title
+}
+const compact=matchMedia('(max-width:820px)')
 
-const H0 = 6, H1 = 19.5, SPAN = (H1 - H0) * 60;
-const wd = dd => '周' + '日一二三四五六'[dd.getDay()];
-const dNum = dd => `${wd(dd)} ${dd.getDate()} 日`;
-const dFull = dd => `${dd.getMonth() + 1} 月 ${dd.getDate()} 日 ${wd(dd)}`;
+// 可进公共：重叠日程分栏。low：一块最矮也要占的分钟数，再短的事按这么长算重叠，字才不会被后一件盖住
+function lanes(list,low){
+ const stop=x=>Math.max(x.end,x.start+low)
+ let group=[],end=0
+ for(const x of list){
+   if(x.start>=end)group=[]
+   let col=0
+   while(group.some(y=>y.col===col&&stop(y)>x.start))col++
+   x.col=col
+   group.push(x)
+   end=Math.max(end,stop(x))
+   const n=Math.max(...group.map(y=>y.col))+1
+   group.forEach(y=>y.cols=n)
+ }
+}
 
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// 可进公共：按类分段的小时刻度环
+function hourDial(items,filter,known){
+  const groups=cats.map((_,j)=>{
+    const rows=items.filter(x=>x.cat===j)
+    return {j,done:sum(rows.filter(x=>x.done)),total:sum(rows)}
+  })
+  const segments=groups.filter(g=>g.total&&(g.j!==5||filter===5))
+  const count=segments.reduce((n,g)=>n+Math.ceil(g.total/60)+1,0)
+  const focus=filter<0?groups.slice(0,5):[groups[filter]]
+  const total=focus.reduce((n,g)=>n+g.total,0),done=focus.reduce((n,g)=>n+g.done,0)
+  const label=filter===5?'计划用餐':(filter<0?'完成':cats[filter][0])+' / '+hours(total)
+  const node=dial({value:0,ticks:count?0:36,big:filter===5?hours(total):known?hours(done):'—',label})
+  node.setAttribute('aria-label',label+(known?'，已完成 '+hours(done):'，完成记录还没读到'))
+  const svg=node.querySelector('svg')
+  if(!count)svg.style.opacity='.18'
+  let index=0
+  for(const g of segments){
+    for(let m=0;m<g.total;m+=60){
+      const angle=(150+index++*240/Math.max(1,count-2))*Math.PI/180
+      const length=Math.min(60,g.total-m),filled=Math.min(length,Math.max(0,g.done-m))
+      function stroke(start,end,on){
+        if(end<=start)return
+        const line=document.createElementNS(svg.namespaceURI,'line')
+        const p=t=>[100+(68+t*.43)*Math.cos(angle),100+(68+t*.43)*Math.sin(angle)]
+        const [x1,y1]=p(start),[x2,y2]=p(end)
+        for(const [k,v] of Object.entries({x1,y1,x2,y2,class:(on?'on':'off')+(filter>=0&&filter!==g.j?' muted':''),'data-cat':g.j}))line.setAttribute(k,v)
+        line.style.strokeWidth=on?Math.min(5,245/count):1.6
+        svg.append(line)
+      }
+      stroke(filled,length,false);stroke(0,filled,true)
+    }
+    index++
+  }
+  return node
+}
+
 const fmtM = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(Math.round(m % 60)).padStart(2, '0');
 const hh = m => (m / 60).toFixed(1).replace('.0', '');
-const durText = m => (m >= 60 ? hh(m) + ' h' : m + ' 分');
-const dtOf = s => new Date(s + 'T12:00');
+const durText = m => m >= 60 ? hh(m) + ' h' : m + ' 分';
 const mnOf = t => (t ? minutes(t) : null);
 // 一段的起止：新建、改时间、预览都用它。后端不收跨零点的，所以当天最晚到 23:59
 const LAST = 23 * 60 + 59;
 function slot(time, dur) {
   const s = mnOf(time) ?? 14 * 60, e = Math.min(LAST, s + dur);
-  return { start: fmtM(s), end: fmtM(e), min: e - s, err: e > s ? '' : '23:59 开始排不下了，开始时间往前挪一点。', say: (s + dur > LAST ? '当天最晚排到 23:59。' : '') + (s < H0 * 60 ? '6 点前的不在周计划格子里显示，在主页的当天日程里看。' : '') };
+  return { start: fmtM(s), end: fmtM(e), min: e - s, err: e > s ? '' : '23:59 开始排不下了，开始时间往前挪一点。', say: (s + dur > LAST ? '当天最晚排到 23:59。' : '') + (s < 360 ? '6 点前的不在周计划白天格里，请看早晚栏。' : '') };
 }
-
-const ICON = {
-  class: '<svg viewBox="0 0 24 24"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/></svg>',
-  ai:    '<svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-  sport: '<svg viewBox="0 0 24 24"><path d="M6 7v10M18 7v10M3 9v6M21 9v6M6 12h12"/></svg>',
-  meal:  '<svg viewBox="0 0 24 24"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3v7"/></svg>',
-  habit: '<svg viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>',
-  perso: '<svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2A19.8 19.8 0 0 1 3.1 5.18 2 2 0 0 1 5.1 3h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.11L9.1 10.9a16 16 0 0 0 4 4l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.84.58 2.8.7A2 2 0 0 1 22 16.92z"/></svg>',
-  moon:  '<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
-  check: '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
-  trash: '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
-  focus: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>',
-  replay:'<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
-  bars:  '<svg viewBox="0 0 24 24"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="18" y1="20" x2="18" y2="9"/></svg>',
-  plus:  '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
-  close: '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>',
-};
-
-const CATS = [
-  { id: 'ai',    label: 'AI 学习', short: 'AI',   kind: 'proj' },
-  { id: 'class', label: '上课',    short: '上课', kind: 'class' },
-  { id: 'sport', label: '健身',    short: '健身', kind: 'must' },
-  { id: 'meal',  label: '吃饭',    short: '吃饭', kind: 'life' },
-  { id: 'habit', label: '日常习惯', short: '习惯', kind: 'must' },
-  { id: 'perso', label: '私事',    short: '私事', kind: 'flex' },
-];
-const EDIT_CATS = CATS.filter(c => c.id !== 'class');
-
-function classify(raw, origK) {
-  const s = (raw || '').trim();
-  if (/^(早饭|午饭|晚饭|Petit-déj|Déjeuner|Dîner)/i.test(s)) return 'meal';
-  if (origK === 'life') return 'life';
-  if (origK === 'class') return 'class';
-  if (origK === 'flex' || s.includes('打电话') || /appel/i.test(s)) return 'perso';
-  if (s.startsWith('健身') || /\b(sport|gym|jambes|pect|dos)\b/i.test(s)) return 'sport';
-  if (s.startsWith('学习路线') || s.startsWith('编码课') || s.startsWith('学习地图') || origK === 'proj' || /parcours\s*ia|\b(py\d|pj\d|python)\b/i.test(s)) return 'ai';
-  return 'habit';
-}
-
-function shortLabel(raw) {
-  const s = shown(raw || '').trim();
-  if (s.startsWith('早饭')) return '早饭';
-  if (s.startsWith('午饭')) return '午饭';
-  if (s.startsWith('晚饭')) return '晚饭';
-  if (/^\(TP\d|^CM |^Présentation/.test(s)) return s.replace(/ · .*$/, '');
-  if (/^TP /.test(s)) return s.replace(/ \(.*$| · .*$/, '');
-  if (s.startsWith('法语')) return '法语';
-  if (s.includes('练腿') || s.includes('第 3 天 · 腿')) return '练腿';
-  if (s.includes('少胸 + 肩 + 三头')) return '少胸 + 肩';
-  if (s.includes('肩 + 三头')) return '肩 + 三头';
-  if (s.includes('背 + 二头 + 肩强化')) return '背 + 二头 + 肩';
-  if (s.includes('上肢泵感')) return '上肢';
-  if (s.includes('胸 + 腹')) return '胸 + 腹';
-  if (s.includes('背 + 二头')) return '背 + 二头';
-  if (s.startsWith('健身')) return '健身';
-  if (s.includes('pj01-1')) return 'AI 学习 · pj01-1';
-  if (s.includes('第一段')) return 'AI 学习 · 第一段';
-  if (s.includes('第二段')) return 'AI 学习 · 第二段';
-  if (s.startsWith('学习路线')) return 'AI 学习';
-  if (s.startsWith('预习')) return '预习';
-  if (s.startsWith('课程复习')) {
-    const m = s.match(/课程复习[：:]\s*([^\s（(]+)/);
-    return m ? `复习 · ${m[1]}` : '课程复习';
-  }
-  if (s.startsWith('复习')) return '今日复习';
-  if (s.startsWith('手写代码')) return '手写代码';
-  if (s.includes('投递')) return '投递';
-  if (/^CC\d/.test(s)) return '真题 ' + s.slice(0, 3);
-  if (s.startsWith('练字')) return '练字';
-  if (s.startsWith('看书')) return '看书';
-  if (s.includes('打电话')) return '打电话';
-  if (s.startsWith('称体重')) return '称体重';
-  return tidy(s) || s;
-}
-
-function extractRoom(raw) {
-  const s = raw || '';
-  const m = s.match(/·\s*([A-Za-z0-9 ]+)$/);
-  if (m) return m[1].trim();
-  return s.match(/\((?:ctre|centre)\s+([^)]+)\)/i)?.[1] || ''; // 校外的课：「TP … (ctre X)」
-}
-
 function catToBackendKind(catId, origK) {
   if (origK === 'class') return 'class';
   if (catId === 'ai') return origK === 'must' ? 'must' : 'proj';
@@ -116,292 +119,44 @@ function catToBackendKind(catId, origK) {
   if (catId === 'meal') return 'life';
   return origK || 'proj';
 }
-
-export async function render(root, alive) {
-  let [week, weights] = await Promise.all([load('/api/week'), load('/api/review/weights')]);
-  if (!alive()) return;
-  if (!week || !week.days?.length) { root.append(failNote('日程')); retryLater(); return; }
-  let done = (await loadLog(week))?.done || new Set();
-  if (!alive()) return;
-
-  const nowInfo = () => {
-    const n = new Date();
-    return { today: ymd(n), nowM: n.getHours() * 60 + n.getMinutes() };
-  };
-
-  function buildDays(w, doneSet) {
-    return w.days.map((d, di) => ({
-      raw: d,
-      date: d.date,
-      head: d.head || '',
-      note: d.note || '',
-      dd: dtOf(d.date),
-      ev: d.rows.map((row, idx) => {
-        const s = mnOf(row[0]) ?? 0;
-        const e = endMin(row);
-        const cat = classify(row[2], row[3]);
-        const key = doneKey(d.date, row);
-        return {
-          id: `${d.date}|${idx}|${row[0]}`,
-          key,
-          dayIdx: di,
-          dayDate: d.date,
-          row,
-          a: row[0],
-          b: row[1] || fmtM(e),
-          s,
-          e,
-          t: shortLabel(row[2]),
-          room: extractRoom(row[2]),
-          detail: shown(row[2]),
-          rawTitle: row[2],
-          origK: row[3],
-          cat,
-          done: doneSet.has(key),
-        };
-      }),
-    }));
-  }
-
-  const todayIdx = Math.max(0, week.days.findIndex(d => d.date === ymd(new Date())));
-  const state = {
-    days: buildDays(week, done),
-    energy: null,
-    selDay: todayIdx,
-    briefDay: todayIdx,
-    filter: 'all',
-    focusMode: false,
-    drawerOpen: false,
-    drawerTab: 'energy',
-    energyMode: 'active',
-    energyFocus: null,
-    selectedKey: null,
-    draft: { dayIdx: todayIdx, time: '14:00', dur: 60, cat: 'ai' },
-    mMode: 'day',
-    playIntro: !document.body.classList.contains('settled'),
-  };
-  const firstWork = state.days[todayIdx]?.ev.find(e => e.cat !== 'life' && e.cat !== 'meal');
-  state.selectedKey = firstWork?.key || null;
-
-  // 仅挂载浮层（不再挂载全屏 blur(72px) 动画层，彻底释放 GPU）
-  const backdrop = document.createElement('div');
-  backdrop.className = 'wks-backdrop';
-
-  const drawer = document.createElement('aside');
-  drawer.className = 'wks-drawer';
-  drawer.setAttribute('aria-hidden', 'true');
-  drawer.innerHTML = `
-    <div class="wks-drtop">
-      <div class="wks-drseg">
-        <button type="button" data-dt="energy">用时</button>
-        <button type="button" data-dt="brief">简报</button>
-        <button type="button" data-dt="inspect">详情</button>
-        <button type="button" data-dt="create">+ 安排</button>
-      </div>
-      <button type="button" class="wks-drclose" aria-label="关闭">${ICON.close}</button>
-    </div>
-    <div class="wks-drbody" data-scroll-ok></div>`;
-  const drBody = drawer.querySelector('.wks-drbody');
-
-  const mMask = document.createElement('div');
-  mMask.className = 'wks-mmask';
-  const mSheet = document.createElement('div');
-  mSheet.className = 'wks-msheet';
-  mSheet.setAttribute('data-scroll-ok', '');
-  mMask.append(mSheet);
-
-  document.body.append(backdrop, drawer, mMask);
-
-  const wrap = document.createElement('div');
-  wrap.className = 'wks-root';
-  wrap.innerHTML = `
-    <section class="wks-sheet ${state.playIntro ? 'wks-intro' : ''}" data-filter="all">
-      <div class="wks-cmd"></div>
-      <div class="wks-heads"></div>
-      <div class="wks-grid"></div>
-      <div class="wks-soir"></div>
-    </section>
-    <div class="wks-monly wks-mbar">
-      <div class="wks-mseg">
-        <button type="button" class="on" data-m="day">日</button>
-        <button type="button" data-m="energy">用时</button>
-        <button type="button" data-m="week">周</button>
-      </div>
-      <button type="button" class="wks-mplus" aria-label="安排">${ICON.plus}</button>
-    </div>
-    <div class="wks-monly wks-mstrip"></div>
-    <section class="wks-monly wks-mcard"></section>`;
-  root.append(wrap);
-
-  const sheetEl = wrap.querySelector('.wks-sheet');
-  const cmdEl = wrap.querySelector('.wks-cmd');
-  const headsEl = wrap.querySelector('.wks-heads');
-  const gridEl = wrap.querySelector('.wks-grid');
-  const soirEl = wrap.querySelector('.wks-soir');
-  const mSegEl = wrap.querySelector('.wks-mseg');
-  const mPlusBtn = wrap.querySelector('.wks-mplus');
-  const mStripEl = wrap.querySelector('.wks-mstrip');
-  const mCardEl = wrap.querySelector('.wks-mcard');
-
-  let syncTimer = null;
-  function flashSync(msg, isErr = false) {
-    const pill = cmdEl.querySelector('.wks-sync');
-    if (!pill) return;
-    pill.querySelector('span').textContent = msg;
-    pill.classList.toggle('err', isErr);
-    pill.classList.add('flash');
-    clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => {
-      pill.classList.remove('flash', 'err');
-      const sp = pill.querySelector('span');
-      if (sp) sp.textContent = '已同步 · AI 已更新';
-    }, isErr ? 3600 : 2400);
-  }
-
-  function computeEnergy() {
-    const mins = { sleep: 0, ai: 0, class: 0, sport: 0, habit: 0, meal: 0, perso: 0 };
-    const perDay = state.days.map(d => {
-      const bed = d.ev.find(e => e.rawTitle.startsWith('睡觉'));
-      const wake = d.ev.find(e => e.rawTitle.startsWith('起床'));
-      const slp = (24 * 60 - (bed ? bed.s : 22 * 60)) + (wake ? wake.s : 6 * 60);
-      mins.sleep += slp;
-      const dm = { sleep: slp, free: 0, ai: 0, class: 0, sport: 0, habit: 0, meal: 0, perso: 0 };
-      d.ev.forEach(e => {
-        if (e.cat !== 'life' && dm[e.cat] !== undefined) {
-          const dur = Math.max(0, e.e - e.s);
-          dm[e.cat] += dur;
-          mins[e.cat] += dur;
-        }
-      });
-      const usedDay = slp + dm.ai + dm.class + dm.sport + dm.habit + dm.meal + dm.perso;
-      dm.free = Math.max(0, 24 * 60 - usedDay) + dm.perso;
-      const active = dm.ai + dm.class + dm.sport + dm.habit + dm.perso;
-      return { d, dm, active };
-    });
-    const totalWeek = state.days.length * 24 * 60;
-    const used = mins.sleep + mins.ai + mins.class + mins.sport + mins.habit + mins.meal + mins.perso;
-    const freeOnly = Math.max(0, totalWeek - used) + mins.perso;
-    const bars = [
-      { id: 'sleep', label: '睡眠',     m: mins.sleep, color: 'var(--wks-c-sleep)' },
-      { id: 'free',  label: '空闲',     m: freeOnly,   color: 'var(--wks-c-free)' },
-      { id: 'ai',    label: 'AI 学习',  m: mins.ai,    color: 'var(--wks-c-ai)' },
-      { id: 'class', label: '上课',     m: mins.class, color: 'var(--wks-c-class)' },
-      { id: 'meal',  label: '吃饭',     m: mins.meal,  color: 'var(--wks-c-meal)' },
-      { id: 'habit', label: '日常习惯', m: mins.habit, color: 'var(--wks-c-habit)' },
-      { id: 'sport', label: '健身',     m: mins.sport, color: 'var(--wks-c-sport)' },
-    ];
-    const sportSessions = state.days.reduce((s, d) => s + d.ev.filter(e => e.cat === 'sport').length, 0);
-    state.energy = { bars, perDay, totalWeek, activeTotal: mins.ai + mins.class + mins.sport + mins.habit + mins.perso, mins, sportSessions };
-    return state.energy;
-  }
-
-  // 重读后这 7 天会往后挪：手上的「第几天」按日期重新对上；过了零点，停在「今天」的跟到新的今天（自己点选的日子不动）
-  let seen = ymd(new Date());
-  function setDays(days) {
-    const was = state.days, now = ymd(new Date());
-    const to = (i, stay) => Math.max(0, days.findIndex(d => d.date === (was[i]?.date === seen && !stay ? now : was[i]?.date)));
-    state.selDay = to(state.selDay);
-    state.briefDay = to(state.briefDay, true);
-    state.draft = { ...state.draft, dayIdx: to(state.draft.dayIdx, state.draft.picked) }; // 换一份新的：开着的弹窗还用它自己那份
-    state.days = days;
-    seen = now;
-  }
-
-  const refresh = async () => {
-    const w = await load('/api/week');
-    if (!alive()) return;
-    if (w && w.days?.length) week = w;
-    const l = await loadLog(week);
-    if (!alive()) return;
-    if (l) done = l.done;
-    setDays(buildDays(week, done));
-    renderData(false);
-  };
-
-  const { setDone, onEdit, onMove, actions } = kit({ getWeek: () => week, weights: weights || [], after: refresh });
-
-  function findByKey(key) {
-    if (!key) return null;
-    for (let di = 0; di < state.days.length; di++) {
-      const idx = state.days[di].ev.findIndex(e => e.key === key || e.id === key);
-      if (idx !== -1) return { d: state.days[di], di, e: state.days[di].ev[idx], idx };
-    }
-    return null;
-  }
-
-  // 纯轻量状态同步：绝不重建日历 DOM！点击零抖动、按压触感完整保留
-  function syncVisualState() {
-    sheetEl.dataset.filter = state.filter;
-    sheetEl.classList.toggle('is-focus', state.focusMode);
-    cmdEl.querySelectorAll('[data-fk]').forEach(b => b.classList.toggle('on', b.dataset.fk === state.filter));
-    cmdEl.querySelector('.wks-focus')?.classList.toggle('on', state.focusMode);
-    cmdEl.querySelector('.wks-enbtn')?.classList.toggle('on', state.drawerOpen && state.drawerTab === 'energy');
-    const showSel = state.drawerOpen && state.drawerTab === 'inspect' ? state.selectedKey : null;
-    wrap.querySelectorAll('.wks-ev.selected,.wks-spill.selected').forEach(el => {
-      if (el.dataset.ekey !== showSel) el.classList.remove('selected');
-    });
-    if (showSel) {
-      wrap.querySelectorAll(`[data-ekey="${CSS.escape(showSel)}"]`).forEach(el => el.classList.add('selected'));
-    }
-  }
-
-  let drawerSig = '';
-  function openDrawer(tab) {
-    state.drawerOpen = true;
-    if (tab) state.drawerTab = tab;
-    syncDrawer();
-  }
-  function closeDrawer() {
-    state.drawerOpen = false;
-    syncDrawer();
-  }
-  function drawerSignature() {
-    if (state.drawerTab === 'energy') return `energy|${state.energyMode}|${state.energyFocus || ''}|${state.energy?.activeTotal || 0}`;
-    if (state.drawerTab === 'brief') return `brief|${state.briefDay}|${state.days[state.briefDay]?.date || ''}`;
-    if (state.drawerTab === 'inspect') return `inspect|${state.selectedKey || ''}|${done.size}`;
-    return `create|${state.draft.dayIdx}|${state.draft.time}|${state.draft.dur}|${state.draft.cat}`;
-  }
-  function syncDrawer() {
-    document.body.classList.toggle('wks-drawer-open', state.drawerOpen);
-    drawer.classList.toggle('open', state.drawerOpen);
-    drawer.setAttribute('aria-hidden', String(!state.drawerOpen));
-    drawer.inert = !state.drawerOpen;
-    backdrop.classList.toggle('open', state.drawerOpen);
-    drawer.querySelectorAll('.wks-drseg button').forEach(b => b.classList.toggle('on', b.dataset.dt === state.drawerTab));
-    syncVisualState();
-    if (state.drawerOpen) {
-      const sig = drawerSignature();
-      if (sig !== drawerSig) {
-        drawerSig = sig;
-        renderDrawerBody(state.energy || computeEnergy());
-      }
-    }
-  }
-
   const OVER = '晚上 12 点以后算第二天 0 点起，已经超出这 7 天，先换一天。', OUT = '这一晚不在这 7 天里，先刷新页面再加。';
   const NO_TODAY = '这 7 天里没有今天，先刷新页面再加。', TURNED = '刚过零点，今天换了一天，看一眼日期再加。';
+  // 日期只在句首、紧挨着几点时才算；后面跟「的」（法文前面有 de、du、d'）说的是事情本身，留在标题里
+  const CLOCK = "(?:(?:今天\\s*晚上|今晚|明天\\s*晚上|明晚|凌晨|早上|上午|中午|下午|傍晚|晚上)\\s*)?(?:(?:[01]?\\d|2[0-3])[:：][0-5]\\d(?!\\s*的)|(?:1?\\d|2[0-4])\\s*点(?!(?:半|\\s*[0-5]\\d分?)?\\s*的)|(?:[6-9]|1\\d|2[0-2])\\s*h(?!\\p{L}))";
+  const CLOCKED = "(?:[:：][0-5]\\d|点(?:半|[0-5]\\d分?)?|\\d\\s*h(?:[0-5]\\d)?)";
+  const dayWord = word => new RegExp(`(?:^\\s*|(?<=${CLOCKED}[\\s,，]*))(?:${word})(?!\\s*的)|(?<!\\bd(?:e|u)\\s|\\bd['’])(?:${word})(?=[\\s,，]*${CLOCK})`, 'iu');
+  const REL = dayWord('今天(?!\\s*晚上)|明天(?!\\s*晚上)|后天'), NEXT = dayWord('下(?:周|星期|礼拜)[日一二三四五六天]?'),
+    FR_DAY = dayWord('(?<!\\p{L})(?:lun(?:di)?|mar(?:di)?|mer(?:credi)?|jeu(?:di)?|ven(?:dredi)?|sam(?:edi)?|dim(?:anche)?)(?!\\p{L})\\.?'), ZH_DAY = dayWord('(?<![上下每])[这本]?(?:周|星期|礼拜)[日一二三四五六天]');
   // err：认出来了但不能存，为什么；on：说了「今晚 / 明晚」时，按哪一天当的今天
-  function parseQuick(text, days = state.days, draft = state.draft) {
+  function parseQuick(text, days, draft) {
     let { dayIdx, time, dur, cat } = draft, err = '', on = '';
     let clean = text || '';
-    const dayMap = { lun: 0, mar: 1, mer: 2, jeu: 3, ven: 4, sam: 5, dim: 6 };
-    const dm = clean.match(/\b(lun|mar|mer|jeu|ven|sam|dim)[a-z.]*\b/i);
-    if (dm) {
-      const targetDow = (dayMap[dm[1].toLowerCase()] + 1) % 7;
-      const found = days.findIndex(d => d.dd.getDay() === targetDow);
-      if (found >= 0) dayIdx = found;
-      clean = clean.replace(dm[0], '');
+    const cut = re => { const m = clean.match(re); if (m) clean = clean.slice(0, m.index) + ' ' + clean.slice(m.index + m[0].length); return m?.[0].trim(); };
+    const relative = cut(REL);
+    if (relative) {
+      on = ymd(new Date());
+      dayIdx = days.findIndex(d => d.date === shift(on, '今明后'.indexOf(relative[0])));
+      if (dayIdx < 0) err = OUT;
     }
-    const zd = clean.match(/(?<!下)(?:周|星期|礼拜)([日一二三四五六天])/);
-    if (zd) {
-      const found = days.findIndex(d => d.dd.getDay() === '日一二三四五六'.indexOf(zd[1].replace('天', '日')));
+    // 「周三」是今天或以后的第一个周三，不排到已经过去的那天
+    const now = ymd(new Date()), onDow = w => days.findIndex(d => d.date >= now && new Date(d.date + 'T12:00').getDay() === w);
+    const week = w => '一二三四五六日'.indexOf(w.at(-1).replace('天', '日'));
+    const next = cut(NEXT);
+    if (next) {
+      const to = week(next) >= 0 && shift(monday(now), 7 + week(next)), k = days.findIndex(d => d.date === to);
+      if (k >= 0) dayIdx = k; else err = to ? `最远只能排到 ${date(days.at(-1).date)}，先换一天。` : '下周哪一天？写成「下周三」这样。';
+    }
+    const fr = cut(FR_DAY), zh = cut(ZH_DAY);
+    for (const w of [fr && ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'].indexOf(fr.slice(0, 3).toLowerCase()), zh && week(zh)]) {
+      const found = w >= 0 ? onDow((w + 1) % 7) : -1;
       if (found >= 0) dayIdx = found;
-      clean = clean.replace(zd[0], '');
     }
     // 「晚上8点」「今晚 8:30」：先说哪一段再说几点。晚上 12 点到 4 点算第二天的凌晨；第二天排不进这 7 天就不让存
     let hasTime = false;
     const PART = '(今天\\s*晚上|今晚|明天\\s*晚上|明晚|凌晨|早上|上午|中午|下午|傍晚|晚上)?\\s*';
-    const zt = clean.match(new RegExp(PART + '(?<!\\d)([01]?\\d|2[0-3])[:：]([0-5]\\d)(?!\\d)')) || clean.match(new RegExp(PART + '(?<!\\d)(1?\\d|2[0-4])\\s*点(?:(半)|\\s*([0-5]\\d)(?:分(?!钟)|(?!\\s*(?:\\d|分|个|小时|h|m))))?', 'i'));
+    // 句子中间的「下午3点的会」是在说哪个会，不当时间
+    const after = m => clean.slice(m.index + m[0].length), clock = re => [...clean.matchAll(new RegExp(PART + re, 'gi'))].find(m => !clean.slice(0, m.index).trim() || !/^\s*的/.test(after(m)));
+    const zt = clock('(?<!\\d)([01]?\\d|2[0-3])[:：]([0-5]\\d)(?!\\d)') || clock('(?<!\\d)(1?\\d|2[0-4])\\s*点(?:(半)|\\s*([0-5]\\d)(?:分(?!钟)|(?!\\s*(?:\\d|分|个|小时|h|m))))?');
     if (zt) {
       const part = zt[1] || '', night = part.endsWith('晚') || part.endsWith('晚上');
       let h = +zt[2];
@@ -414,7 +169,7 @@ export async function render(root, alive) {
       else if (h === 24 || night && (h < 5 || h === 12)) { h %= 12; if (dayIdx + 1 < days.length) dayIdx++; else err ||= on ? OUT : OVER; }
       else if (part === '凌晨') h %= 12;
       time = String(h).padStart(2, '0') + ':' + (zt[3] === '半' ? '30' : zt[4] || (/^\d/.test(zt[3] || '') ? zt[3] : '00'));
-      clean = clean.replace(zt[0], ' ');
+      clean = clean.slice(0, zt.index) + ' ' + after(zt).replace(/^\s*的/, '');
       hasTime = true;
     }
     if (!hasTime) {
@@ -442,892 +197,816 @@ export async function render(root, alive) {
     return { dayIdx, time, dur, cat, err, on, title: clean.replace(/\s+/g, ' ').trim() };
   }
 
-  // 快速输入的预览，电脑抽屉和手机弹窗共用
-  function preview(box, d, sp, cat) {
-    const say = box.querySelector('.wks-nlpsay');
-    box.querySelector('.wks-nlpchips').innerHTML = `
-      <span class="wks-nlpchip hi">${dNum(d.dd)}</span>
-      <span class="wks-nlpchip">${sp.start}–${sp.end} · ${durText(sp.min)}</span>
-      <span class="wks-nlpchip">${(CATS.find(c => c.id === cat) || CATS[0]).label}</span>`;
-    if (say.textContent !== sp.say) say.textContent = sp.say; // 没变就不动，免得读屏每打一个字念一遍
-  }
+// 安排挪了、完成记录还没跟上的：记在本机，弹层关了、页面关了以后也能接着补。
+// from 打勾时的位置，spots 后来可能挪到的位置，told 已经跟主人说过哪一句，drop 安排是主人自己删的
+const LOOSE='wb_week_marks'
+const isSpot=k=>!!k?.day&&typeof k.title==='string'
+function readLoose(){try{return JSON.parse(localStorage.getItem(LOOSE)).filter(o=>o?.id&&isSpot(o.from)&&Array.isArray(o.spots)&&o.spots.every(isSpot))}catch{return []}}
+const TOLD={wait:'的完成记录还没跟上，会接着补',gone:'的完成记录没跟上，请看一眼',drop:'的完成记录还没撤掉，会接着撤'}
+const WEEK='/api/week?back=6' // 后端最多往前给 6 天：本周过去的几天、昨天跨夜的事都在里面
+// 没回音、5xx（code 不在 400–499）说不准写没写，要重读才知道
+async function send(url,body){
+ const r=await postJson(url,body).catch(()=>null)
+ if(r?.ok)return
+ const why=(await r?.json().catch(()=>null))?.detail // 填的数不合格时后端回的是一张单子，不是一句话
+ throw Object.assign(Error(why&&typeof why==='string'?why.replace(/。$/,'')+(r.status===409?'。':''):r?'工作台没写成':'没收到回复'),{code:r?.status||0})
+}
+const surely=e=>e.code>=400&&e.code<500
+const isRecord=(r,k)=>r.kind==='done'&&r.day===k.day&&(r.start||'')===(k.start||'')&&norm(r.title)===norm(k.title)
+// 那天有几条和 k 一样的；k 带着 end、kind 就连它们一起比
+const hits=(days,k)=>(days.find(d=>d.date===k.day)?.rows||[]).filter(r=>r[0]===k.start&&norm(r[2])===norm(k.title)&&(k.end==null||(r[1]||'')===k.end&&r[3]===k.kind)).length
 
-  // 详情里改时间，电脑抽屉和手机弹窗共用。没动过的结束原样留着（旧安排有跨零点的、不是整刻钟的），动过的和新建一样算
-  function retime(box, id, { d, e }, days) {
-    const [day, time, len] = ['Day', 'Time', 'Dur'].map(k => box.querySelector(`#${id}${k}`)), say = box.querySelector('.wks-nlpsay'), was = len.value, b = e.row[1] || '';
-    const now = () => {
-      const to = days[+day.value].date, start = time.value || e.a;
-      const same = start === e.a && len.value === was && (to === d.date || b > e.a); // 跨零点的换到别的天，后端不收，只能截
-      const sp = same || !b ? { start, end: b, say: '', err: '' } : slot(start, +len.value);
-      return { ...sp, to, moved: to !== d.date || start !== e.a || sp.end !== b };
-    };
-    for (const x of [day, time, len]) x.addEventListener('input', () => { const t = now().say; if (say.textContent !== t) say.textContent = t; });
-    return now;
-  }
-
-  function renderEnergyHTML(en) {
-    const { today } = nowInfo();
-    const foc = state.energyFocus;
-    const focObj = foc ? en.bars.find(b => b.id === foc) : null;
-    const is24 = !foc && state.energyMode === 'full24';
-
-    const vals = en.perDay.map(x => (foc ? (x.dm[foc] || 0) : (is24 ? 24 * 60 : x.active)));
-    const ceilH = is24 ? 24 : foc ? Math.max(3, Math.ceil(Math.max(...vals, 60) / 60 / 2) * 2) : Math.max(10, Math.ceil(Math.max(...vals, 60) / 60 / 2) * 2);
-    const maxM = ceilH * 60;
-    const avgV = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
-    const avgTop = (1 - Math.min(0.95, Math.max(0.05, avgV / maxM))) * 100;
-    const ticks = is24 ? [24, 18, 12, 6, 0] : ceilH >= 10 ? [ceilH, Math.round(ceilH * 0.8), Math.round(ceilH * 0.6), Math.round(ceilH * 0.4), Math.round(ceilH * 0.2), 0] : [ceilH, ceilH / 2, 0];
-
-    const yAxis = ticks.map(h => `<span style="top:${(1 - h / ceilH) * 100}%">${h}h</span>`).join('');
-    const gLines = ticks.filter(h => h > 0).map(h => `<i class="wks-bcgl" style="top:${(1 - h / ceilH) * 100}%"></i>`).join('');
-
-    const barsHTML = en.perDay.map((x, i) => {
-      const v = vals[i], hPct = Math.round(v / maxM * 100);
-      let segs;
-      if (foc) segs = [{ bg: focObj.color, m: v }];
-      else if (is24) segs = [
-        { bg: '#4B578C', m: x.dm.sleep },
-        { bg: '#5B6FD6', m: x.dm.class + x.dm.ai },
-        { bg: '#DF643E', m: x.dm.sport },
-        { bg: '#4B978C', m: x.dm.habit },
-        { bg: '#C89242', m: x.dm.meal },
-        { bg: '#D5D8E0', m: x.dm.free },
-      ].filter(s => s.m > 0);
-      else segs = [
-        { bg: 'linear-gradient(180deg,#6474D6,#4958B8)', m: x.dm.class + x.dm.ai },
-        { bg: 'linear-gradient(180deg,#E86F4B,#D95632)', m: x.dm.sport },
-        { bg: 'linear-gradient(180deg,#5BA89C,#3D8A7E)', m: x.dm.habit + x.dm.perso },
-      ].filter(s => s.m > 0);
-      return `<div class="wks-bccol" data-brief="${i}" title="${wd(x.d.dd)} · ${hh(v)} h">
-        <div class="wks-bctrack"><div class="wks-bcstack" style="--bi:${i};height:${Math.max(v ? 3 : 0, hPct)}%">
-          ${segs.map(s => `<i style="flex:${s.m};background:${s.bg}"></i>`).join('')}
-        </div></div>
-      </div>`;
-    }).join('');
-
-    const valsRow = en.perDay.map((x, i) => `<span class="${x.d.date === today ? 'today' : ''}">${hh(vals[i])}</span>`).join('');
-    const daysRow = en.perDay.map(x => `<span class="${x.d.date === today ? 'today' : ''}">${wd(x.d.dd)}</span>`).join('');
-    const maxBarM = Math.max(1, ...en.bars.map(b => b.m));
-    const heroMin = foc ? focObj.m : (is24 ? en.totalWeek : en.activeTotal);
-
-    return `
-      <div class="wks-enhero">
-        <div class="wks-ennum">
-          <b>${hh(heroMin)} h</b>
-          <span>${foc ? focObj.label + ' · ' + Math.round(focObj.m / en.totalWeek * 100) + '%' : (is24 ? '整周' : '有安排')}</span>
-        </div>
-        ${!foc ? `<div class="wks-enmode">
-          <button type="button" class="${state.energyMode === 'active' ? 'on' : ''}" data-em="active">有安排</button>
-          <button type="button" class="${state.energyMode === 'full24' ? 'on' : ''}" data-em="full24">24 h</button>
-        </div>` : `<button type="button" class="wks-enbtn" data-ef="${foc}" style="height:26px;font-size:11px">全部显示</button>`}
-      </div>
-      <div class="wks-bchart">
-        ${!is24 ? `<div class="wks-bcvalrow"><div></div><div class="wks-bcvals">${valsRow}</div></div>` : ''}
-        <div class="wks-bcstage">
-          <div class="wks-bcyaxis">${yAxis}</div>
-          <div class="wks-bcplot">
-            ${gLines}
-            ${!is24 ? `<div class="wks-bcavg" style="top:${avgTop.toFixed(1)}%"><span>平均 ${hh(avgV)} h</span></div>` : ''}
-            ${barsHTML}
-          </div>
-        </div>
-        <div class="wks-bcxrow"><div></div><div class="wks-bcdays">${daysRow}</div></div>
-      </div>
-      <div>
-        <div class="wks-seclbl"><b>时间分布 · 168 h</b><span>点一类只看它</span></div>
-        <div class="wks-ribbon">
-          ${en.bars.map(b => `<i class="wks-cat-${b.id} ${foc && foc !== b.id ? 'dim' : ''}" data-ef="${b.id}" style="flex:${Math.max(1, b.m)}"></i>`).join('')}
-        </div>
-        <div class="wks-enlist">
-          ${en.bars.map((b, ri) => `<div class="wks-enrow wks-cat-${b.id} ${foc === b.id ? 'active' : ''} ${foc && foc !== b.id ? 'dim' : ''}" style="--ri:${ri}" data-ef="${b.id}">
-            <i></i>
-            <span class="rn">${b.label}</span>
-            <div class="rmt"><div class="rmf" style="width:${(b.m / maxBarM * 100).toFixed(1)}%"></div></div>
-            <span class="rh">${hh(b.m)} h</span>
-            <span class="rp">${Math.round(b.m / en.totalWeek * 100)}%</span>
-          </div>`).join('')}
-        </div>
-      </div>
-      <div class="wks-kpis">
-        <div class="wks-kpi"><b>${hh(en.mins.sleep / Math.max(1, state.days.length))} h</b><small>每晚睡眠</small></div>
-        <div class="wks-kpi"><b>${en.sportSessions}×</b><small>健身次数</small></div>
-        <div class="wks-kpi"><b>${Math.round(en.bars.find(b => b.id === 'free').m / en.totalWeek * 100)}%</b><small>空闲</small></div>
-      </div>`;
-  }
-
-  function bindEnergyEvents(scope, isMobile = false) {
-    scope.querySelectorAll('[data-em]').forEach(b => b.onclick = () => {
-      state.energyMode = b.dataset.em;
-      if (isMobile) renderMobile(state.energy); else renderDrawerBody(state.energy);
-    });
-    scope.querySelectorAll('[data-ef]').forEach(el => el.onclick = () => {
-      state.energyFocus = state.energyFocus === el.dataset.ef ? null : el.dataset.ef;
-      if (isMobile) renderMobile(state.energy); else renderDrawerBody(state.energy);
-    });
-    scope.querySelectorAll('.wks-bccol[data-brief]').forEach(el => el.onclick = () => {
-      state.briefDay = +el.dataset.brief;
-      if (isMobile || innerWidth <= 820) openMBrief(state.briefDay); else openDrawer('brief');
-    });
-  }
-
-  function renderBriefHTML(dayIdx, en) {
-    const d = state.days[dayIdx], dayEn = en.perDay[dayIdx];
-    const heavy = dayEn.active >= 8.5 * 60;
-    const bus = d.ev.filter(e => /\b\d{1,2}[AB]\b|\d+ ?路|公交|大巴|\bctre\b|\bcentre\b|出门|回家/i.test(e.rawTitle));
-    return `
-      <div class="wks-ihead">
-        <b style="font-size:18px;letter-spacing:-.02em">${dFull(d.dd)}</b>
-        <span class="wks-itime">${hh(dayEn.active)} h 有安排</span>
-      </div>
-      <div class="wks-bbadges">
-        <span class="wks-bbadge ${heavy ? 'warn' : ''}">${heavy ? '这天排得满 · 晚上留点余地' : '这天松紧合适'}</span>
-      </div>
-      ${d.head ? `<div class="wks-idetail"><b>当天概要</b>${esc(shown(d.head))}</div>` : ''}
-      ${d.note ? `<div class="wks-idetail"><b>备注与 AI 说明</b>${esc(shown(d.note))}</div>` : ''}
-      ${bus.length ? `<div class="wks-idetail"><b>路程与地点</b>${bus.map(b => `<div>• ${b.a} — ${esc(b.detail)}</div>`).join('')}</div>` : ''}`;
-  }
-
-  function renderDrawerBody(en) {
-    setDays(state.days);
-    drawerSig = drawerSignature();
-    if (state.drawerTab === 'energy') {
-      drBody.innerHTML = renderEnergyHTML(en);
-      bindEnergyEvents(drBody, false);
-      return;
-    }
-
-    if (state.drawerTab === 'brief') {
-      drBody.innerHTML = renderBriefHTML(state.briefDay, en) + `
-        <div class="wks-iacts">
-          <button type="button" class="wks-bsec" id="wksBrPrev">‹ 前一天</button>
-          <button type="button" class="wks-bsec" id="wksBrNext">后一天 ›</button>
-        </div>`;
-      drBody.querySelector('#wksBrPrev').onclick = () => { state.briefDay = (state.briefDay + state.days.length - 1) % state.days.length; renderDrawerBody(en); };
-      drBody.querySelector('#wksBrNext').onclick = () => { state.briefDay = (state.briefDay + 1) % state.days.length; renderDrawerBody(en); };
-      return;
-    }
-
-    if (state.drawerTab === 'create') {
-      const dr = { ...state.draft }; // 打的字认出来的只放这里；点选的才记进草稿，再往后打字时没写的就沿用点过的
-      const dObj = state.days[dr.dayIdx] || state.days[0];
-      drBody.innerHTML = `
-        <div class="wks-ihead"><b style="font-size:17px">安排一段时间</b><span class="wks-itime" id="wksNDayBadge">${dNum(dObj.dd)}</span></div>
-        <div class="wks-nlp">
-          <input class="wks-nlpin" id="wksNlpIn" placeholder="例：周四 15:30 复习算法 1 小时">
-          <div class="wks-nlpchips" id="wksNlpChips"></div>
-          <p class="wks-nlpsay" role="status"></p>
-        </div>
-        <div class="wks-egrid">
-          <select class="wks-sel" id="wksNDay">${state.days.map((d, i) => `<option value="${i}" ${i === dr.dayIdx ? 'selected' : ''}>${dNum(d.dd)}</option>`).join('')}</select>
-          <input class="wks-sel" id="wksNTime" type="time" value="${dr.time}" step="900">
-          <select class="wks-sel" id="wksNDur">${[30, 45, 60, 90, 120].map(m => `<option value="${m}" ${m === dr.dur ? 'selected' : ''}>${durText(m)}</option>`).join('')}</select>
-        </div>
-        <div class="wks-catrow">${EDIT_CATS.map(c => `<button type="button" class="wks-cchip wks-cat-${c.id} ${dr.cat === c.id ? 'on' : ''}" data-ncat="${c.id}"><i></i>${c.short}</button>`).join('')}</div>
-        <p class="wks-err" id="wksNErr" role="alert"></p>
-        <div class="wks-iacts">
-          <button type="button" class="wks-bsec" id="wksNCancel">取消</button>
-          <button type="button" class="wks-bpri" id="wksNSave">加进计划</button>
-        </div>`;
-
-      const nlpIn = drBody.querySelector('#wksNlpIn');
-      const nDay = drBody.querySelector('#wksNDay');
-      const nTime = drBody.querySelector('#wksNTime');
-      const nDur = drBody.querySelector('#wksNDur');
-      const nBadge = drBody.querySelector('#wksNDayBadge');
-      const nErr = drBody.querySelector('#wksNErr');
-      const nSave = drBody.querySelector('#wksNSave');
-
-      const syncCreateUI = () => {
-        const cd = state.days[dr.dayIdx] || state.days[0];
-        nDay.value = dr.dayIdx;
-        nTime.value = dr.time;
-        if (![...nDur.options].some(o => +o.value === dr.dur)) {
-          const opt = document.createElement('option');
-          opt.value = dr.dur; opt.textContent = durText(dr.dur);
-          nDur.append(opt);
-        }
-        nDur.value = dr.dur;
-        nBadge.textContent = `${dNum(cd.dd)}`;
-        drBody.querySelectorAll('[data-ncat]').forEach(b => b.classList.toggle('on', b.dataset.ncat === dr.cat));
-        preview(drBody, cd, slot(dr.time, dr.dur), dr.cat);
-      };
-      preview(drBody, dObj, slot(dr.time, dr.dur), dr.cat);
-
-      nlpIn.oninput = () => {
-        const p = parseQuick(nlpIn.value);
-        dr.dayIdx = p.dayIdx; dr.time = p.time; dr.dur = p.dur; dr.cat = p.cat === 'class' ? 'ai' : p.cat; dr.on = p.on;
-        nErr.textContent = p.err;
-        syncCreateUI();
-      };
-      drBody.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { dr.cat = state.draft.cat = b.dataset.ncat; syncCreateUI(); });
-      nDay.onchange = e => { dr.dayIdx = state.draft.dayIdx = +e.target.value; state.draft.picked = true; syncCreateUI(); };
-      nTime.onchange = e => { dr.time = state.draft.time = e.target.value; syncCreateUI(); };
-      nDur.onchange = e => { dr.dur = state.draft.dur = +e.target.value; syncCreateUI(); };
-      drBody.querySelector('#wksNCancel').onclick = closeDrawer;
-
-      const commitNew = async () => {
-        const p = parseQuick(nlpIn.value);
-        const title = p.title || nlpIn.value.trim();
-        if (!title) { nErr.textContent = '先写个标题再加。'; nlpIn.focus(); return; }
-        const no = p.err || slot(dr.time, dr.dur).err;
-        if (no) { nErr.textContent = no; nlpIn.focus(); return; }
-        if (p.on !== (dr.on || '')) { nlpIn.oninput(); nErr.textContent = TURNED; nlpIn.focus(); return; } // 打字之后过了零点
-        const d = state.days[dr.dayIdx] || state.days[0], { start, end } = slot(dr.time, dr.dur);
-        nSave.disabled = true; nErr.textContent = '';
-        flashSync('正在保存…');
-        try {
-          await onEdit({ op: 'add', day: d.date, start, end, title, kind: catToBackendKind(dr.cat, null) });
-          state.selectedKey = `${d.date}|${start}|${title.split(/\s+/).filter(Boolean).join(' ')}`;
-          state.drawerTab = 'inspect';
-          syncDrawer();
-          flashSync('已加上 · AI 已知道');
-        } catch (err) {
-          nErr.textContent = err.message || '没加上';
-          flashSync(err.message || '没同步上', true);
-          nSave.disabled = false;
-        }
-      };
-      nSave.onclick = commitNew;
-      nlpIn.onkeydown = e => { if (e.key === 'Enter') commitNew(); };
-      return;
-    }
-
-    // 详情与调整
-    const hit = findByKey(state.selectedKey);
-    if (!hit) {
-      drBody.innerHTML = `<p style="color:var(--ink3);font-size:13px">点日历里的一件事，看详情、标记完成或改时间。</p>`;
-      return;
-    }
-    const { d, di, e } = hit;
-    const dur = Math.max(15, e.e - e.s);
-    const catObj = CATS.find(c => c.id === e.cat) || CATS[0];
-    const isClass = e.origK === 'class';
-    const act = actions();
-    const go = act.links ? act.links(e.row) : [];
-    const parts = e.detail.split(/；|→/).map(p => p.trim()).filter(Boolean);
-    const durOpts = [...new Set([20, 30, 45, 60, 90, 120, 150, dur])].sort((a, b) => a - b);
-
-    drBody.innerHTML = `
-      <div class="wks-ihead">
-        <span class="wks-itag wks-cat-${e.cat}">${ICON[e.cat] || ICON.habit}${catObj.label}</span>
-        <span class="wks-itime">${dFull(d.dd)} · ${e.a}${e.row[1] ? '–' + e.b : ''}</span>
-      </div>
-      ${isClass
-        ? `<div class="wks-ititle" style="padding:0;margin:0">${esc(e.t)}</div>`
-        : `<input class="wks-ititle" id="wksEdTitle" value="${esc(e.rawTitle)}" aria-label="标题">`}
-      <div class="wks-idetail">
-        <b>安排详情</b>
-        ${parts.length > 1
-          ? `<div>${esc(parts[0])}</div><ol>${parts.slice(1).map(p => `<li>${esc(p)}</li>`).join('')}</ol>`
-          : esc(e.detail)}
-      </div>
-      <div id="wksMoreSlot"></div>
-      ${go.length ? `<div class="wks-golinks">${go.map(g => `<a class="wks-golink" href="${esc(g.href)}">${esc(g.text)}</a>`).join('')}</div>` : ''}
-      ${isClass
-        ? `<div class="wks-locknote">课表上的课，时间改不了。</div>`
-        : `<div><div class="wks-egrid">
-            <select class="wks-sel" id="wksEdDay">${state.days.map((x, i) => `<option value="${i}" ${i === di ? 'selected' : ''}>${dNum(x.dd)}</option>`).join('')}</select>
-            <input class="wks-sel" id="wksEdTime" type="time" value="${e.a}" step="900">
-            <select class="wks-sel" id="wksEdDur">${durOpts.map(m => `<option value="${m}" ${m === dur ? 'selected' : ''}>${durText(m)}</option>`).join('')}</select>
-          </div><p class="wks-nlpsay" role="status"></p></div>
-          <div class="wks-catrow">${EDIT_CATS.map(c => `<button type="button" class="wks-cchip wks-cat-${c.id} ${e.cat === c.id ? 'on' : ''}" data-ecat="${c.id}"><i></i>${c.short}</button>`).join('')}</div>
-          ${di < state.days.length - 1 ? `<button type="button" class="wks-bsec" id="wksTomorrow" style="flex:none">没做 → 挪到明天（${e.a}）</button>` : ''}`}
-      ${e.origK !== 'life' && !e.done ? `<input class="wks-txt" id="wksDoneNote" placeholder="做完记一句（可不填）" maxlength="200">` : ''}
-      <p class="wks-err" id="wksEdErr" role="alert"></p>
-      <div class="wks-iacts">
-        ${e.origK !== 'life' ? `<button type="button" class="${e.done ? 'wks-bsec done-on' : 'wks-bpri'}" id="wksEdDone">${ICON.check}${e.done ? '已完成 · 点一下撤回' : '标记完成'}</button>` : ''}
-        ${!isClass ? `<button type="button" class="wks-bsec" id="wksEdSave">保存</button><button type="button" class="wks-bsec wks-bdel" id="wksEdDel" title="删除" aria-label="删除">${ICON.trash}</button>` : ''}
-      </div>`;
-
-    const extra = act.more && act.more(d.raw, e.row);
-    if (extra) {
-      const slot = drBody.querySelector('#wksMoreSlot');
-      extra.then(nodes => {
-        if (!alive() || !slot.isConnected) return;
-        const box = document.createElement('div');
-        box.className = 'wks-idetail';
-        box.append(...nodes);
-        slot.replaceChildren(box);
-      }, () => {});
-    }
-
-    drBody.querySelectorAll('.wks-golink').forEach(a => {
-      if (a.getAttribute('href')?.startsWith('#')) a.onclick = closeDrawer;
-    });
-
-    const edErr = drBody.querySelector('#wksEdErr');
-    saveOnEdit(drBody, drBody.querySelector('#wksEdDone'), drBody.querySelector('#wksEdSave'));
-    const runOp = async (btn, fn, okMsg) => {
-      if (btn) btn.disabled = true;
-      edErr.textContent = '';
-      flashSync('正在保存…');
-      try {
-        await fn();
-        flashSync(okMsg);
-      } catch (err) {
-        edErr.textContent = err.message || '没存上';
-        flashSync(err.message || '没存上', true);
-        if (btn) btn.disabled = false;
-      }
-    };
-
-    const doneBtn = drBody.querySelector('#wksEdDone');
-    if (doneBtn) {
-      doneBtn.onclick = () => runOp(doneBtn, () => setDone(d.raw, e.row, !e.done, drBody.querySelector('#wksDoneNote')?.value || ''), e.done ? '已改回没做' : '已标完成 · AI 已知道');
-    }
-
-    if (!isClass) {
-      let chosenCat = e.cat;
-      drBody.querySelectorAll('[data-ecat]').forEach(b => b.onclick = () => {
-        chosenCat = b.dataset.ecat;
-        drBody.querySelectorAll('[data-ecat]').forEach(x => x.classList.toggle('on', x.dataset.ecat === chosenCat));
-      });
-      const tomBtn = drBody.querySelector('#wksTomorrow');
-      if (tomBtn) {
-        tomBtn.onclick = () => runOp(tomBtn, () => onMove(d.raw, e.row, state.days[di + 1].date, e.a, e.row[1] ? e.b : ''), '已挪到明天 · 已同步');
-      }
-      const saveBtn = drBody.querySelector('#wksEdSave'), when = retime(drBody, 'wksEd', hit, state.days);
-      saveBtn.onclick = () => runOp(saveBtn, async () => {
-        const newTitle = (drBody.querySelector('#wksEdTitle').value || '').trim() || e.rawTitle;
-        const { to, start, end, moved, err } = when(); // 先记下：改标题那步会重读重画
-        if (err) throw new Error(err);
-        const newKind = catToBackendKind(chosenCat, e.origK);
-        const base = { day: d.date, start: e.a, title: e.rawTitle };
-        const renamed = newTitle !== e.rawTitle.trim();
-        if (renamed || newKind !== e.origK) {
-          await onEdit({ op: 'update', ...base, new_title: newTitle, kind: newKind });
-        }
-        if (moved) {
-          await onEdit({ op: 'move', day: d.date, start: e.a, title: renamed ? newTitle : e.rawTitle, to_day: to, to_start: start, to_end: end });
-        }
-        state.selectedKey = `${to}|${start}|${newTitle.split(/\s+/).filter(Boolean).join(' ')}`;
-      }, '已保存 · 已同步');
-
-      const delBtn = drBody.querySelector('#wksEdDel');
-      delBtn.onclick = () => {
-        if (!confirm(`删掉「${e.t}」？`)) return;
-        runOp(delBtn, async () => {
-          await onEdit({ op: 'delete', day: d.date, start: e.a, title: e.rawTitle });
-          state.selectedKey = null;
-          closeDrawer();
-        }, '已删除 · 已同步');
-      };
-    }
-  }
-
-  // 仅在数据变化 / 初次挂载 / 重播入场时构建日历 DOM
-  // 时间重叠的事件分栏并排（12-01 审核 #15：以前叠着画，14:30 那条压在 13:00 和 15:15 上）。
-  // 一串互相接上的算一组；组里按开始时间放进第一条已经空出来的栏。结束时间按画出来的最小高度算，免得短事件看着还是压住。
-  function lanes(evs, minSlot = 25) {
-    const out = new Map();
-    let group = [], cols = [], end = -1;
-    const flush = () => { group.forEach(e => { out.get(e).n = cols.length; }); group = []; cols = []; };
-    for (const e of [...evs].sort((a, b) => a.s - b.s || b.e - a.e)) {
-      if (e.s >= end) flush();
-      const ve = Math.max(e.e, e.s + minSlot);
-      let k = cols.findIndex(c => c <= e.s);
-      if (k < 0) k = cols.length;
-      cols[k] = ve;
-      out.set(e, { k, n: 1 });
-      group.push(e);
-      end = Math.max(end, ve);
-    }
-    flush();
-    return out;
-  }
-
-  // 详情里主按钮是「标记完成」；改了日期 / 时间 / 时长 / 标题 / 类型，才露出「保存」并换它做主按钮（12-01 审核 #11）
-  function saveOnEdit(scope, doneB, saveB) {
-    if (!doneB || !saveB) return;
-    saveB.hidden = true;
-    const show = () => { saveB.hidden = false; saveB.className = 'wks-bpri'; doneB.classList.replace('wks-bpri', 'wks-bsec'); };
-    scope.querySelectorAll('.wks-egrid select, .wks-egrid input, #wksEdTitle').forEach(x => x.addEventListener('input', show));
-    scope.querySelectorAll('[data-ecat]').forEach(x => x.addEventListener('click', show));
-  }
-
-  function renderData(withIntro = state.playIntro) {
-    setDays(state.days);
-    const en = computeEnergy();
-    const { today, nowM } = nowInfo();
-    const visibleCats = CATS.map(c => ({ ...c, m: en.mins[c.id] || 0 })).filter(c => c.m > 0);
-    const todayDay = state.days.find(d => d.date === today);
-    const nextUp = todayDay?.ev.find(e => e.cat !== 'life' && e.cat !== 'meal' && !e.done && e.e > nowM);
-
-    // 1. 命令栏
-    cmdEl.innerHTML = `
-      <div class="wks-chips">
-        <button type="button" class="wks-fchip ${state.filter === 'all' ? 'on' : ''}" data-fk="all">全部</button>
-        ${visibleCats.map(c => `<button type="button" class="wks-fchip wks-cat-${c.id} ${state.filter === c.id ? 'on' : ''}" data-fk="${c.id}"><i class="sw"></i>${c.label}<span class="hr">${hh(c.m)} h</span></button>`).join('')}
-      </div>
-      <div class="wks-cmd-r">
-        <button type="button" class="wks-focus ${state.focusMode ? 'on' : ''}">${ICON.focus}专注</button>
-        <span class="wks-sync"><i></i><span>已同步 · AI 已更新</span></span>
-        <button type="button" class="wks-icbtn" id="wksReplay" title="重放入场动画（R）">${ICON.replay}</button>
-        <button type="button" class="wks-enbtn ${state.drawerOpen && state.drawerTab === 'energy' ? 'on' : ''}">${ICON.bars}用时 · ${hh(en.activeTotal)} h</button>
-        <button type="button" class="wks-planbtn">${ICON.plus}安排</button>
-      </div>`;
-    // 筛选 / Focus 走纯轻量 CSS 切换，0 DOM 重建
-    cmdEl.querySelectorAll('[data-fk]').forEach(b => b.onclick = () => { state.filter = b.dataset.fk; syncVisualState(); });
-    cmdEl.querySelector('.wks-focus').onclick = () => { state.focusMode = !state.focusMode; syncVisualState(); };
-    cmdEl.querySelector('#wksReplay').onclick = replayEntrance;
-    cmdEl.querySelector('.wks-enbtn').onclick = () => (state.drawerOpen && state.drawerTab === 'energy' ? closeDrawer() : openDrawer('energy'));
-    cmdEl.querySelector('.wks-planbtn').onclick = () => openDrawer('create');
-
-    // 2. 周表头
-    headsEl.innerHTML = `<div class="wks-hcorner">06:00</div>` + state.days.map((d, i) => {
-      const wks = d.ev.filter(e => e.cat !== 'life' && e.cat !== 'meal');
-      const dm = wks.reduce((s, e) => s + (e.e - e.s), 0);
-      const heavy = dm >= 8.5 * 60;
-      const segs = ['ai', 'class', 'sport', 'habit', 'perso'].map(id => ({ id, m: wks.filter(e => e.cat === id).reduce((s, e) => s + (e.e - e.s), 0) })).filter(x => x.m > 0);
-      const we = d.dd.getDay() === 0 || d.dd.getDay() === 6;
-      return `<div class="wks-dh ${withIntro ? 'wks-intro' : ''} ${d.date === today ? 'today' : ''} ${we ? 'we' : ''}" style="--di:${i}" data-brief="${i}" title="点开看当天简报">
-        <div class="wks-dh-row">
-          <span class="wks-dh-wd">${wd(d.dd)}</span>
-          <span class="wks-dh-num">${d.dd.getDate()}</span>
-          <span class="wks-dh-meta">${heavy ? '<i class="wks-loaddot" title="这天排得满（≥ 8.5 h）"></i>' : ''}<span class="wks-dh-h">${hh(dm)} h</span></span>
-        </div>
-        <div class="wks-dhmix ${withIntro ? 'wks-intro' : ''}" style="--di:${i}">${segs.map(s => `<i class="wks-cat-${s.id}" style="flex:${s.m}"></i>`).join('')}</div>
-      </div>`;
-    }).join('');
-    headsEl.querySelectorAll('[data-brief]').forEach(el => el.onclick = () => { state.briefDay = +el.dataset.brief; openDrawer('brief'); });
-
-    // 3. 主网格 06:30–19:15
-    const pct = m => (m - H0 * 60) / SPAN * 100;
-    let gut = '', lines = '';
-    for (let h = 7; h <= 19; h++) {
-      const top = pct(h * 60);
-      gut += `<span style="top:${top}%">${String(h).padStart(2, '0')}:00</span>`;
-      lines += `<i class="wks-hl ${h % 2 === 0 ? 'even' : ''}" style="top:${top}%"></i>`;
-    }
-    const showNow = todayDay && nowM >= H0 * 60 && nowM <= H1 * 60;
-    gridEl.innerHTML = `<div class="wks-gut">${gut}</div>` + state.days.map((d, di) => {
-      const we = d.dd.getDay() === 0 || d.dd.getDay() === 6;
-      const evs = d.ev.filter(e => e.cat !== 'life' && e.s >= H0 * 60 && e.s < H1 * 60 && !(e.cat !== 'meal' && e.s >= 18 * 60 + 45));
-      const ln = lanes(evs);
-      return `<div class="wks-col ${d.date === today ? 'today' : ''} ${we ? 'we' : ''}" data-col="${di}">
-        ${evs.map((e, ri) => {
-          const { k, n } = ln.get(e), side = n > 1 ? `left:calc(4px + (100% - 8px) * ${k} / ${n});right:auto;width:calc((100% - 8px) / ${n} - 2px);` : '';
-          const dur = Math.max(15, Math.min(e.e, H1 * 60) - e.s);
-          const one = dur <= 50 || e.cat === 'meal', tall = dur >= 90;
-          const past = d.date < today || (d.date === today && e.e <= nowM);
-          const isNext = nextUp && e.key === nextUp.key;
-          const locked = e.origK === 'class';
-          const sub = one ? e.a : e.a + '–' + e.b + (e.room ? ' · ' + esc(e.room) : '');
-          return `<div class="wks-ev wks-cat-${e.cat} ${locked ? 'wks-locked' : ''} ${withIntro ? 'wks-intro' : ''} ${isNext ? 'next-up' : ''} ${one ? 'one' : ''} ${tall ? 'tall' : ''} ${past ? 'past' : ''} ${e.done ? 'done' : ''}"
-            data-ekey="${esc(e.key)}" data-di="${di}" style="--ci:${di};--ri:${ri};${side}top:${pct(e.s)}%;height:calc(${dur / SPAN * 100}% - 2px);min-height:22px">
-            <div class="wks-evtop"><span class="wks-evic">${ICON[e.cat] || ICON.habit}</span><span class="wks-evt">${esc(e.t)}</span>${isNext ? '<i class="wks-nextdot" aria-hidden="true"></i>' : ''}</div>
-            <span class="wks-evm">${sub}</span>
-            ${locked ? '' : '<div class="wks-resize"></div>'}
-          </div>`;
-        }).join('')}
-        ${d.date === today && showNow ? `<div class="wks-now ${withIntro ? 'wks-intro' : ''}" style="top:${pct(nowM)}%"></div>` : ''}
-      </div>`;
-    }).join('') + lines + (showNow ? `<span class="wks-nowpill" style="top:${pct(nowM)}%">${fmtM(nowM)}</span>` : '');
-
-    // 4. 晚间「今晚」轨道
-    soirEl.innerHTML = `<div class="wks-soirlbl">${ICON.moon}<span>今晚</span><small>19–22 点</small></div>` + state.days.map(d => {
-      const evs = d.ev.filter(e => e.cat !== 'life' && e.cat !== 'meal' && e.s >= 18 * 60 + 45);
-      return `<div class="wks-soircol ${d.date === today ? 'today' : ''}">
-        ${evs.map(e => `<div class="wks-spill wks-cat-${e.cat} ${e.done ? 'done' : ''}" data-ekey="${esc(e.key)}">
-          <span class="sd"></span><span class="st">${esc(e.t)}</span><span class="sh">${e.a}</span>
-        </div>`).join('')}
-      </div>`;
-    }).join('');
-
-    state.playIntro = false;
-    drawerSig = '';
-    syncVisualState();
-    if (state.drawerOpen) {
-      drawerSig = drawerSignature();
-      renderDrawerBody(en);
-    } else if (!drBody.childElementCount) {
-      // 预热能量抽屉纹理，避免首次点击打开时边建 DOM 边滑入导致首帧掉帧
-      drawer.inert = true;
-      drawerSig = `energy|${state.energyMode}|${state.energyFocus || ''}|${en.activeTotal}`;
-      renderDrawerBody(en);
-    }
-    bindGridInteractions();
-    renderMobile(en);
-  }
-
-  function bindGridInteractions() {
-    soirEl.querySelectorAll('.wks-spill[data-ekey]').forEach(el => el.onclick = () => {
-      state.selectedKey = el.dataset.ekey;
-      openDrawer('inspect');
-    });
-
-    gridEl.querySelectorAll('.wks-ev[data-ekey]').forEach(el => {
-      const key = el.dataset.ekey;
-      if (el.classList.contains('wks-locked')) {
-        // 课程块走标准 click，保留完整 :active 按压回弹触感，绝不重建 DOM
-        el.onclick = ev => {
-          ev.stopPropagation();
-          state.selectedKey = key;
-          openDrawer('inspect');
-        };
-        return;
-      }
-
-      el.onpointerdown = ev => {
-        if (ev.button !== 0) return;
-        ev.stopPropagation();
-        const hit = findByKey(key);
-        if (!hit) return;
-        const isRz = !!ev.target.closest('.wks-resize'), days = state.days;
-        const cols = [...gridEl.querySelectorAll('.wks-col')];
-        const colRects = cols.map(c => c.getBoundingClientRect());
-        const gridH = colRects[0].height || 1;
-        const startY = ev.clientY, startX = ev.clientX;
-        const origS = hit.e.s, origE = hit.e.e, dur = Math.max(15, origE - origS);
-        let moved = false, curDi = hit.di, newS = origS, newE = origE;
-
-        const onMovePtr = mv => {
-          const dx = mv.clientX - startX, dy = mv.clientY - startY;
-          if (!moved && Math.abs(dy) < 5 && Math.abs(dx) < 5) return;
-          moved = true;
-          el.classList.add('dragging');
-          const dyMin = Math.round((dy / gridH) * SPAN / 15) * 15;
-          if (isRz) {
-            newE = Math.max(origS + 15, Math.min(H1 * 60, origE + dyMin));
-            el.style.height = `calc(${(newE - origS) / SPAN * 100}% - 2px)`;
-          } else {
-            newS = Math.max(H0 * 60, Math.min(H1 * 60 - dur, origS + dyMin));
-            newE = newS + dur;
-            const snapDyPx = ((newS - origS) / SPAN) * gridH;
-            let overIdx = curDi;
-            for (let idx = 0; idx < colRects.length; idx++) {
-              const r = colRects[idx];
-              const over = mv.clientX >= r.left && mv.clientX <= r.right;
-              cols[idx].classList.toggle('drop-hover', over && idx !== hit.di);
-              if (over) overIdx = idx;
-            }
-            curDi = overIdx;
-            const snapDxPx = colRects[curDi].left - colRects[hit.di].left;
-            // 纯 GPU 合成位移动画，拖拽零回流
-            el.style.transform = `translate3d(${snapDxPx}px, ${snapDyPx}px, 0) scale(1.02)`;
-          }
-        };
-
-        const onUpPtr = async () => {
-          removeEventListener('pointermove', onMovePtr);
-          removeEventListener('pointerup', onUpPtr);
-          cols.forEach(c => c.classList.remove('drop-hover'));
-          el.classList.remove('dragging');
-          el.style.transform = '';
-          state.selectedKey = key;
-          if (moved && (curDi !== hit.di || newS !== origS || newE !== origE)) {
-            const toDay = days[curDi].date;
-            const nsStr = fmtM(newS), neStr = hit.e.row[1] ? fmtM(newE) : '';
-            flashSync('正在保存…');
-            try {
-              await onMove(hit.d.raw, hit.e.row, toDay, nsStr, neStr);
-              state.selectedKey = `${toDay}|${nsStr}|${hit.e.rawTitle.split(/\s+/).filter(Boolean).join(' ')}`;
-              flashSync(isRz ? `时长改成 ${nsStr}–${neStr} · 已同步` : `挪到 ${wd(days[curDi].dd)} ${nsStr} · 已同步`);
-            } catch (err) {
-              flashSync(err.message || '没挪成', true);
-              renderData(false);
-            }
-          } else {
-            // 纯点击：零 DOM 重建，直接滑开详情抽屉
-            openDrawer('inspect');
-          }
-        };
-        addEventListener('pointermove', onMovePtr);
-        addEventListener('pointerup', onUpPtr);
-      };
-    });
-
-    gridEl.querySelectorAll('.wks-col').forEach(col => {
-      col.onpointerdown = ev => {
-        if (ev.button !== 0 || ev.target.closest('.wks-ev')) return;
-        const di = +col.dataset.col, rect = col.getBoundingClientRect();
-        const yToMin = y => Math.max(H0 * 60, Math.min(H1 * 60, Math.round((H0 * 60 + ((y - rect.top) / rect.height) * SPAN) / 15) * 15));
-        const s0 = yToMin(ev.clientY);
-        let s1 = s0 + 45, dragged = false, ghost = null;
-        const onMovePtr = mv => {
-          if (!dragged && Math.abs(mv.clientY - ev.clientY) < 8) return;
-          dragged = true;
-          s1 = Math.max(s0 + 30, yToMin(mv.clientY));
-          if (!ghost) { ghost = document.createElement('div'); ghost.className = 'wks-ghost'; col.append(ghost); }
-          ghost.style.top = ((s0 - H0 * 60) / SPAN * 100) + '%';
-          ghost.style.height = ((s1 - s0) / SPAN * 100) + '%';
-          const d = s1 - s0;
-          ghost.innerHTML = `${fmtM(s0)}–${fmtM(s1)}<span>${durText(d)}</span>`;
-        };
-        const onUpPtr = () => {
-          removeEventListener('pointermove', onMovePtr);
-          removeEventListener('pointerup', onUpPtr);
-          if (ghost) ghost.remove();
-          if (dragged) {
-            Object.assign(state.draft, { dayIdx: di, picked: true, time: fmtM(s0), dur: s1 - s0 });
-            openDrawer('create');
-            setTimeout(() => drBody.querySelector('#wksNlpIn')?.focus(), 100);
-          }
-        };
-        addEventListener('pointermove', onMovePtr);
-        addEventListener('pointerup', onUpPtr);
-      };
-      col.ondblclick = ev => {
-        if (ev.target.closest('.wks-ev')) return;
-        const di = +col.dataset.col, rect = col.getBoundingClientRect();
-        const snapped = Math.max(H0 * 60, Math.min(18 * 60, Math.round((H0 * 60 + ((ev.clientY - rect.top) / rect.height) * SPAN) / 15) * 15));
-        Object.assign(state.draft, { dayIdx: di, picked: true, time: fmtM(snapped), dur: 60 });
-        openDrawer('create');
-        setTimeout(() => drBody.querySelector('#wksNlpIn')?.focus(), 100);
-      };
-    });
-  }
-
-  function renderMobile(en) {
-    const { today, nowM } = nowInfo();
-    mStripEl.style.display = state.mMode === 'day' ? '' : 'none';
-    mStripEl.innerHTML = state.days.map((d, i) => {
-      const wks = d.ev.filter(e => e.cat !== 'life' && e.cat !== 'meal');
-      const segs = ['ai', 'class', 'sport', 'habit', 'perso'].map(id => ({ id, m: wks.filter(e => e.cat === id).reduce((s, e) => s + (e.e - e.s), 0) })).filter(x => x.m > 0);
-      return `<button type="button" class="wks-msd ${i === state.selDay ? 'on' : ''} ${d.date === today ? 'today' : ''}" data-mdi="${i}">
-        <span>${wd(d.dd)}</span><b>${d.dd.getDate()}</b>
-        <span class="mbar">${segs.map(s => `<i class="wks-cat-${s.id}" style="flex:${s.m}"></i>`).join('')}</span>
-      </button>`;
-    }).join('');
-    mStripEl.querySelectorAll('[data-mdi]').forEach(b => b.onclick = () => {
-      state.selDay = state.draft.dayIdx = +b.dataset.mdi;
-      renderMobile(state.energy);
-    });
-
-    const pct = m => (m - H0 * 60) / SPAN * 100;
-    if (state.mMode === 'day') {
-      const md = state.days[state.selDay] || state.days[0];
-      const mDay = md.ev.filter(e => e.cat !== 'life' && e.s >= H0 * 60 && e.s < H1 * 60 && !(e.cat !== 'meal' && e.s >= 18 * 60 + 45));
-      const mEve = md.ev.filter(e => e.cat !== 'life' && e.cat !== 'meal' && e.s >= 18 * 60 + 45);
-      const mNx = md.ev.find(e => e.cat !== 'life' && !e.done && (md.date > today || (md.date === today && e.e > nowM)));
-      const showNow = md.date === today && nowM >= H0 * 60 && nowM <= H1 * 60;
-      let mGut = '', mLines = '';
-      for (let h = 6; h <= 18; h += 2) {
-        const top = pct(h * 60);
-        mGut += `<span class="${h === 6 ? 'first' : ''}" style="top:${top}%">${String(h).padStart(2, '0')}:00</span>`;
-        mLines += `<i class="wks-mhl" style="top:${top}%"></i>`;
-      }
-      if (showNow) mGut += `<span class="mnowt" style="top:${pct(nowM)}%">${fmtM(nowM)}</span>`;
-      mCardEl.innerHTML = `
-        <div class="wks-mch" title="点开看当天简报">
-          <b>${md.date === today ? `今天 · ${dNum(md.dd)}` : `${dFull(md.dd)}`}</b>
-          ${mNx ? `<span class="mnx">${mNx.a} · ${esc(mNx.t)}</span>` : ''}
-        </div>
-        <div class="wks-mtl">
-          <div class="wks-mgut">${mGut}</div>
-          <div class="wks-mlane">
-            ${mLines}
-            ${((ln) => mDay.map(e => {
-              const dur = Math.max(15, Math.min(e.e, H1 * 60) - e.s), tall = dur >= 90;
-              const { k, n } = ln.get(e), side = n > 1 ? `left:calc(100% * ${k} / ${n});right:auto;width:calc(100% / ${n} - 3px);` : '';
-              const past = md.date < today || (md.date === today && e.e <= nowM);
-              const topP = Math.min(pct(e.s), 94), hP = Math.min(dur / SPAN * 100, Math.max(4, 100 - topP));
-              return `<div class="wks-mev wks-cat-${e.cat} ${tall ? 'tall' : ''} ${past ? 'past' : ''} ${e.done ? 'done' : ''}" data-mekey="${esc(e.key)}"
-                style="${side}top:${topP.toFixed(2)}%;height:calc(${hP.toFixed(2)}% - 2px);min-height:19px">
-                <div class="mtrow"><span class="wks-evic">${ICON[e.cat] || ICON.habit}</span><span class="mtt">${esc(e.t)}</span><span class="mts">${tall ? e.a + '–' + e.b : e.a}</span></div>
-                ${tall && e.room ? `<span class="mts" style="padding-left:17px">${esc(e.room)}</span>` : ''}
-              </div>`;
-            }).join(''))(lanes(mDay, 34))}
-            ${showNow ? `<div class="wks-now" style="top:${pct(nowM)}%"></div>` : ''}
-          </div>
-        </div>
-        <div class="wks-msoir">
-          <div class="wks-msoirh">${ICON.moon}今晚 · 19–22 点<span>${mEve.length} 件</span></div>
-          <div class="wks-msoirrow">${mEve.length ? mEve.map(e => `<span class="wks-mschip wks-cat-${e.cat} ${e.done ? 'done' : ''}" data-mekey="${esc(e.key)}"><i></i>${esc(e.t)} <small>${e.a}</small></span>`).join('') : '<span style="font-size:10.5px;color:var(--ink3)">晚上没安排</span>'}</div>
-        </div>`;
-      mCardEl.querySelector('.wks-mch').onclick = () => openMBrief(state.selDay);
-      mCardEl.querySelectorAll('[data-mekey]').forEach(el => el.onclick = () => openMDetail(el.dataset.mekey));
-    } else if (state.mMode === 'energy') {
-      mCardEl.innerHTML = `<div class="wks-mch"><b>用时 · 7 天</b><span class="mnx">168 h</span></div><div class="wks-mpad" data-scroll-ok>${renderEnergyHTML(en)}</div>`;
-      bindEnergyEvents(mCardEl, true);
-    } else {
-      mCardEl.innerHTML = `
-        <div class="wks-mch"><b>整周一览</b><span class="mnx">${hh(en.activeTotal)} h</span></div>
-        <div class="wks-mpad" data-scroll-ok style="gap:6px">
-          ${en.perDay.map((x, i) => {
-            const segs = ['class', 'ai', 'sport', 'habit', 'perso'].map(id => ({ id, m: x.dm[id] })).filter(s => s.m > 0);
-            const labels = x.d.ev.filter(e => e.cat !== 'life' && e.cat !== 'meal' && e.s < H1 * 60).slice(0, 2).map(e => e.t).join(' · ');
-            const cnt = x.d.ev.filter(e => e.cat !== 'life').length;
-            return `<div class="wks-mwrow ${x.d.date === today ? 'today' : ''}" data-jump="${i}">
-              <div class="wks-mwd">${dNum(x.d.dd)}<small>${cnt} 段</small></div>
-              <div class="wks-mwmid"><div class="wks-mwbar">${segs.map(s => `<i class="wks-cat-${s.id}" style="flex:${s.m}"></i>`).join('')}</div><div class="wks-mwt">${esc(labels || '这天没安排')}</div></div>
-              <div class="wks-mwh">${hh(x.active)} h</div>
-            </div>`;
-          }).join('')}
-        </div>`;
-      mCardEl.querySelectorAll('[data-jump]').forEach(el => el.onclick = () => {
-        state.selDay = +el.dataset.jump; state.mMode = 'day'; syncMSeg(); renderMobile(state.energy);
-      });
-    }
-  }
-
-  const goDay = date => { state.selDay = Math.max(0, state.days.findIndex(x => x.date === date)); };
-  function openMBrief(dayIdx) {
-    mSheet.innerHTML = renderBriefHTML(dayIdx, state.energy) + `
-      <div class="wks-iacts"><button type="button" class="wks-bsec" id="wksMClose">关闭</button></div>`;
-    mSheet.querySelector('#wksMClose').onclick = () => mMask.classList.remove('open');
-    mMask.classList.add('open');
-  }
-
-  function openMDetail(key) {
-    const hit = findByKey(key);
-    if (!hit) return;
-    const { d, di, e } = hit, dur = Math.max(15, e.e - e.s), days = state.days; // 弹窗开着时重读，「第几天」会变，存的时候按开着那会儿的
-    const catObj = CATS.find(c => c.id === e.cat) || CATS[0];
-    const isClass = e.origK === 'class';
-    const act = actions();
-    const go = act.links ? act.links(e.row) : [];
-    const durOpts = [...new Set([20, 30, 45, 60, 90, 120, dur])].sort((a, b) => a - b);
-
-    mSheet.innerHTML = `
-      <div class="wks-ihead"><span class="wks-itag wks-cat-${e.cat}">${ICON[e.cat] || ICON.habit}${catObj.label}</span><span class="wks-itime">${dNum(d.dd)} · ${e.a}${e.row[1] ? '–' + e.b : ''}</span></div>
-      <b style="font-size:16.5px">${esc(e.t)}</b>
-      <div class="wks-idetail">${esc(e.detail)}</div>
-      ${go.length ? `<div class="wks-golinks">${go.map(g => `<a class="wks-golink" href="${esc(g.href)}">${esc(g.text)}</a>`).join('')}</div>` : ''}
-      ${isClass ? `<div class="wks-locknote">课表上的课，时间改不了。</div>` : `
-      <div><div class="wks-egrid">
-        <select class="wks-sel" id="wksMsDay">${state.days.map((x, i) => `<option value="${i}" ${i === di ? 'selected' : ''}>${dNum(x.dd)}</option>`).join('')}</select>
-        <input class="wks-sel" id="wksMsTime" type="time" value="${e.a}" step="900">
-        <select class="wks-sel" id="wksMsDur">${durOpts.map(m => `<option value="${m}" ${m === dur ? 'selected' : ''}>${durText(m)}</option>`).join('')}</select>
-      </div><p class="wks-nlpsay" role="status"></p></div>`}
-      <p class="wks-err" id="wksMsErr" role="alert"></p>
-      <div class="wks-iacts">
-        ${e.origK !== 'life' ? `<button type="button" class="${e.done ? 'wks-bsec done-on' : 'wks-bpri'}" id="wksMsDone">${ICON.check}${e.done ? '已完成' : '标记完成'}</button>` : ''}
-        ${!isClass ? `<button type="button" class="${e.origK === 'life' ? 'wks-bpri' : 'wks-bsec'}" id="wksMsSave">保存</button>` : `<button type="button" class="wks-bsec" id="wksMsClose">关闭</button>`}
-      </div>`;
-    mSheet.querySelectorAll('.wks-golink').forEach(a => { if (a.getAttribute('href')?.startsWith('#')) a.onclick = () => mMask.classList.remove('open'); });
-    const errEl = mSheet.querySelector('#wksMsErr');
-    const doneBtn = mSheet.querySelector('#wksMsDone');
-    if (doneBtn) doneBtn.onclick = async () => {
-      doneBtn.disabled = true;
-      try { await setDone(d.raw, e.row, !e.done, ''); mMask.classList.remove('open'); }
-      catch (err) { errEl.textContent = err.message || '没存上'; doneBtn.disabled = false; }
-    };
-    const closeB = mSheet.querySelector('#wksMsClose');
-    if (closeB) closeB.onclick = () => mMask.classList.remove('open');
-    const saveB = mSheet.querySelector('#wksMsSave');
-    const when = saveB && retime(mSheet, 'wksMs', hit, days);
-    if (saveB) saveB.onclick = async () => {
-      const { to, start, end, moved, err } = when();
-      if (err) { errEl.textContent = err; return; }
-      saveB.disabled = true;
-      try {
-        if (moved) await onMove(d.raw, e.row, to, start, end);
-        goDay(to);
-        mMask.classList.remove('open');
-      } catch (err) { errEl.textContent = err.message || '没存上'; saveB.disabled = false; }
-    };
-    saveOnEdit(mSheet, doneBtn, saveB);
-    mMask.classList.add('open');
-  }
-
-  function replayEntrance() {
-    state.playIntro = true;
-    sheetEl.classList.remove('wks-intro');
-    void sheetEl.offsetWidth;
-    sheetEl.classList.add('wks-intro');
-    renderData(true);
-  }
-
-  function syncMSeg() {
-    mSegEl.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === state.mMode));
-  }
-
-  drawer.querySelector('.wks-drclose').onclick = closeDrawer;
-  backdrop.onclick = closeDrawer;
-  drawer.querySelectorAll('.wks-drseg button').forEach(b => b.onclick = () => { state.drawerTab = b.dataset.dt; syncDrawer(); });
-  mMask.onclick = e => { if (e.target === mMask) mMask.classList.remove('open'); };
-  mSegEl.querySelectorAll('button').forEach(b => b.onclick = () => {
-    state.mMode = b.dataset.m; syncMSeg(); renderMobile(state.energy);
-  });
-  mPlusBtn.onclick = () => {
-    setDays(state.days);
-    const { days, draft } = state, d = days[state.selDay] || days[0]; // 弹窗开着时重读，「第几天」会变，这里一直用开着那会儿的
-    draft.dayIdx = state.selDay;
-    mSheet.innerHTML = `
-      <div class="wks-ihead"><b style="font-size:15.5px">安排 · ${dNum(d.dd)}</b></div>
-      <input class="wks-txt" id="wksMaIn" placeholder="例：复习算法">
-      <div class="wks-mprev"><div class="wks-nlpchips"></div><p class="wks-nlpsay" role="status"></p></div>
-      <div class="wks-egrid">
-        <select class="wks-sel" id="wksMaDay" aria-label="哪天">${days.map((x, i) => `<option value="${i}" ${i === state.selDay ? 'selected' : ''}>${dNum(x.dd)}</option>`).join('')}</select>
-        <input class="wks-sel" id="wksMaTime" type="time" value="${draft.time}" step="900" aria-label="几点">
-        <select class="wks-sel" id="wksMaDur" aria-label="多久">${[30, 45, 60, 90, 120].map(m => `<option value="${m}" ${m === draft.dur ? 'selected' : ''}>${durText(m)}</option>`).join('')}</select>
-      </div>
-      <p class="wks-err" id="wksMaErr" role="alert"></p>
-      <div class="wks-iacts"><button type="button" class="wks-bpri" id="wksMaSave">加进计划</button></div>`;
-    const btn = mSheet.querySelector('#wksMaSave');
-    const inp = mSheet.querySelector('#wksMaIn');
-    const errEl = mSheet.querySelector('#wksMaErr');
-    // 哪天 / 几点 / 多久点选就行（12-01 审核 #19：用户说过不想打字）；标题里顺手写了「周四 15:30 1 小时」也会认出来填进框里
-    const mDay = mSheet.querySelector('#wksMaDay'), mTime = mSheet.querySelector('#wksMaTime'), mDur = mSheet.querySelector('#wksMaDur');
-    let p = parseQuick('', days, draft);
-    const now = () => slot(mTime.value || p.time, +mDur.value), show = () => preview(mSheet, days[+mDay.value] || d, now(), p.cat);
-    show();
-    inp.oninput = () => {
-      p = parseQuick(inp.value, days, draft);
-      mDay.value = p.dayIdx; mTime.value = p.time;
-      if (![...mDur.options].some(o => +o.value === p.dur)) mDur.append(new Option(durText(p.dur), p.dur));
-      mDur.value = p.dur;
-      errEl.textContent = p.err;
-      show();
-    };
-    // 点选的值也记进草稿：再往标题里打字时，没写日期时间就沿用点过的
-    mDay.onchange = () => { draft.dayIdx = +mDay.value; show(); };
-    mTime.onchange = () => { draft.time = mTime.value; show(); };
-    mDur.onchange = () => { draft.dur = +mDur.value; show(); };
-    const goAdd = async () => {
-      const { on } = p;
-      p = parseQuick(inp.value, days, draft);
-      const title = p.title || inp.value.trim();
-      if (!title) { errEl.textContent = '先写个标题。'; inp.focus(); return; }
-      const no = p.err || now().err;
-      if (no) { errEl.textContent = no; inp.focus(); return; }
-      if (p.on !== on) { inp.oninput(); errEl.textContent = TURNED; inp.focus(); return; } // 打字之后过了零点
-      const { date } = days[+mDay.value] || d, { start, end } = now();
-      btn.disabled = true;
-      try {
-        await onEdit({ op: 'add', day: date, start, end, title, kind: catToBackendKind(p.cat, null) });
-        goDay(date);
-        mMask.classList.remove('open');
-      } catch (err) { errEl.textContent = err.message || '没存上'; btn.disabled = false; }
-    };
-    btn.onclick = goAdd;
-    inp.onkeydown = e => { if (e.key === 'Enter') goAdd(); };
-    mMask.classList.add('open');
-    setTimeout(() => inp.focus(), 100);
-  };
-
-  let t0 = null;
-  mCardEl.addEventListener('touchstart', e => { t0 = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
-  mCardEl.addEventListener('touchend', e => {
-    if (!t0 || state.mMode !== 'day') return;
-    const t = e.changedTouches[0], dx = t.clientX - t0.x, dy = t.clientY - t0.y;
-    t0 = null;
-    if (Math.abs(dx) > 56 && Math.abs(dx) > 2 * Math.abs(dy)) {
-      const ni = state.selDay + (dx < 0 ? 1 : -1);
-      if (ni >= 0 && ni < state.days.length) { state.selDay = ni; renderMobile(state.energy); }
-    }
-  }, { passive: true });
-
-  const onKey = e => {
-    if (e.key === 'Escape') {
-      if (state.drawerOpen) closeDrawer();
-      if (mMask.classList.contains('open')) mMask.classList.remove('open');
-    }
-    if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
-      replayEntrance();
-    }
-  };
-  addEventListener('keydown', onKey);
-
-  onLeave(() => {
-    clearTimeout(syncTimer);
-    removeEventListener('keydown', onKey);
-    document.body.classList.remove('wks-drawer-open');
-    backdrop.remove(); drawer.remove(); mMask.remove();
-  });
-
-  renderData(state.playIntro);
-  every(() => (week.days[0]?.date === ymd(new Date()) ? renderData(false) : refresh()), 60000); // 过了零点就重读，没读到下一分钟再读
-  live(['schedule', 'log'], refresh);
+export async function render(host,alive,query=new URLSearchParams()){
+ let going=false // 退回去的那一步还没走到
+ const goBack=()=>{if(!going&&history.state?.weekPanel){going=true;history.back()}}
+ goBack() // 上次开着弹层就走了，多压的那条退掉，后退不用多按
+ const root=el('pg-week k-app fit wks-root')
+ const notice=h('div',{class:'notice',role:'status'}) // 一直留在页上，读屏才念得到后来写进去的话
+ host.append(root)
+ let week,log=null,weights=[],focus=false,filter=-1,held=false
+ let failed=false,error=false,logError=false // 首次没读到、日程断了、完成记录断了
+ let today=ymd(new Date()),now=0,serial=0,writing=false,lastRead='',pending=false,seen=''
+ let base=monday(today),sel=0 // 显示的那一周从哪个周一起、看的是第几天
+ let all=[],days=[],choices=[],items=[],late=[],active,closing,left=0,dialog,abortDrag,noticeTimer
+ let busy,owed // 正在存的是哪个弹层开的；等眼前弹层关掉再说的话
+ let loose=readLoose(),stored=true,carrying=null // 没跟上的完成记录；本机存不进去时只记在这一页；正在补的那一趟
+ let topNode=el(''),bodyNode=el('')
+ root.append(topNode,bodyNode,notice)
+ const readTime=()=>{const n=new Date();return 60*n.getHours()+n.getMinutes()}
+ const at=d=>now+1440*Math.round((Date.parse(today)-Date.parse(d))/864e5) // 现在是那天的第几分钟
+ const countdown=()=>{
+   const seconds=Math.max(0,(active.end-at(active.d.date))*60-new Date().getSeconds())
+   return clock(Math.floor(seconds/60))+':'+String(seconds%60).padStart(2,'0')
+ }
+ const hasWeek=b=>all.some(d=>monday(d.date)===b)
+ const release=e=>{if(e.type!=='blur'||e.target===window)held=false} // 里面的按钮失焦也会报 blur，那不是松手
+ root.addEventListener('pointerdown',()=>held=true,true)
+ for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,release,true)
+ function look(day){base=monday(day);sel=Math.round((Date.parse(day)-Date.parse(base))/864e5)}
+ function tick(){
+   if(!week||held||writing)return
+   const day=ymd(new Date()),minute=readTime()
+   if(day!==today){
+     const follow=shift(base,sel)===today
+     today=day;now=minute
+     if(follow)look(today)
+     render();reload()
+   }else if(minute!==now){now=minute;render(true)}
+   const counter=root.querySelector('.countdown')
+   if(counter&&active&&active.start<=at(active.d.date))counter.textContent=countdown()
+ }
+ async function reload(){
+   if(writing||held){pending=true;return}
+   pending=false
+   const request=++serial
+   const w=await load(WEEK)
+   if(!alive()||request!==serial)return
+   const good=w?.days?.length>=7&&w.days.every((d,i)=>/^\d{4}-\d{2}-\d{2}$/.test(d.date)&&(!i||d.date===shift(w.days[i-1].date,1))&&Array.isArray(d.rows)&&d.rows.every(r=>Array.isArray(r)&&typeof r[2]==='string'))
+   const records=good?await load('/api/log?start='+w.days[0].date+'&end='+w.days.at(-1).date):null
+   if(!alive()||request!==serial)return
+   if(held||writing){pending=true;return}
+   const first=!week
+   error=!good;failed=first&&!good
+   if(good){
+     logError=!Array.isArray(records)
+     week=w
+     if(!logError)log=records
+     today=ymd(new Date());now=readTime()
+     lastRead=today.slice(5)+' '+hm(now)
+     if(first){
+       const asked=query.get('day')||query.get('date'),there=w.days.some(d=>d.date===asked)
+       look(there?asked:today)
+       if(asked&&!there)toast('这一天还读不到，先看今天')
+     }
+   }
+   const same=JSON.stringify([week,log,error,logError,failed,recall()])
+   if(same!==seen||first){ // 没变就不重画，免得打断正在看的提示和选中的字
+     seen=same
+     render()
+   }
+   if(good&&!logError&&loose.length&&!dialog?.open)carry() // 不等它：补勾慢，不挡别的保存
+ }
+ // 正按着就先不重画，不然这次拖动会丢；松手后再补
+ function redraw(){if(held){seen='';pending=true}else render()}
+ function toast(msg){
+   notice.textContent=msg
+   clearTimeout(noticeTimer)
+   noticeTimer=setTimeout(()=>notice.textContent='',3000)
+ }
+ const valid=x=>(filter<0||filter===x.cat)&&(!focus||x.cat<3)
+ const todo=x=>!x.done&&!x.meal
+ function refresh(){
+   all=(week?.days||[]).map(d=>{
+     const day=d.date
+     const list=d.rows.filter(row=>category(row)>=0).map(row=>{
+       const [a,b,raw,k]=row,start=a?mins(a):1440,end=b&&a?mins(b)+(b<=a?1440:0):start+30
+       const room=raw.match(/·\s*([A-Za-z0-9 ]+)$/)?.[1]?.trim()||raw.match(/\((?:ctre|centre)\s+([^)]+)\)/i)?.[1]||''
+       const [head,...steps]=shown(raw).replace(/\s*·\s*[A-Za-z0-9 ]+$/,'').split(/[；→]|：(?=.*[；→])/).map(s=>s.trim()).filter(Boolean)
+       const title=head||shown(raw),cat=category(row)
+       const record=log?.find(r=>isRecord(r,{day,start:a,title:raw}))
+       const x={d,row,start,end,title,short:shortLabel(raw,title),room,steps,cat,done:!!record,record,locked:k==='class'||shut(d)||!a,meal:cat===5,past:at(day)>=end}
+       const twins=d.rows.filter(r=>r[0]===a&&norm(r[2])===norm(raw))
+       if(twins.length>1)x.twins=twins
+       x.carry=!!a&&day===shift(today,-1)&&end>1440&&!x.past
+       return x
+     }).sort((a,b)=>a.start-b.start)
+     return {...d,list}
+   })
+   const carry=all.flatMap(d=>d.list.filter(x=>x.carry))
+   days=Array.from({length:7},(_,i)=>{
+     const day=shift(base,i),d=all.find(d=>d.date===day)||{date:day,rows:[],list:[],missing:true}
+     return {...d,shown:day===today?[...carry,...d.list]:d.list}
+   })
+   choices=all.filter(d=>d.date>=monday(today))
+   items=days.flatMap(d=>d.list)
+   // 完成记录没读到时不知道哪件没勾，就都不算。读得到的过去 6 天都算：过了周一零点，上周没勾的还在
+   late=log?all.flatMap(d=>d.list).filter(x=>x.past&&todo(x)):[]
+   const here=[...carry,...(all.find(d=>d.date===today)?.list||[])]
+   active=here.find(x=>x.row[0]&&!x.past&&todo(x)&&valid(x))
+   left=here.filter(todo).length
+   // 后面没有事了：由今天的日头（手机是列表最后一行）当主卡
+   closing=!active&&!!log&&filter<0&&!focus&&here.some(x=>!x.meal)
+ }
+ const closingText=()=>left?'还有 '+left+' 件没勾':'今天做完了'
+ function changeDay(i){
+   const old=[...root.querySelectorAll('.column')].map(e=>e.getBoundingClientRect())
+   const day=shift(base,i),week=monday(day)
+   if(!hasWeek(week))return toast(i<0?'再往前的还读不到':'再往后的还没排')
+   // 翻到只读到一部分的周：停在读得到的第一天
+   look(week===base||all.some(d=>d.date===day)?day:all.find(d=>monday(d.date)===week).date)
+   render()
+   if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+     root.querySelectorAll('.column').forEach((e,j)=>{
+       const b=e.getBoundingClientRect(),a=old[j]
+       if(a?.width&&b.width)e.animate([{transform:'translateX('+(a.left-b.left)+'px) scaleX('+a.width/b.width+')'},{transform:'none'}],{duration:240,easing:'ease-out'})
+     })
+   root.querySelectorAll('.day')[sel]?.focus({preventScroll:true})
+ }
+ // 整块重画后按「哪种按钮、哪件事、第几个」找回原来那个
+ const same=(a,b)=>a&&b&&a.d.date===b.d.date&&a.row[0]===b.row[0]&&a.row[2]===b.row[2]
+ const place0=a=>{const kind=a.classList[0];return {kind,item:a.item,label:a.getAttribute('aria-label'),nth:[...root.querySelectorAll('.'+kind)].indexOf(a)}}
+ function find(p){
+   if(!p?.kind)return null
+   const list=[...root.querySelectorAll('.'+p.kind)].filter(b=>!b.disabled)
+   return p.item?list.find(b=>same(b.item,p.item)):list.find(b=>b.getAttribute('aria-label')===p.label)||list[p.nth]
+ }
+ const refocus=(p,ring)=>(find(p)||root.querySelectorAll('.day')[sel])?.focus({preventScroll:true,focusVisible:ring})
+ function modal(title,...kids){
+   hideTip()
+   const from=dialog?.from||(root.contains(document.activeElement)?place0(document.activeElement):null)
+   if(!going&&!history.state?.weekPanel)history.pushState({...history.state,weekPanel:true},'')
+   shutBox()
+   const box=dialog=sheet({title,body:el('pg-week',el('panel',kids))})
+   box.from=from
+   box.classList.add('pg-week',compact.matches?'wks-msheet':'wks-drawer')
+   box.setAttribute('data-scroll-ok','')
+   box.addEventListener('pointerdown',e=>box.tap={x:e.clientX,y:e.clientY},true)
+   box.addEventListener('close',()=>{
+     if(dialog!==box||!alive())return
+     dialog=null
+     const say=owed;owed=null
+     if(say)return say() // 接着开下一个：历史里那条留着给它用，先退再压会撞在一起
+     goBack()
+     if(!root.contains(document.activeElement))refocus(from)
+     if(loose.length)reload()
+   })
+   return box
+ }
+ // close 事件晚一拍才到，弹窗先拿走：马上再开一个时页上不会有两份同名的输入框
+ const shutBox=()=>{const box=dialog;box?.close();box?.remove()}
+ const stopClick=e=>{e.preventDefault();e.stopImmediatePropagation()}
+ // 在原提交点拦住第二次按下及双击，不干扰键盘或其他位置。
+ function guardTap(tap){
+   if(!tap)return
+   const guard=el('tapGuard')
+   guard.style.left=tap.x-30+'px'
+   guard.style.top=tap.y-30+'px'
+   guard.setAttribute('aria-hidden','true')
+   root.append(guard)
+   setTimeout(()=>guard.remove(),450)
+ }
+ const complain=text=>{const err=dialog?.open&&dialog.querySelector('.wks-err');if(err)err.textContent=text;else toast(text)}
+ // job 自己记着做到哪一步：没做完时再叫一次，从剩下那步接着做
+ async function write(name,job,msg,after){
+   if(writing)return dialog&&dialog===busy?null:complain('上一件还在保存，等它存好再点') // 同一个按钮连点不用说
+   const box=busy=dialog,tap=box?.tap
+   let why='',gone=false
+   writing=true;serial++;root.setAttribute('aria-busy','true')
+   try{await job()}catch(e){why=e.message;gone=e.gone}finally{writing=false;root.removeAttribute('aria-busy')}
+   if(!alive())return
+   if(gone){
+     await reload()
+     if(!alive())return
+     const now=all.flatMap(d=>d.list).filter(y=>norm(y.row[2])===norm(name))
+     const tell=()=>modal('这件已经被改过',why,error?'最新的日程还读不到。':now.length?'现在是这样，点开可以接着改：':'现在日程里没有同名的了，可能删掉了，也可能改了名字。',!error&&now.map(row))
+     return dialog?.open&&dialog!==box?owed=tell:tell()
+   }
+   if(why){
+     if(!why.endsWith('。'))why+='，可以重试。'
+     const err=box?.open&&box.querySelector('.wks-err'),tell=()=>modal('没有全存上',el('summary',shown(name)),why,btn('action','重试',()=>write(name,job,msg,after)))
+     if(err)err.textContent=why
+     else if(dialog?.open)owed=tell // 正开着别的一件，等它关了再说，不冲掉填到一半的字
+     else tell()
+     return reload()
+   }
+   if(dialog===box)shutBox()
+   guardTap(tap)
+   if(after?.day)look(after.day)
+   await reload()
+   if(!alive())return
+   redraw()
+   toast(error||logError?'已保存，暂时读不到最新的':msg)
+   if(after?.item&&!held&&!dialog?.open)refocus({kind:'event',item:after.item})
+ }
+ const keyOf=x=>({day:x.d.date,start:x.row[0],title:x.row[2]})
+ // 一次保存要分几步写：哪步成了就记进 x.at（服务器上现在的样子），失败时说清哪些已经改好
+ const stateOf=x=>x.at??={...keyOf(x),end:x.row[1]||'',kind:x.row[3],mark:x.record?keyOf(x):null,note:x.record?.note,owe:loose.findLast(o=>[o.from,...o.spots].some(k=>sameKey(k,keyOf(x))))}
+ const placeOf=s=>({day:s.day,start:s.start,title:s.title})
+ const sameKey=(a,b)=>a.day===b.day&&a.start===b.start&&norm(a.title||'')===norm(b.title||'')
+ // 写日程的一步。want 是写成以后该多出来的那一行（删除没有）。没回音时重读那天，比写之前多一条就是写成了
+ async function put(s,op,want){
+   const had=want?hits(week.days,want):0,landed=days=>want?hits(days,want)>had:!hits(days,op)
+   try{await send('/api/schedule/edit',op)}catch(e){
+     if(surely(e)&&e.code!==409)throw e
+     const fresh=(await load(WEEK))?.days
+     if(!Array.isArray(fresh)){s.unsure={landed,want};throw Object.assign(e,{blind:true})}
+     if(landed(fresh)&&(want||e.code!==409))return
+     if(op.op!=='add'&&!hits(fresh,op))throw Object.assign(e,{gone:true})
+     s.unsure={landed,want} // 也许写得慢，还在路上：再点时先看一眼
+     throw e
+   }
+ }
+ const clash=to=>date(to.day)+' '+(to.start||'没定时间')+' 已经有一件同名的，两件会分不清。换个时间，或者先改个名字。'
+ // 上次没说准的那一步、上次没读到日程就要新建的：先看到底写成没有，再决定写不写
+ async function recheck(s,to){
+   if(!s.unsure&&(s.day||!error))return
+   const fresh=(await load(WEEK))?.days
+   if(!Array.isArray(fresh))throw Error('还是读不到最新的日程，先不写，免得写两遍，可以重试。')
+   const {landed,want}=s.unsure||{}
+   s.unsure=null
+   if(landed?.(fresh))want?Object.assign(s,want):s.gone=true
+   if(to&&!s.day&&hits(fresh,placeOf(to)))throw Error(clash(to))
+ }
+ // 后端同一件事记两遍、撤两遍都只算一次，所以没回音时只看现在对不对
+ async function record(k,done,note){
+   try{await send('/api/log/done',{...k,done,note})}catch(e){
+     const now=surely(e)?null:await load('/api/log?start='+k.day+'&end='+k.day)
+     if(!Array.isArray(now)||now.some(r=>isRecord(r,k))!==done)throw e
+   }
+ }
+ // 清单以本机存的为准，每次先重读：另一个页面可能刚加了一条，或者刚补完一条
+ const recall=()=>stored?loose=readLoose():loose
+ function keep(list){loose=list;try{localStorage.setItem(LOOSE,JSON.stringify(list))}catch{stored=false}}
+ const settle=o=>keep(recall().filter(y=>y.id!==o.id))
+ // 同一件事只记一条：还没补完又动了，就在那一条上添一个新位置
+ function owe(s,spot,drop){
+   if(!s.owe&&!s.mark)return
+   const o=s.owe||{id:Math.random(),from:s.mark,note:s.note,spots:[]},was=recall().find(y=>y.id===o.id)||o
+   s.owe={...was,at:Date.now(),drop,spots:spot?[...was.spots,spot]:was.spots}
+   keep([...loose.filter(y=>y.id!==o.id),s.owe])
+ }
+ // 只有一条规矩：新位置写成了才撤旧的，没有新位置就一条不动、回 false。
+ // 旧位置上都没有记录了，就是主人撤了勾，或者别的页面补完了，不再写
+ async function follow(o,to){
+   const old=[o.from,...o.spots],span=old.map(k=>k.day).sort()
+   const records=await load('/api/log?start='+span[0]+'&end='+span.at(-1))
+   if(!Array.isArray(records))throw Error('读不到完成记录')
+   const had=old.filter(k=>records.some(r=>isRecord(r,k)))
+   if(had.length&&!to&&!o.drop)return false
+   if(had.length&&to&&!records.some(r=>isRecord(r,to)))await record(to,true,o.note)
+   for(const k of had)if(!to||!sameKey(k,to))await record(k,false)
+   settle(o)
+   return true
+ }
+ // 弹层关掉以后接着补；补不上就留着，下次重读再补，同一句话只说一次
+ const carry=()=>carrying??=catchUp().finally(()=>carrying=null)
+ async function catchUp(){
+   const turn=serial,say=[]
+   let moved=false
+   for(const o of recall()){
+     if(turn!==serial||!alive())break // 又存了别的、又读了一遍：手里的位置旧了，下一趟再补
+     const to=hits(week.days,o.from)?o.from:o.spots.findLast(k=>hits(week.days,k))
+     if(to===o.from&&Date.now()-o.at<60000)continue // 没挪成；刚写的也许还在路上，过一分钟再丢开
+     if(!to&&!week.days.some(d=>d.date===o.from.day)){settle(o);continue}
+     let told
+     try{if(await follow(o,to))moved=true;else told='gone'}catch{told=o.drop?'drop':to?'wait':o.told||'wait'}
+     if(!told||told===o.told)continue
+     keep(recall().map(y=>y.id===o.id?{...y,told}:y))
+     say.push('『'+shown(o.from.title)+'』'+TOLD[told])
+   }
+   if(!alive())return
+   if(turn!==serial)pending=true
+   if(say.length){toast(say.join('；'));redraw()}
+   if(moved)reload()
+ }
+ // 主人自己撤勾：新旧位置上的都撤
+ async function forget(s){
+   if(s.owe)await carrying
+   for(const k of s.owe?[s.owe.from,...s.owe.spots]:s.mark?[s.mark]:[])await record(k,false)
+   if(s.owe)settle(s.owe)
+   s.owe=s.mark=null
+ }
+ function save(x,to,after=true){
+   const s=stateOf(x),fresh=!s.day
+   const place=()=>to.day!==s.day||to.start!==s.start||to.end!==s.end
+   if(!s.unsure&&to.title===s.title&&to.kind===s.kind&&!place()&&!s.owe)return shutBox()
+   if(!s.unsure&&!sameKey(to,s)&&hits(week.days,placeOf(to)))return complain(clash(to))
+   write(x.row?.[2]??to.title,async()=>{
+     const done=[]
+     const step=async(name,fn)=>{
+       try{await fn()}catch(e){
+         const head=done.length?done.join('、')+'已经改好，':''
+         if(e.gone)throw Object.assign(Error(head?head+name+'没改成：这件在别处被改过了。':'它在别处被改过了，这次没有写。'),{gone:true})
+         throw Error(head+name+(e.blind?'说不准存上没有：没收到回复，也读不到最新的。再点一次会先核对，不会多出一条。':(fresh?'没存上：':'没改成：')+e.message))
+       }
+       done.push(name)
+     }
+     await recheck(s,to)
+     if(!s.day)await step('新安排',async()=>{await put(s,{op:'add',...to},to);Object.assign(s,to)})
+     if(to.title!==s.title||to.kind!==s.kind)await step(to.title!==s.title?'标题':'类别',async()=>{
+       const want={...placeOf(s),end:s.end,title:to.title,kind:to.kind}
+       if(!sameKey(want,s))owe(s,placeOf(want))
+       await put(s,{op:'update',...placeOf(s),new_title:to.title,kind:to.kind},want)
+       Object.assign(s,want)
+     })
+     if(place())await step('时间',async()=>{
+       const want={day:to.day,start:to.start,end:to.end,title:s.title,kind:s.kind}
+       if(!sameKey(want,s))owe(s,placeOf(want))
+       await put(s,{op:'move',...placeOf(s),to_day:to.day,to_start:to.start,to_end:to.end},want)
+       Object.assign(s,want)
+     })
+     // 后端按「哪天、几点、标题」记完成，安排改了它不跟着走：先补新的再撤旧的，中间断了也不会丢勾
+     if(s.owe)await step('完成记录',async()=>{
+       await carrying
+       await follow(s.owe,placeOf(s))
+       s.owe=null;s.mark=placeOf(s)
+     })
+   },fresh?'已添加':'已保存',{day:after&&to.day,item:{d:{date:to.day},row:[to.start,to.end,to.title]}})
+ }
+ function remove(x){
+   const s=stateOf(x)
+   write(x.row[2],async()=>{
+     await recheck(s)
+     if(!s.gone){
+       try{await put(s,{op:'delete',...placeOf(s)})}catch(e){
+         if(e.gone)throw Object.assign(Error('它在别处被改过了，这次没有删。'),{gone:true})
+         throw Error(e.blind?'说不准删掉没有：没收到回复，也读不到最新的。再点一次会先核对。':'没删掉：'+e.message)
+       }
+       s.gone=true
+     }
+     owe(s,null,true)
+     try{await forget(s)}catch(e){throw Error('安排已经删掉，完成记录没撤掉：'+e.message)}
+   },'已删除')
+ }
+ function mark(x,note){write(x.row[2],async()=>{
+   const s=stateOf(x)
+   if(x.done)return forget(s)
+   await record(placeOf(s),true,note)
+   if(s.owe){await carrying;await follow(s.owe,placeOf(s))}
+ },x.done?'已撤销完成':'已完成',{item:x})}
+ // 同一天、同一开始、同名的两件，后端只认得排在前面那件：先给它改个名字，两件才分得开
+ function twins(x){
+   const [a]=x.twins,s={day:x.d.date,start:a[0],title:a[2],end:a[1]||'',kind:a[3]},fixed=a[3]==='class'||shut(x.d)
+   const name=h('input',{id:'wksTwin',value:a[2]}),which=a[1]?'（'+a[0]+' – '+a[1]+'）':''
+   modal('分不清是哪一件',el('summary',shown(x.row[2])),date(x.d.date)+' '+(a[0]||'没定时间')+' 有 '+x.twins.length+' 件同名的。现在勾、改、挪、删，动的都是排在前面的那件'+which+'，所以先停在这里。',
+     fixed?'前面那件是课表来的，这里改不了名字，要到日程文件（日程.json）里改。':[h('label',{},'先给前面那件'+which+'改个名字',name),x.record&&el('sub','已经打的勾留给没改名的那件。')],h('output',{class:'wks-err',role:'alert'}),
+     !fixed&&btn('action','改名',()=>{const title=name.value.trim();if(!title||norm(title)===norm(a[2]))return complain('换一个不一样的名字。');save({row:a,at:s},{...s,title},false)}))
+ }
+ const more=(d,row)=>kit({getWeek:()=>({days:all}),weights,after(){}}).actions().more(d,row)
+ function edit(x,day0=x?.d.date??shift(base,sel),start=x?.start??840,end=x?.end??Math.min(start+60,1439)){
+   if(x?.twins)return twins(x)
+   // 打开那会儿的日期就定下来，底下重读、过零点都不换掉正在选的
+   const list=x&&!choices.some(d=>d.date===x.d.date)?[x.d,...choices]:choices.slice(),mobile=compact.matches
+   let i=list.findIndex(d=>d.date===day0)
+   if(!x&&(i<0||shut(list[i])))i=Math.max(0,list.findIndex(d=>d.date>=today&&!shut(d)))
+   const prefix=x?(mobile?'wksMs':'wksEd'):(mobile?'wksMa':'wksN')
+   const input=(name,value,type='text')=>h('input',{id:prefix+name,value,type})
+   const title=input('Title',x?.row[2]||''),time=input('Time',hm(start),'time')
+   const nextWeek=shift(monday(today),7)
+   const day=h('select',{id:prefix+'Day'},list.map((d,j)=>h('option',{value:j,selected:i===j,disabled:shut(d)&&i!==j},(d.date>=nextWeek?'下':'')+wd(d.date)+' '+date(d.date)+(shut(d)?'（还不能改）':''))))
+   const length=end-start
+   const dur=h('select',{id:prefix+'Dur'},[...new Set([15,20,30,45,60,90,120,length])].sort((a,b)=>a-b).map(m=>h('option',{value:m,selected:m===length},durText(m))))
+   const kind=h('select',{name:'kind'},cats.map(([label],j)=>j!==1&&h('option',{value:j,selected:j===(x?.cat??0)},label)))
+   const draft={dayIdx:i,time:time.value,dur:length,cat:ids[+kind.value]}
+   const note=x&&(x.done?x.record.note&&el('summary','备注：'+x.record.note):h('textarea',{placeholder:'做了什么（选填）','aria-label':'完成备注'},stateOf(x).owe?.note||''))
+   const output=h('output',{class:'wks-err',id:prefix+'Err',role:'alert'})
+   const preview=el('wks-nlpchips'),say=el('wks-nlpsay')
+   const field=(label,node)=>h('label',{},label,node)
+   let parsed
+   const created={at:{}} // 新建的：存成以前是空的，没回音时再点也知道是同一件
+   function when(){
+     if(x&&time.value===x.row[0]&&+dur.value===length&&(+day.value===i||x.row[1]>x.row[0]))
+       return {start:time.value,end:x.row[1],min:length,say:''}
+     if(x&&!x.row[1])return {start:time.value,end:'',min:length,say:''}
+     return slot(time.value,+dur.value)
+   }
+   function show(){
+     categories.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(ids[+kind.value]===b.dataset.ecat)))
+     const p=when()
+     say.textContent=p.say
+     const name=x?'':(parsed?.title??title.value).trim() // 认日期、几点会从标题里拿走字，存之前看得见剩下什么
+     preview.textContent=(name?'「'+name+'」':'')+day.selectedOptions[0]?.textContent+' '+p.start+(p.end?'–'+p.end+' · '+durText(p.min):'')+' '+cats[+kind.value][0]
+   }
+   if(!x){
+     title.id=mobile?'wksMaIn':'wksNlpIn'
+     preview.id='wksNlpChips'
+     title.placeholder='例如 明天下午3点半 阅读 30分钟'
+     title.setAttribute('autofocus','')
+     title.oninput=()=>{
+       parsed=parseQuick(title.value,list,draft)
+       day.value=parsed.dayIdx;time.value=parsed.time
+       if(![...dur.options].some(o=>+o.value===parsed.dur))dur.append(new Option(durText(parsed.dur),parsed.dur))
+       dur.value=parsed.dur;kind.value=ids.indexOf(parsed.cat)
+       output.textContent=parsed.err
+       show()
+     }
+     day.onchange=()=>draft.dayIdx=+day.value
+     time.onchange=()=>draft.time=time.value
+     dur.onchange=()=>draft.dur=+dur.value
+     kind.onchange=()=>draft.cat=ids[+kind.value]
+   }
+   const keep=btn('action wks-bpri','保存',()=>{
+     if(parsed?.on&&parsed.on!==ymd(new Date())){title.oninput();output.textContent=TURNED;return}
+     const t=parsed?.title||title.value.trim(),p=when(),d=list[day.value],cat=+kind.value
+     const err=parsed?.err||p.err||(!t||!time.value||!d?'请填标题、日期和时间。':'')
+       ||(shut(d)&&'这天的日程还没排出来，存不进去，先换一天。')
+       ||(cat===5&&category(['','',t,'life'])!==5&&'吃饭的安排，标题里要有「饭」「餐」或「吃」，不然周计划认不出来。')
+     output.textContent=err||''
+     if(err)return
+     const k=x&&cat===x.cat?x.row[3]:catToBackendKind(ids[cat],x?.row[3])
+     save(x||created,{day:d.date,start:p.start,end:p.end||'',title:t,kind:k})
+   })
+   keep.id=prefix+'Save'
+   title.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)keep.click()}
+   const done=x&&!x.meal&&log&&btn(x.done?'undo done-on':'mark action wks-bpri',x.done?'撤销完成':'标记完成',()=>mark(x,note?.value),icon('check'),x.done?'撤销完成':'标记完成')
+   if(done)done.id=prefix+'Done'
+   const categories=el('categoryChoices',cats.map(([label],j)=>j!==1&&h('button',{'data-ecat':ids[j],type:'button',onclick:()=>{kind.value=j;kind.dispatchEvent(new Event('input',{bubbles:true}))}},label)))
+   if(x&&!mobile)kind.hidden=true
+   const fields=el('panel',field('标题',title),el('pair',field('日期',day),x&&!mobile?kind:field('类别',kind)),x&&!mobile&&categories,el('pair',field('开始',time),field('时长',dur)),preview,say,keep)
+   if(x&&!x.row[1])dur.disabled=true
+   keep.hidden=!!x
+   fields.oninput=()=>{
+     keep.hidden=false
+     if(done)done.className='wks-bsec'+(x.done?' done-on':'')
+     show()
+   }
+   show()
+   const links=x?goLinks(x.row,{weights}):[]
+   if(x&&/法语/.test(x.title))links.push({href:'#/french',text:'前往法语'})
+   const extra=x&&el('detail'),lines=x&&more(x.d,x.row)
+   lines?.then(nodes=>extra.append(...nodes),()=>{})
+   // 过去的事挪到真正的明天，以后的事挪到它的后一天
+   const after=x&&shift(x.d.date<today?today:x.d.date,1),next=x&&all.find(d=>d.date===after)
+   const later=x?.d.date>today?'挪到后一天同一时间':'挪到明天同一时间'
+   modal(x?'安排详情':'新建安排',x&&el('summary',shown(x.row[2])+'，'+range(x)),
+     x?.steps.length>0&&h('ol',{},x.steps.map(s=>h('li',{},s))),x?.room&&el('room','地点 '+x.room),lines&&extra,
+     x?.locked?el('locked',x.row[3]==='class'?'课程时间由课表固定，这里不能改':'这件事只能看，不能在这里改'):fields,output,
+     done?[note,done]:x&&!x.meal&&el('sub','完成记录还没读到，先不能勾'),links.map(g=>h('a',{class:'link',href:g.href},g.text)),
+     x&&!x.locked&&[next&&!shut(next)&&x.end<1440&&btn('tomorrow',later,()=>save(x,{...stateOf(x),day:after},false)),
+     btn('delete','删除',()=>modal('删除这件安排？',x.title,h('output',{class:'wks-err',role:'alert'}),btn('action','确认删除',()=>remove(x))))])
+ }
+ function row(x){
+   const when=(x.d.date<monday(today)?'上':'')+wd(x.d.date)
+   const node=btn('entry wks-'+(compact.matches?'mschip':'spill')+(late.includes(x)?' missed':''),x.title+'，'+when+' '+range(x)+(x.done?'，已完成':late.includes(x)?'，过期没勾':''),()=>edit(x),!late.includes(x)&&icon(x.done?'check':cats[x.cat][1]),el('name',x.title),el('sub',when+' '+(x.row[0]?hm(x.start):'时间待定')))
+   node.item=x
+   return node
+ }
+ function brief(day){
+   const d=days.find(d=>d.date===day)||all.find(d=>d.date===day),list=d.shown||d.list
+   const near=n=>all.find(o=>o.date===shift(day,n)),go=(cls,label,o)=>h('button',{class:cls,type:'button',disabled:!o,onclick:()=>brief(o.date)},label)
+   const route=d.rows.filter(r=>ROUTE.test(r[2]))
+   modal(date(day)+' 当天简报',d.missing?'这天的安排还读不到。':el('summary',[d.head,d.note].filter(Boolean).map(s=>shown(s)).map(s=>/[。！？]$/.test(s)?s:s+'。').join('')),
+     sum(d.list.filter(x=>!x.meal))>=510?'这天排得满，晚上留些余地。':null,!d.missing&&'共 '+d.list.length+' 件，'+span(sum(d.list)),
+     route.length>0&&el('route',el('sub','路程与地点'),route.map(r=>el('',(r[0]||'')+' '+shown(r[2])))),
+     list.map(row),el('pair',go('before','前一天',near(-1)),go('after','后一天',near(1))))
+ }
+ function setFilter(j){filter=filter===j?-1:j;focus=false;shutBox();render()}
+ // 和旧页一样一块一块进来：日头先、各天的事按列按行错开、最后是现在这条线
+ function replay(){
+   if(matchMedia('(prefers-reduced-motion: reduce)').matches)return
+   const enter=(node,from,delay,duration)=>node.animate([{opacity:0,...from},{opacity:1,transform:'none'}],{duration,delay,fill:'backwards',easing:'cubic-bezier(.22,1,.36,1)'})
+   root.querySelectorAll('.day').forEach((n,i)=>enter(n,{transform:'translateY(-4px)'},i*20+30,260))
+   root.querySelectorAll('.column:not(.ruler),.mobileList').forEach((c,i)=>c.querySelectorAll('.event,.finish').forEach((n,j)=>enter(n,{transform:'translateY(6px) scale(.985)'},i*20+j*12+40,280)))
+   root.querySelectorAll('.now').forEach(n=>enter(n,{transform:'scaleX(0)'},140,360))
+ }
+ function stats(full=false){
+   const known=days.filter(d=>!d.missing),gaps=7-known.length
+   // 24 小时按时间区间并集算空闲，同一时段只占一次。
+   const daily=known.map(d=>{
+     const when=(word,fallback)=>{const row=d.rows.find(r=>r[0]&&r[2].startsWith(word));return row?mins(row[0]):fallback}
+     const wake=when('起床',360)
+     const bed=when('睡觉',1320),awake=i=>bed>wake?i>=wake&&i<bed:i>=wake||i<bed
+     const used=new Uint8Array(1440)
+     for(const x of d.list)used.fill(1,x.start,x.end)
+     const free=used.filter((x,i)=>!x&&awake(i)).length
+     const sleep=used.filter((x,i)=>!x&&!awake(i)).length
+     return {d,free,sleep,m:sum(d.list.filter(x=>(!x.meal||filter===5)&&valid(x)))}
+   })
+   const total=key=>daily.reduce((n,x)=>n+x[key],0),mean=key=>hours(total(key)/Math.max(1,known.length))
+   modal('这周用时',hourDial(items,filter,log),el('hourNote','每格 1 小时，粗线表示已完成。用餐不计入合计。'+(items.some(x=>x.row[0]&&!x.row[1])?'没写结束时间的按半小时算。':'')),el('stats',el('hourNote','每日从零点到午夜，每格一小时，斜纹表示还有安排未完成。'),el('pair',btn(!full?'action':'','有安排',()=>stats()),btn(full?'action':'','24 小时',()=>stats(true))),
+    daily.map(({d,m,free})=>{
+      const cells=Array.from({length:24},(_,j)=>{
+        const slots=d.list.filter(x=>x.start<(j+1)*60&&x.end>j*60&&(full||(!x.meal||filter===5)&&valid(x)))
+        return h('i',{class:slots.length?(slots.every(x=>x.done)?'filled':'planned'):'',title:hm(j*60)+' '+slots.map(x=>x.title).join('、')})
+      })
+      return el('stat',wd(d.date),el('hoursGrid',cells),el('dayHours',hours(m),full&&el('freeHours','空闲 '+hours(free))))
+    })),el('hourNote','平均每天 '+mean('m')+(gaps?'，有 '+gaps+' 天还读不到，没有算进去':'')),
+    full&&el('hourNote',known.length+' 天共 '+known.length*24+' h，每晚预计睡眠 '+mean('sleep')+'，空闲 '+hours(total('free'))+'，占 '+Math.round(total('free')/Math.max(1,known.length*1440)*100)+'%。未列作息时按 22:00 至次日 06:00 估算，扣除已安排时间。'),
+    el('hourNote','健身 '+items.filter(x=>x.cat===2).length+' 次'),filters(known.length*1440),btn('link','查看全周',()=>modal('一周安排',days.map(d=>btn('entry',wd(d.date)+'，'+(d.missing?'还读不到':d.list.length+' 件'),()=>brief(d.date))))),
+    h('button',{class:'link',type:'button',id:'wksReplay',onclick:()=>{shutBox();replay()}},'重放入场动画'))
+ }
+ // of：传了总分钟数就多写一个占比
+ function filters(of){
+   return el('filters',cats.map(([label,ic],j)=>{
+     const list=items.filter(x=>x.cat===j),plan=hours(sum(list))+(of?' · '+Math.round(sum(list)/of*100)+'%':''),done=hours(sum(list.filter(x=>x.done)))
+     const button=btn('filter'+(filter===j?' chosen':''),label+' '+(j===5?plan+'，计划用时':(log?done:'—')+' / '+plan+'，'+(log?'':'完成多少还没读到，')+'完成 / 计划'),()=>setFilter(j),icon(ic),label,' ',el('amount',j===5?h('small',{},plan):[log?done:'—',h('small',{},' / '+plan)]))
+     button.setAttribute('aria-pressed',String(filter===j))
+     return j===5?tip(button,'用餐只显示计划时长，不计入本周用时'):button
+   }))
+ }
+ const noLate=()=>log?'没有过期安排':'完成记录还没读到'
+ const lateCount=()=>'过期未勾 '+(log?late.length:'—')
+ function overdue(){modal('过期未勾',late.length>0&&el('sub','从 '+date(all[0].date)+'算起，再往前的读不到'),late.length?late.map(row):noLate())}
+ // 没跟上的完成记录：说过一次以后留在页上的小标记，点开看是哪件、备注写了什么
+ function strays(){
+   const list=loose.filter(o=>o.told)
+   return list.length>0&&btn('stray link',list.length+' 条完成记录没跟上',()=>modal('没跟上的完成记录',list.map(o=>el('strayItem',
+     el('summary',shown(o.from.title)),el('sub','打勾时是 '+date(o.from.day)+' '+(o.from.start||'没定时间')),o.note&&el('','备注：'+o.note),
+     el('',o.told==='gone'?'这件安排在别处改过或删掉了，找不到它现在在哪。完成记录和备注都还在，没有动。要算到改过的那件上，就去那件上再勾一次。':o.told==='drop'?'安排已经删了，完成记录还没撤掉，工作台好了会自动撤。':'安排已经挪了，完成记录还没写过去。记录和备注都还在，工作台好了会自动补上。'),
+     o.told==='gone'&&btn('forget action','不再提醒',()=>{settle(o);shutBox();render()})))),compact.matches?list.length+' 条没跟上':list.length+' 条完成记录没跟上',icon('go'))
+ }
+ function side(){
+   return el('side',el('k-card energy',el('heading','这周用时',btn('usage link','明细',()=>stats(),'明细',icon('go'))),
+     hourDial(items,filter,log),
+     el('legend','按类别筛选',el('sub','完成 / 计划')),filters()),
+     el('k-card backlog',el('heading',btn('late',lateCount(),overdue),btn('link','查看过期安排',overdue,icon('go'))),late.length?late.slice(0,2).map(row):el('sub',noLate()),strays()))
+ }
+ const from=420,to=1200
+ function drag(ev,track,i,x){
+   if(ev.button!==0||x?.locked||compact.matches)return
+   if(!x&&shut(days[i]))return
+   ev.stopPropagation()
+   const b=track.getBoundingClientRect(),snap=dy=>15*Math.round(dy/b.height*(to-from)/15)
+   const resize=ev.target.classList.contains('resize'),node=ev.currentTarget
+   const start=x?.start??Math.min(to-15,from+snap(ev.clientY-b.top))
+   let ghost,j=i,a=start,z,cancelled=false
+   const cancel=abortDrag=()=>{cancelled=true;ghost?.remove();node.onpointermove=null}
+   const escape=e=>{if(e.key==='Escape')cancel()}
+   window.addEventListener('keydown',escape)
+   const clean=()=>{abortDrag=null;window.removeEventListener('keydown',escape);node.onpointermove=null;node.onpointerup=null;node.onpointercancel=null}
+   try{node.setPointerCapture(ev.pointerId)}catch{/* 手指已经抬起来了：没有捕获，后面当普通点击 */}
+   node.onpointermove=e=>{
+     const dy=e.clientY-ev.clientY
+     if(!ghost&&Math.hypot(dy,e.clientX-ev.clientX)<5)return
+     if(!ghost)ghost=el('ghost')
+     const tracks=[...root.querySelectorAll('.weekTrack')]
+     if(x&&!resize){
+       const target=tracks.findIndex(t=>{const r=t.getBoundingClientRect();return e.clientX>=r.left&&e.clientX<r.right})
+       if(target!==-1)j=target
+       a=Math.min(Math.max(to-x.end+x.start,start),Math.max(from,start+snap(dy)));z=a+x.end-x.start
+     }else z=x?resized(x,dy/b.height*(to-from),snap(dy)):Math.min(to,Math.max(start+15,start+snap(dy)))
+     tracks[j].append(ghost);place(ghost,a,z);ghost.textContent=hm(a)+'–'+hm(z)
+   }
+   node.onpointerup=e=>{
+     clean()
+     const tracks=root.querySelectorAll('.weekTrack')
+     const outside=e.clientY<b.top||e.clientY>=b.bottom||e.clientX<tracks[0].getBoundingClientRect().left||e.clientX>=tracks[6].getBoundingClientRect().right
+     if(!ghost&&!cancelled&&!outside)return
+     ghost?.remove()
+     node.addEventListener('click',stopClick,{capture:true,once:true})
+     setTimeout(()=>node.removeEventListener('click',stopClick,true),0)
+     if(cancelled||outside||!ghost)return
+     if(!x)return edit(null,days[i].date,a,z)
+     if(shut(days[j]))return toast('这天的日程还没排出来，挪不过去')
+     if(resize?z===x.end:a===x.start&&j===i)return
+     if(x.twins)return edit(x)
+     if(!resize&&x.end>1440)return toast('过了零点的事不能整段拖，点开可以改时间')
+     if(writing)return toast('上一件还在保存，等它存好再拖')
+     save(x,{...stateOf(x),day:days[j].date,start:hm(a),end:resize||x.row[1]?hm(z):''},false)
+   }
+   node.onpointercancel=()=>{cancel();clean()}
+ }
+ // 超过 20:00 的事，下沿画在 20:00：往下看不见所以不改；往上拖满一刻钟才从 20:00 起缩。
+ function resized(x,raw,step){
+   if(x.end>to)return raw<=-15?Math.max(x.start+15,to+step):x.end
+   return step?Math.max(Math.min(x.end,x.start+15),Math.min(to,x.end+step)):x.end
+ }
+ function place(node,a,b){
+   node.style.top=(a-from)/(to-from)*100+'%'
+   node.style.height=(Math.min(b,to)-a)/(to-from)*100+'%'
+ }
+ function event(x,i,track,mobile=false,night=false){
+   const main=x===active,wide=i===sel,t=at(x.d.date),next=x.start>t,over=!mobile&&!night&&x.end>to,missed=late.includes(x)
+   const cls='event wks-cat-'+ids[x.cat]+(mobile?' wks-mev ':' wks-ev ')+(x.past?' past ':' ')+(night?' wks-spill ':'')+(mobile&&x.start>=to?' wks-mschip ':'')+(x.locked?'lesson':'move')+(x.done?' done':' pending')+(main?' live':'')+(x.meal?' meal':'')+(missed?' missed':'')+(over?' over':'')
+   const label=(main?(next?'下一件，':'正在做，'):'')+x.title+' '+range(x)+(x.done?' 已完成':missed?' 过期没勾':'')+(x.locked?' 只读':'')
+   const text=el('eventText',
+     main&&el('liveHead',next?'下一件':'现在 '+hm(now),el('remain',range(x))),
+     el('title',x.done&&icon('check'),h('span',{},x.short)),
+     main?el('remaining',next?'还有':'还剩',el('countdown',next?span(x.start-t):countdown()),el('shortTime',span(next?x.start-t:x.end-t))):el('time',mobile?(x.row[1]?'至 '+hm(x.end):''):wide?range(x):hm(x.start),icon(cats[x.cat][1])),
+      over&&!main&&el('until','续到 '+hm(x.end)))
+   // 名字放在看不见的一句里：格子上的字会按大小删短、倒计时每秒变，都不念；短标题不是全名里的字时先念短标题
+   text.setAttribute('aria-hidden','true')
+   const node=h('button',{class:cls+(main&&next?' upcoming':''),type:'button',onclick:()=>edit(x)},h('span',{class:'sr'},(x.title.includes(x.short)?'':x.short+'，')+label),main?card({solid:true,body:text}):[h('i',{class:'pattern'}),text],!x.locked&&!mobile&&!night&&h('i',{class:'resize',title:'拖动下沿改时长'}))
+   if(!mobile){
+     if(!night){
+       place(node,x.start,x.end)
+       node.onpointerdown=e=>drag(e,track,i,x)
+     }
+     tip(node,{title:x.title,big:range(x)})
+   }
+   node.item=x
+   return node
+ }
+ function dayHead(d,i){
+   const todayHere=d.date===today,finish=todayHere&&closing&&!compact.matches
+   const allDone=todayHere&&log&&d.shown.some(x=>!x.meal)&&!left,open=d.list.filter(todo).length
+   const text=d.missing?'还读不到':finish?closingText():allDone?'今天做完了':log?open+' 件未完成':'完成未知'
+   const short=left?left+' 件没勾':'做完了'
+   const head=btn('day wks-msd'+(sel===i?' picked':'')+(todayHere?' actual':'')+(finish?' finish':''),(todayHere?'今天':wd(d.date))+' '+ +d.date.slice(8)+'，'+(finish&&sel!==i?short:text)+'，'+(todayHere?wd(d.date)+' ':'')+date(d.date),()=>sel===i?brief(d.date):changeDay(i),
+     el('weekday',todayHere?'今天':wd(d.date)),' ',el('number',+d.date.slice(8)),' ',
+     sel===i&&el('left',text,icon('go')),
+     finish&&sel!==i?el('finishNote',short):h('i',{class:'mini'},d.list.map(x=>h('i',{class:x.done?'filled':''}))))
+   head.setAttribute('aria-pressed',String(sel===i))
+   head.dataset.date=d.date
+   const k=choices.findIndex(o=>o.date===d.date)
+   if(k>=0)head.dataset.mdi=k
+   return head
+ }
+ function board(){
+   const ticks=Array.from({length:13},(_,j)=>j+7)
+   const axis=el('axis',ticks.map(v=>el('tick',hm(v*60))))
+   const cols=days.map((d,i)=>{
+     const day=d.shown.filter(valid),list=day.filter(x=>!x.carry&&x.start>=from&&x.start<to),extra=day.filter(x=>!list.includes(x))
+     const track=el('weekTrack')
+     if(d.missing)track.append(el('noRead','还读不到'))
+     else if(i===sel&&!day.length)track.append(d.list.length?btn('noPlan','清除筛选',()=>{filter=-1;focus=false;render()}):shut(d)?el('noRead','这天还没排'):btn('noPlan','新建安排，当天没有安排',()=>edit(null,d.date),'＋ 新建安排'))
+     track.append(...list.map(x=>event(x,i,track)))
+     track.onpointerdown=e=>{if(e.target===track)drag(e,track,i)}
+     track.ondblclick=e=>{if(e.target===track)shut(d)?toast('这天的日程还没排出来，还不能加'):edit(null,d.date,from+15*Math.round(e.offsetY/track.clientHeight*52))}
+     if(d.date===today&&now>=from&&now<to){
+       const line=el('now'+(active&&active.start<=at(active.d.date)&&!active.carry?' across':''),el('stamp',hm(now)));line.style.top=(now-from)/(to-from)*100+'%';track.append(line)
+     }
+     const first=extra.find(x=>x===active)||extra.find(x=>x.start>=to&&!x.done)||extra[0],rest=extra.filter(x=>x!==first)
+     const night=el('night'+(rest.length?' multiple':''),first?event(first,i,null,false,true):d.missing?'':'—',
+       rest.length>0&&btn('link',wd(d.date)+' 早晚另有 '+rest.length+' 件',()=>modal(wd(d.date)+'，早晚',extra.map(row)),'另有 '+rest.length+' 件'))
+     return el('column wks-col'+(d.date===today?' today':'')+(i===sel?' wide':''),dayHead(d,i),track,night)
+   })
+   return el('k-card board wks-grid'+(active&&(active.carry||active.start>=to)?' lateMain':''),el('column ruler',el('axisHead',icon('plan')),axis,el('moon',icon('moon'),days.some(d=>d.shown.some(x=>x.carry||x.start<from))?'早晚':'晚上')),cols)
+ }
+ function phone(){
+   const d=days[sel],list=d.shown.filter(valid),finish=d.date===today&&closing
+   const [most,cap]=innerHeight<720?[4,4]:[6,5],full=list.length+finish>most,limit=cap-finish
+   const first=Math.max(0,Math.min(list.length-limit,list.indexOf(active)-2))
+   const view=full?list.slice(first,first+limit):list
+   const evening=list.find(x=>x.start>=to&&!x.past&&!x.done)
+   if(evening&&!view.includes(evening))view.splice(limit-1,1,evening)
+   const filtering=filter>=0||focus,category=focus?'专注安排':cats[filter]?.[0]
+   const clear=()=>{focus=false;filter=-1;render();root.querySelector('.usage').focus()}
+   const blank=d.missing?el('blank','这天的安排还读不到'):filtering&&d.list.length?el('blank','这天没有 '+category+'，其他安排 '+d.list.length+' 件',btn('noPlan','看全部',clear)):shut(d)?el('blank','这天还没排'):el('blank','当天没有安排',btn('noPlan','新建安排',()=>edit()))
+   const used='这周用时 '+(log?hours(sum(items.filter(x=>x.done))):'—')
+   const box=el('phone',el('k-card strip',days.map(dayHead)),
+    el('k-card agenda',filtering&&btn('clearFilter','只看 '+category+'，清除筛选',clear,'只看 '+category+' ×'),el('heading',date(d.date)+' '+wd(d.date),strays(),!d.missing&&btn('brief link','当天简报',()=>brief(d.date),'简报',icon('go'))),
+     el('mobileList',view.length?view.map(x=>el('mobileRow'+(x===active?' current':'')+(x.start>=to&&!x.carry?' nightRow':''),el('hour',(x.carry?'昨天 ':'')+(x.row[0]||'待定'),x===active&&el('mobileNow')),event(x,sel,null,true))):blank,
+      finish&&btn('finish',closingText()+'，看当天简报',()=>brief(d.date),card({solid:true,body:el('finishText',closingText())})),
+      full&&btn('link','查看全部 '+list.length+' 件',()=>brief(d.date)))),
+    el('foot',btn('k-card late',lateCount(),overdue,icon('inbox'),lateCount()),btn('k-card usage',used,()=>stats(),icon('radar'),used)))
+   let start
+   box.ontouchstart=e=>start=e.touches.length===1?e.touches[0]:null
+   box.ontouchend=e=>{
+     if(!start)return
+     const dx=e.changedTouches[0].clientX-start.clientX,dy=e.changedTouches[0].clientY-start.clientY
+     start=null
+     if(Math.abs(dx)>64&&Math.abs(dx)>2*Math.abs(dy))changeDay(sel-Math.sign(dx)) // 竖着划是在看，不翻天
+   }
+   return box
+ }
+ function pageTop(){
+   const mobile=compact.matches,end=shift(base,6),off=!week,prev=!hasWeek(shift(base,-7)),next=!hasWeek(shift(base,7))
+   const bad=!week?'':error?'同步断开，上次读取 '+lastRead:logError?'读不到完成记录':''
+   const status=bad?el('failure offline',btn('action',bad+'，重试',reload,icon('unlink'),bad)):(week||failed)&&btn('sync',week?'已同步，点一下重新读取':'重试',async()=>{await reload();if(!error&&!logError)toast('已同步')},icon('sync'),!mobile&&(week?'已同步':'重试'))
+   const top=topBar({lead:foldButton(),title:'周计划',note:!mobile&&date(base)+'到 '+(base.slice(0,7)===end.slice(0,7)?+end.slice(8)+' 日':date(end)),status,
+    actions:[el('nav',btn('prev','上一周'+(prev?'，还读不到':''),()=>changeDay(sel-7),'‹'),btn('today','今天',()=>{look(today);changeDay(sel)}),btn('next','下一周'+(next?'，还没排':''),()=>changeDay(sel+7),'›')),
+     btn('focus'+(focus?' chosen':''),'专注',()=>{focus=!focus;filter=-1;render()},icon('crosshair'),!mobile&&'专注'),
+     btn('create wks-planbtn wks-mplus','新建安排',()=>edit(),icon('plus'),!mobile&&'新建安排')]})
+   top.querySelector('.focus').setAttribute('aria-pressed',String(focus))
+   for(const [cls,no] of [['prev',off||prev],['next',off||next],['today',off],['focus',off],['create',off]])top.querySelector('.'+cls).disabled=no
+   return top
+ }
+ // ticking：只换下面，页头不动
+ function render(ticking=false){
+   hideTip();refresh()
+   const a=document.activeElement,keep=root.contains(a)&&place0(a),ring=keep&&a.matches(':focus-visible')
+   const mobile=compact.matches
+   const body=!week?el('k-card failure',failed?'读不到日程':'正在读日程',failed&&btn('action','重试',e=>{e.currentTarget.textContent='正在重试';reload()})):mobile?phone():el('desktop',board(),side())
+   if(week&&!mobile)body.querySelector('.wide .day').classList.add('brief')
+   if(!week)body.setAttribute('role','status')
+   root.classList.toggle('offlineMode',!!week&&(error||logError))
+   if(!ticking){const top=pageTop();topNode.replaceWith(top);topNode=top}
+   bodyNode.replaceWith(body);bodyNode=body
+   if(keep&&!root.contains(document.activeElement))refocus(keep,ring)
+   requestAnimationFrame(fit)
+   document.fonts.ready.then(fit)
+ }
+ // 找最长能放下的开头，至少留 least 个字（本来就短的留全）；放不下就回 false
+ function trim(name,text,ok,least=2){
+   const all=[...text],put=n=>{name.textContent=all.slice(0,n).join('').trimEnd()}
+   put(all.length)
+   if(ok())return true
+   let low=least,high=all.length-1
+   if(high<low)return false
+   put(low)
+   if(!ok())return false
+   while(low<high){const mid=low+high+1>>1;put(mid);if(ok())low=mid;else high=mid-1}
+   put(low)
+   return true
+ }
+ // 一块最矮 18px，刚好一行字；下面空着就撑到 28px，好点也好认
+ const LOW=18,EASY=28
+ function spread(track){
+   const nodes=[...track.querySelectorAll('.event')],scale=track.clientHeight/(to-from)
+   if(!nodes.length||!scale)return
+   lanes(nodes.map(n=>n.item),LOW/scale)
+   for(const node of nodes){
+     const x=node.item,left=x.col/x.cols,right=(x.col+1)/x.cols
+     const below=Math.min(...nodes.map(n=>n.item).filter(y=>y!==x&&y.start>=x.start&&y.col/y.cols<right-.001&&(y.col+1)/y.cols>left+.001).map(y=>(y.start-x.start)*scale))
+     node.style.left=left*100+'%'
+     node.style.width=100/x.cols+'%'
+     node.style.minHeight=Math.max(LOW,Math.min(EASY,below))+'px'
+     node.classList.toggle('split',x.cols>1)
+     node.classList.toggle('slim',node.offsetHeight<24)
+   }
+ }
+ function fit(){
+   root.querySelectorAll('.weekTrack').forEach(spread)
+   for(const node of root.querySelectorAll('.event')){
+     const title=node.querySelector('.title'),name=title.querySelector('span'),until=node.querySelector('.until'),time=node.querySelector('.time'),head=node.querySelector('.liveHead')
+     const room=node.clientHeight,width=node.clientWidth,full=node.item.short
+     if(!room)continue
+     const mobile=!!node.closest('.phone'),text=node.querySelector('.eventText')
+     const fits=()=>text.scrollHeight<=room&&name.scrollWidth<=title.clientWidth+1
+     name.textContent=full
+     title.hidden=false
+     if(until){until.hidden=true;until.end??=until.textContent.slice(-5);node.classList.remove('beside')}
+     node.classList.toggle('tight',room<40||width<74)
+     node.classList.toggle('short',room<72||width<138||title.textContent.length>=32&&room<120)
+     node.classList.toggle('tiny',room<25)
+     if(head){
+       const small=room<72||width<138,whole=()=>fits()&&text.scrollWidth<=text.clientWidth+1
+       node.classList.remove('bare')
+       if(node.matches('.upcoming')&&width>=150&&room>=46&&room<94){node.classList.add('short');head.hidden=false}
+       else{
+         head.hidden=(room<94&&node.closest('.night')===null)||width<150||node.classList.contains('short')
+         if(text.scrollHeight>room-4)head.hidden=true
+         if(text.scrollHeight>room-4)node.classList.add('short')
+       }
+       // 小块放不下就只留标题；大块先让长标题少几个字
+       if(!whole()&&(small||!trim(name,full,whole))){node.classList.add('bare');trim(name,full,whole)}
+       continue
+     }
+     time.hidden=!mobile&&(room<43||width<51)
+     time.querySelector('svg').style.display=room<62||width<74||mobile?'none':''
+     if(!mobile&&(time.scrollWidth>time.clientWidth+1||text.scrollHeight>room))time.hidden=true
+     if(!mobile&&text.scrollHeight>room)node.classList.add('tight')
+     // 放不下就留开头几个字，全名在悬停、读屏和详情里；两个字都放不下才空着
+     if(!trim(name,full,fits)&&!mobile&&text.scrollHeight>room)title.hidden=true
+     if(until){
+       const kept=name.textContent,timeOff=time.hidden,clear=[...kept].length>=Math.min(4,[...full].length)
+       until.hidden=false
+       // 先放标题下面，再试标题右边，再试短的；都放不下就让标题少几个字，但至少留四个，看得出是什么事；还不行就标题照旧、只剩虚线边
+       const put=()=>[[false,'续到'],[true,'续到'],[false,'到'],[true,'到']].some(([beside,word])=>{node.classList.toggle('beside',beside);until.textContent=word+' '+until.end;return text.scrollHeight<=room&&text.scrollWidth<=text.clientWidth&&until.scrollWidth<=until.clientWidth})
+       if(!put())time.hidden=true
+       if(!clear||!put()&&(mobile||title.hidden||!trim(name,kept,put,4)||!put())){name.textContent=kept;until.hidden=true;time.hidden=timeOff;node.classList.remove('beside')}
+     }
+   }
+   // 窄列里字截短了的，末尾淡出，看得出后面还有
+   for(const node of root.querySelectorAll('.column:not(.wide) .event'))node.classList.toggle('cut',node.querySelector('.title span').textContent!==node.item.short)
+ }
+ const observer=new ResizeObserver(()=>{if(root.querySelector('.phone,.desktop')&&compact.matches!==!!root.querySelector('.phone'))render();else fit()})
+ const back=()=>{
+   const ours=going
+   going=false
+   if(history.state?.weekPanel)return
+   // 上一个弹层退的那一步现在才到，新的已经开了：给它补一条，不关它
+   if(ours&&dialog?.open)history.pushState({...history.state,weekPanel:true},'')
+   else shutBox()
+ }
+ const keydown=e=>{
+   if(e.key==='Escape')shutBox()
+   if(!dialog?.open&&e.key?.toLowerCase()==='r'&&!e.ctrlKey&&!e.metaKey&&!e.altKey)replay()
+ }
+ observer.observe(root)
+ addEventListener('keydown',keydown)
+ addEventListener('popstate',back)
+ onLeave(()=>{
+   abortDrag?.();observer.disconnect();shutBox();clearTimeout(noticeTimer)
+   removeEventListener('keydown',keydown)
+   removeEventListener('popstate',back)
+   for(const type of ['pointerup','pointercancel','blur'])window.removeEventListener(type,release,true)
+ })
+ render()
+ live(['schedule','log'],reload)
+ every(()=>{tick();if(pending&&!held&&!writing)reload()},1000)
+ load('/api/review/weights').then(v=>{if(Array.isArray(v))weights=v.filter(w=>w?.name&&typeof w.code==='string')})
+ await reload()
+ if(alive())every(reload,60000) // 首次读完才开始计时：先登记的话，第一次重读会和首次的超时撞在一起
 }

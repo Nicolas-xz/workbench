@@ -1,5 +1,5 @@
 // 标签页开着过夜：顶栏标题下面的日期自己换天，不用切页。
-// 电脑上主页把顶栏藏了（主页自己的换天见 home_real.test.mjs），所以在周计划页上验。
+// 电脑上主页、周计划把顶栏藏了（各自的换天见 home_real、week_live），所以在复习页上验。
 // 自带静态服务和假钟（时间和 setInterval 都由测试拨），不用开测试服，也不真等。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,8 +65,8 @@ test('开着过夜：顶栏日期自己换成当天', { timeout: 120_000 }, asyn
     // 空白页真落地了才去真页面，免得读到上一个子测试留下的旧页面
     await cdp.send('Page.navigate', { url: 'about:blank' });
     await until(`location.href === 'about:blank'`, end, '空白页没切过去');
-    await cdp.send('Page.navigate', { url: `${base}/#/week` });
-    await until(`!!document.querySelector('#today-date .dt-l') && !!document.querySelector('.wks-grid > *')`, end, '周计划页没画出来');
+    await cdp.send('Page.navigate', { url: `${base}/#/review` });
+    await until(`!!document.querySelector('#today-date .dt-l') && document.body.classList.contains('settled')`, end, '复习页没画出来');
     assert.ok(await ev(`document.querySelector('#today-date .dt-l').checkVisibility()`), '顶栏日期看不见，这条会空转');
     assert.deepEqual(await ev(READ), OLD);
   };

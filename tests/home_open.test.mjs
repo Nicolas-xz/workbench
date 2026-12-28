@@ -555,7 +555,7 @@ test('快速输入：晚上、今晚、中午、凌晨、早上、下午都认�
     await until(`document.querySelector('${plus}')&&document.body.classList.contains('settled')`, '周计划');
     for (const [say, d, time, title] of WANT) {
       posts = [];
-      await ev("document.querySelector('[data-mdi=\"0\"]')?.click()"); // 手机存完会翻到那一天，默认就是那天；翻回今天
+      await ev("document.querySelector('.pg-week .k-top .today').click()"); // 存完会翻到那一天（可能在下一周），新建默认就是那天；翻回今天
       await ev(`document.querySelector('${plus}').click()`);
       await until(`document.querySelector('${box}')`);
       // 一个字一个字打：每打一个字都重认一遍，不能一遍遍往后加一天
@@ -581,8 +581,8 @@ const WEEKS = [[SIZES[0], '.wks-planbtn', '#wksNlpIn', '#wksNSave', '#wksNErr'],
 // 详情里改时间（电脑抽屉、手机弹窗）。旧安排：到 23:59 的、不是整刻钟的、跨零点的、不到 15 分钟的
 const LATE = [['20:05', '20:52', '编乙', 'flex'], ['21:00', '21:10', '编丁', 'flex'], ['22:00', '23:59', '编甲', 'flex'], ['23:00', '00:30', '编丙', 'flex']];
 const EDIT = [[SIZES[0], '.wks-spill', '.wks-drawer', '#wksEd'], [SIZES[1], '.wks-mschip', '.wks-msheet', '#wksMs']];
-const lateWeek = async size => { reset(); api['/api/week'].days = api['/api/week'].days.map(d => ({ ...d, rows: LATE })); api['/api/review/weights'].forEach(x => { x.code = 'X1'; }); api['/api/log'] = []; await open(size, { hash: '#/week' }); await until("document.querySelector('.wks-planbtn')&&document.body.classList.contains('settled')", '周计划'); };
-const openRow = async (chip, id, title) => { posts = []; await ev("document.querySelector('[data-mdi=\"0\"]')?.click()"); await ev(`[...document.querySelectorAll('${chip}')].find(x=>x.textContent.includes('${title}')).click()`); await until(`document.querySelector('${id}Save')`, '详情'); };
+const lateWeek = async (size, second = LATE) => { reset(); api['/api/week'].days = api['/api/week'].days.map((d, i) => ({ ...d, rows: i === 1 ? second : LATE })); api['/api/review/weights'].forEach(x => { x.code = 'X1'; }); api['/api/log'] = []; await open(size, { hash: '#/week' }); await until("document.querySelector('.wks-planbtn')&&document.body.classList.contains('settled')", '周计划'); };
+const openRow = async (chip, id, title) => { posts = []; await ev("document.querySelector('.pg-week .k-top .today').click();document.querySelector('.pg-week .day.picked').click()"); await ev(`[...document.querySelectorAll('${chip}')].find(x=>x.textContent.includes('${title}')).click()`); await until(`document.querySelector('${id}Save')`, '详情'); };
 const set = (sel, v) => ev(`{const i=document.querySelector('${sel}');i.value='${v}';for(const t of ['input','change'])i.dispatchEvent(new Event(t,{bubbles:true}))}`);
 const sent = async save => { await ev(`document.querySelector('${save}').click()`); await sleep(200); return posts.map(x => x[1]); };
 for (const [size, chip, , id] of EDIT) test(`周计划详情：没动时间就不改时间，旧安排的结束原样留着（${size[0]} 宽）`, { timeout: 60_000 }, async () => {
@@ -600,7 +600,7 @@ for (const [size, chip, , id] of EDIT) test(`周计划详情：没动时间就�
   assert.deepEqual(bad, []);
 });
 for (const [size, chip, box, id] of EDIT) test(`周计划详情：改了时间，最晚截到 23:59 并说明白，23:59 开始的不发（${size[0]} 宽）`, { timeout: 60_000 }, async () => {
-  await lateWeek(size);
+  await lateWeek(size, [['10:00', '11:00', '编戊', 'flex']]); // 挪去的那天不能有同名同时刻的：那种现在先拦下，不许发
   const bad = [], days = api['/api/week'].days.map(d => d.date);
   for (const [title, changes, want, cut] of [
     ['编乙', { Time: '23:30' }, [0, '23:30', '23:59'], true], ['编乙', { Time: '23:30', Dur: '20' }, [0, '23:30', '23:50'], false], ['编乙', { Time: '23:50' }, [0, '23:50', '23:59'], true], ['编乙', { Time: '20:30' }, [0, '20:30', '21:17'], false],
@@ -672,14 +672,14 @@ for (const [size, plus, box, save, err] of WEEKS) test(`周计划开着过零点
   }
 });
 
-test('周计划一直开着过零点：自己重读，换成从新的今天起的 7 天', { timeout: 60_000 }, async () => {
+test('周计划一直开着过零点：自己重读，今天那一列换成新的今天', { timeout: 60_000 }, async () => {
   reset();
   clock = 23.8;
   await open(SIZES[0], { hash: '#/week', more: FAST });
   await until("document.querySelector('.wks-planbtn')&&document.body.classList.contains('settled')", '周计划');
   weekFrom(1);
   await ev('window.__at+=12e5');
-  await until("__api.filter(x=>x[0]==='/api/week').length>1&&document.querySelector('.wks-col')?.classList.contains('today')", '第一列是新的今天');
+  await until("__api.filter(x=>x[0]==='/api/week').length>1&&document.querySelector('.wks-col.today .day')?.dataset.date==='"+later7(1)+"'", '今天那一列是新的今天');
 });
 
 local.more?.({ test, assert, SIZES, FAST, open, done, ev, until, text, reset, state: { get api() { return api; }, hang: p => { hung.add(p); }, free: () => { hung = new Set(); }, fail: p => { broken = new Set(p); } } });

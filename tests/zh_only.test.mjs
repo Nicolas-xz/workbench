@@ -54,7 +54,8 @@ for (const saved of ['fr', null]) test(`每一页都是中文界面（以前存�
   const posts = [];
   await installReadOnlyFetchGuard(br.cdp, { expectedOrigin: base, allowedFontOrigins: getAllowedFontOrigins(), onBlocked: m => posts.push(m) });
   await br.cdp.send('Emulation.setLocaleOverride', { locale: 'fr-FR' });
-  await br.cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `try{${saved ? `localStorage.setItem('wb-lang','${saved}')` : `localStorage.removeItem('wb-lang')`}}catch{};Object.defineProperty(navigator,'language',{get:()=>'fr-FR'});Object.defineProperty(navigator,'languages',{get:()=>['fr-FR','fr']})` });
+  // 钟拨到 14:30：晚上今天的事都过了，周计划在矮窗口里会收起最后一件，要找的字就不在页上
+  await br.cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{const D=Date,n=new D(),o=new D(n.getFullYear(),n.getMonth(),n.getDate(),14,30).getTime()-n.getTime();window.Date=class extends D{constructor(...a){a.length?super(...a):super(D.now()+o)}static now(){return D.now()+o}}}try{${saved ? `localStorage.setItem('wb-lang','${saved}')` : `localStorage.removeItem('wb-lang')`}}catch{};Object.defineProperty(navigator,'language',{get:()=>'fr-FR'});Object.defineProperty(navigator,'languages',{get:()=>['fr-FR','fr']})` });
   const bad = [];
   for (const [hash, zh, fr] of PAGES) {
     await br.cdp.send('Page.navigate', { url: 'about:blank' });
@@ -69,7 +70,7 @@ for (const saved of ['fr', null]) test(`每一页都是中文界面（以前存�
     if (!m.text.includes(fr)) bad.push(`${hash}：法语内容「${fr}」不见了`);
     if (m.foreign.length) bad.push(`${hash}：不是中文的界面字 ${m.foreign.slice(0, 8).join('｜')}`);
     if (hash === '#/week') { // 快速输入认得中文写法
-      const chips = await ev(`(async()=>{document.querySelector('.wks-planbtn').click();const i=document.querySelector('#wksNlpIn');i.value='周四 下午3点半 复习算法 1.5 小时';i.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,50));return document.querySelector('#wksNlpChips').textContent})()`);
+      const chips = await ev(`(async()=>{document.querySelector('.wks-planbtn').click();const i=document.querySelector('#wksNlpIn,#wksMaIn');i.value='周四 下午3点半 复习算法 1.5 小时';i.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,50));return document.querySelector('#wksNlpChips').textContent})()`);
       if (!/周四/.test(chips) || !/15:30/.test(chips) || !/1\.5 h/.test(chips)) bad.push(`#/week：快速输入认成了「${chips.trim()}」`);
     }
   }

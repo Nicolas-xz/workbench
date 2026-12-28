@@ -1,0 +1,1060 @@
+// 周计划页：数全是编的。一个浏览器跑到底，每条开头各自重开一次页面
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {rig} from './home_rig.mjs';
+
+const plus=(day,n)=>new Date(Date.parse(day)+n*864e5).toISOString().slice(0,10);
+const LONG='把阳台上的花草挨个浇一遍再顺手记下每一盆这周长了几片新叶子和要不要换个大点的花盆';
+const SIZES=[[1440,900],[1280,720],[1024,768],[390,844],[375,667]];
+const PC=SIZES[0],PHONE=SIZES[3];
+
+test('周计划接真数据',async t=>{
+ const r=await rig('week-live');
+ t.after(()=>r.close());
+ const {ev,until,cdp}=r;
+ let today,days,log,lost;
+
+ // 像后端那样真的改日程和完成记录；找不到那一行就记进 lost，最后必须是空的
+ const post=r.posts.push.bind(r.posts);
+ r.posts.push=entry=>{
+   const [path,b]=entry;
+   if(path==='/api/schedule/edit'){
+     const day=days.find(d=>d.date===b.day),i=day?.rows.findIndex(x=>x[0]===b.start&&x[2]===b.title);
+     if(b.op==='add')day.rows.push([b.start,b.end,b.title,b.kind]);
+     else if(!(i>=0))lost.push(b);
+     else if(b.op==='delete')day.rows.splice(i,1);
+     else if(b.op==='update'){day.rows[i][2]=b.new_title;day.rows[i][3]=b.kind}
+     else{const [row]=day.rows.splice(i,1);days.find(d=>d.date===b.to_day).rows.push([b.to_start,b.to_end,row[2],row[3]])}
+   }
+   if(path==='/api/log/done'){
+     const same=x=>x.day===b.day&&x.start===b.start&&x.title===b.title;
+     if(!b.done)log=log.filter(x=>!same(x));
+     else if(!log.some(same))log=[...log,{kind:'done',day:b.day,start:b.start,title:b.title,note:b.note}];
+   }
+   r.after?.(entry);
+   return post(entry);
+ };
+ // 周三，13 天，和 /api/week?back=6 给的一样；rows 写「离今天几天」→ 当天的行
+ function plan(rows={},done=[],weekday=3){
+   r.reset();r.weekday(weekday);r.after=null;
+   today=plus(r.api['/api/week'].days[0].date,weekday-1);
+   days=Array.from({length:13},(_,i)=>({date:plus(today,i-6),source:'plan',rows:structuredClone(rows[i-6]||[])}));
+   log=done.map(([n,start,title,note])=>({kind:'done',day:plus(today,n),start,title,note}));
+   lost=[];
+   r.api['/api/week']={days};
+   Object.defineProperty(r.api,'/api/log',{get:()=>log,set(){},enumerable:true,configurable:true});
+ }
+ const go=(size=PC,opts={})=>r.open(size,{hash:'#/week',...opts});
+ const J=JSON.stringify;
+ const text=(s='.pg-week')=>ev('document.querySelector('+J(s)+')?.innerText||""');
+ const count=s=>ev('document.querySelectorAll('+J(s)+').length');
+ const click=s=>ev('document.querySelector('+J(s)+').click()');
+ const find=(title,s='.event')=>'[...document.querySelectorAll('+J('.pg-week '+s)+')].find(e=>(e.querySelector(".sr")?.textContent??e.getAttribute("aria-label")).includes('+J(title)+'))';
+ const tap=(title,s)=>ev(find(title,s)+'.click()');
+ const set=(id,v)=>ev('(()=>{const e=document.getElementById('+J(id)+');e.value='+J(v)+';e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}))})()');
+ const rect=e=>ev('(()=>{const b=('+e+').getBoundingClientRect();return {x:b.left,y:b.top,w:b.width,h:b.height}})()');
+ const column=n=>'document.querySelectorAll(".weekTrack")['+n+']';
+ const mouse=(type,x,y,more)=>cdp.send('Input.dispatchMouseEvent',{type,x,y,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1,...more});
+ const key=k=>['keyDown','keyUp'].reduce((p,type)=>p.then(()=>cdp.send('Input.dispatchKeyEvent',{type,key:k,code:k,windowsVirtualKeyCode:{Escape:27,Enter:13}[k],...(k==='Enter'&&type==='keyDown'&&{text:'\r'})})),Promise.resolve());
+ // 从某件事的 (中间, 上面几像素) 拖到一个点；grip='end' 抓下沿
+ async function pull(title,to,{grip,esc,touch}={}){
+   const b=await rect(find(title,'.weekTrack .event')),x=b.x+b.w/2,y=grip?b.y+b.h-5:b.y+Math.min(12,b.h/2);
+   const [tx,ty]=to({x,y});
+   if(touch){
+     const send=(type,px,py)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x:px,y:py}]});
+     await send('touchStart',x,y);for(const k of [.3,.6,1])await send('touchMove',x+(tx-x)*k,y+(ty-y)*k);
+     return send('touchEnd');
+   }
+   await mouse('mouseMoved',x,y,{buttons:0});await mouse('mousePressed',x,y);
+   for(const k of [.3,.6,1])await mouse('mouseMoved',x+(tx-x)*k,y+(ty-y)*k);
+   if(esc)await key('Escape');
+   await mouse('mouseReleased',tx,ty);
+ }
+ const perMin=async()=>(await rect(column(2))).h/780;
+ const edits=()=>r.posts.filter(([p])=>p==='/api/schedule/edit').map(([,b])=>b);
+ const logs=()=>r.posts.filter(([p])=>p==='/api/log/done').map(([,b])=>b);
+ const saved=async(n,what)=>{for(const end=Date.now()+5000;Date.now()<end&&r.posts.length<n;)await new Promise(k=>setTimeout(k,25));await until('!document.querySelector(".pg-week[aria-busy]")');assert.equal(r.posts.length,n,what+'：'+J(r.posts))};
+ const DAY=[['09:00','10:00','写周报','flex'],['14:00','15:00','整理照片','proj'],['16:00','17:00','修自行车','flex']];
+ const MIXED={'-1':[['19:00','21:00',LONG,'must'],['05:00','05:30','早起','must'],['10:00','11:00','固定课程','class']],
+   '-2':[['11:00','11:15',LONG,'flex'],['11:00','11:15','两件同时的短事','must'],['23:00','00:30','跨夜整理','must']],
+   0:[...DAY,['12:00','12:40','午饭','life'],['19:30','21:00','拼模型','flex'],['23:00','23:59','睡前收拾','must']],
+   1:[['','',"没定时间的事",'flex'],['08:00','08:15','短事一','must']]};
+
+ await t.test('首次读不到有重试；断线留着旧数据并写明是什么时候的，恢复后消失',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报']]);
+   r.broken.add('/api/week');
+   await go();
+   assert.match(await text(),/读不到日程/);
+   const head=()=>ev('["h1",".sync"].map(s=>document.querySelector(".pg-week .k-top "+s)?.checkVisibility()??false)');
+   assert.deepEqual(await head(),[true,true],'读不到时标题和重试还在');
+   r.broken.add('/api/log');
+   await go(PHONE);
+   assert.match(await text(),/读不到日程/);
+   assert.deepEqual(await head(),[true,true],'手机上也在，完成记录一起读不到也一样');
+   await go();
+   r.broken.clear();
+   await click('.pg-week .failure button');
+   await until('document.querySelector(".live")');
+   r.broken.add('/api/week');
+   await click('.pg-week .sync');
+   await until('/同步断开，上次读取 \\d\\d-\\d\\d 14:30/.test(document.querySelector(".pg-week").innerText)');
+   assert.match(await text('.board'),/修自行车/);
+   r.broken.clear();
+   await click('.pg-week .offline button');
+   await until('/已同步/.test(document.querySelector(".k-app .k-top").innerText)&&!document.querySelector(".offline")');
+ });
+
+ await t.test('只有完成记录读不到：不说做完，也不说过期',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报']]);
+   r.broken.add('/api/log');
+   await go();
+   assert.match(await text(),/读不到完成记录/);
+   assert.match(await text('.backlog'),/过期未勾 —/);
+   assert.equal(await count('.event.missed'),0);
+   await tap('写周报');
+   assert.equal(await count('#wksEdDone'),0);
+   assert.match(await text('dialog.pg-week'),/完成记录还没读到/);
+ });
+
+ await t.test('五种尺寸：一张主卡，不横滚、不切字、不超出一屏、没有报错',async()=>{
+   plan(MIXED,[[0,'09:00','写周报']]);
+   for(const size of SIZES){
+     await go(size);
+     assert.deepEqual(await ev('__errs'),[],size.join());
+     assert.equal(await count('.pg-week .live,.pg-week .finish'),1,size.join());
+     assert.equal(await ev('document.documentElement.scrollWidth<=innerWidth&&document.querySelector(".pg-week").getBoundingClientRect().bottom<=innerHeight+1'),true,size.join());
+     assert.equal((await text()).includes('…'),false);
+     // 露出来的字都在自己的块里
+     assert.deepEqual(await ev(`[...document.querySelectorAll('.pg-week .event')].flatMap(e=>{const b=e.getBoundingClientRect();return [...e.querySelectorAll('.title span,.time,.until,.countdown,.shortTime')].filter(n=>n.offsetWidth&&n.checkVisibility()).filter(n=>{const c=n.getBoundingClientRect();return c.bottom>b.bottom+1.5||c.top<b.top-1.5||c.right>b.right+1.5}).map(n=>e.getAttribute('aria-label')+' / '+n.className+n.textContent)})`),[],size.join());
+     // 页头几块不互相压
+     assert.deepEqual(await ev(`(()=>{const n=[...document.querySelectorAll('.pg-week .k-top :is(h1,p,button)')].filter(e=>e.offsetWidth).map(e=>[e.textContent||e.getAttribute('aria-label'),e.getBoundingClientRect()]);return n.flatMap(([a,x],i)=>n.slice(i+1).filter(([,y])=>x.right>y.left+1&&y.right>x.left+1&&x.bottom>y.top+1&&y.bottom>x.top+1).map(([b])=>a+' × '+b)).concat(n.filter(([,x])=>x.right>innerWidth||x.left<0).map(([a])=>a+' 出屏'))})()`),[],size.join());
+     if(size[0]<821)assert.deepEqual(await ev('[...document.querySelectorAll(".pg-week button")].filter(b=>b.offsetWidth&&(b.offsetWidth<44||b.offsetHeight<44)).map(b=>b.className)'),[]);
+     else{
+       assert.deepEqual(await ev('[...document.querySelectorAll(".split .title")].map(e=>!e.hidden&&[...e.textContent.trim()].length>=2)'),[true,true],size.join());
+       assert.match(await text('.over'),/21:00/);
+     }
+   }
+ });
+
+ await t.test('没有时间的、6 点前的、跨夜的都找得到',async()=>{
+   plan(MIXED);
+   await go();
+   const labels=await ev('[...document.querySelectorAll(".board .sr,.board [aria-label]")].map(e=>e.getAttribute("aria-label")??e.textContent).join("\\n")');
+   for(const s of ['早起','跨夜整理','没定时间的事','睡前收拾'])assert.ok(labels.includes(s),s);
+   assert.match(labels,/跨夜整理 23:00 – 次日 00:30/);
+ });
+
+ await t.test('开着跨过时间点：主卡自己换，后面没有事了写做完或几件没勾',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报']]);
+   await go(PC,{hour:14.99});
+   assert.match(await text('.live'),/整理照片/);
+   await ev('__at+=6e4');
+   await until('/^下一件，修自行车/.test(document.querySelector(".live .sr")?.textContent)');
+   assert.equal(await count('.event.missed'),1);
+   await ev('__at+=36e5*2.1');
+   await until('document.querySelector(".finish")');
+   assert.match(await text('.finish'),/还有 2 件没勾/);
+   assert.equal(await count('.live'),0);
+   plan({0:DAY},DAY.map(x=>[0,x[0],x[2]]));
+   for(const size of [PC,PHONE]){
+     await go(size,{hour:18});
+     assert.match(await text('.finish'),/今天做完了/);
+     assert.equal(await count('.live,.finish'),1);
+   }
+ });
+
+ await t.test('开着过零点：今天换到新的一天，跨夜的事仍是主卡，剩的是到今天结束的时间',async()=>{
+   plan({0:[['23:00','00:30','跨夜整理','must']],1:[['09:00','10:00','新一天的事','flex']]});
+   await go(PC,{hour:23.99});
+   assert.match(await text('.live'),/跨夜整理/);
+   await ev('__at+=6e5');
+   await until('document.querySelector(".today .day").dataset.date==='+J(plus(today,1)));
+   assert.match(await text('.live'),/跨夜整理/);
+   assert.match(await ev('document.querySelector(".live .sr").textContent'),/昨天 23:00 – 今天 00:30/);
+   const left=await ev('document.querySelector(".live .countdown").textContent');
+   assert.match(left,/^0?0:2\d:\d\d$/,left);
+   assert.deepEqual(await ev('__errs'),[]);
+ });
+
+ await t.test('慢回来的旧数据不盖掉刚存的',async()=>{
+   plan({0:DAY});
+   await go();
+   await ev(`(()=>{const f=fetch;let first=true;fetch=async(a,o)=>{const x=await f(a,o);if(first&&String(a.url||a).includes('/api/week')){first=false;await new Promise(k=>__free=k)}return x}})()`);
+   await click('.pg-week .sync');
+   await until('window.__free');
+   const m=await perMin();
+   await pull('修自行车',p=>[p.x,p.y+30*m]);
+   await until(find('修自行车 16:30'));
+   await ev('__free();new Promise(k=>setTimeout(k,400))');
+   assert.equal(await ev('!!'+find('修自行车 16:30')),true,'旧的 16:00 又盖回来了');
+ });
+
+ await t.test('空的一天能新建；还没排的天和课表来的天不假装能改',async()=>{
+   plan();
+   await go();
+   assert.match(await text('.wide'),/新建安排/);
+   await click('.wide .noPlan');
+   await set('wksNlpIn','浇花');await click('#wksNSave');
+   await saved(1,'新建');
+   assert.equal(edits()[0].day,today);
+   await until(find('浇花'));
+   plan({0:[['14:00','15:00','编的一节课','class']],1:[['10:00','11:00','编的另一件','flex']]});
+   days[6].source='timetable';days[7].source='timetable';days[8].source=null;
+   await go();
+   await tap('编的一节课');
+   assert.match(await text('dialog.pg-week'),/课程时间由课表固定/);
+   assert.equal(await count('dialog.pg-week :is(#wksEdSave,.delete,.tomorrow)'),0);
+   await key('Escape');await until('!document.querySelector("dialog.pg-week")');
+   await tap('编的另一件');
+   assert.match(await text('dialog.pg-week'),/只能看/);
+   await key('Escape');await until('!document.querySelector("dialog.pg-week")');
+   await ev('document.querySelectorAll(".pg-week .day")[4].click()');
+   assert.match(await text('.wide'),/这天还没排/);
+   assert.equal(await count('.wide .noPlan'),0);
+ });
+
+ await t.test('已完成的改标题又改时间：完成记录带着备注跟过去，旧的撤掉',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
+   await go();
+   await tap('写周报');
+   await set('wksEdTitle','写月报');await set('wksEdTime','10:00');await click('#wksEdSave');
+   await saved(4,'标题、时间、补记录、撤记录');
+   assert.deepEqual(edits().map(b=>b.op),['update','move']);
+   assert.deepEqual(log,[{kind:'done',day:today,start:'10:00',title:'写月报',note:'写了两页'}]);
+   await until(find('写月报')+'?.classList.contains("done")');
+   assert.deepEqual(lost,[]);
+ });
+
+ await t.test('只成了一半：说清哪步成了，再点只做剩下的',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
+   await go();
+   await tap('写周报');
+   await set('wksEdTitle','写月报');await set('wksEdTime','10:00');
+   r.after=([,b])=>{if(b.op==='update')r.why['/api/schedule/edit']='编的拒绝'};
+   await click('#wksEdSave');
+   await until('/标题已经改好，时间没改成：.*编的拒绝/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   assert.equal(r.posts.length,1);
+   r.after=null;r.why={'/api/log/done':'编的第二次拒绝'};
+   await click('#wksEdSave');
+   await until('/时间已经改好，完成记录没改成：.*编的第二次拒绝/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   r.why={};
+   await click('#wksEdSave');
+   await saved(4,'三次点下来每步只成一次');
+   assert.deepEqual(log.map(x=>[x.start,x.title,x.note]),[['10:00','写月报','写了两页']]);
+   assert.deepEqual(lost,[]);
+ });
+
+ await t.test('连点保存、完成、确认删除都只算一次；删完成的事连记录一起撤',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报']]);
+   await go();
+   const twice=s=>ev('(()=>{const b=document.querySelector('+J(s)+');b.click();b.click()})()');
+   await tap('修自行车');await set('wksEdTitle','修好自行车');await twice('#wksEdSave');
+   await saved(1,'保存');
+   await until('!document.querySelector("dialog.pg-week")&&'+find('修好自行车'));
+   await tap('整理照片');await twice('#wksEdDone');
+   await saved(2,'完成');
+   await until('!document.querySelector("dialog.pg-week")&&'+find('整理照片')+'.classList.contains("done")');
+   await tap('写周报');await click('dialog.pg-week .delete');await twice('dialog.pg-week .action');
+   await saved(4,'删除和撤记录');
+   assert.deepEqual(log.map(x=>x.title),['整理照片']);
+   assert.deepEqual(lost,[]);
+ });
+
+ await t.test('完成、挪时间、撤销搭着做，数字一起变回来',async()=>{
+   plan({0:DAY});
+   await go();
+   const number=()=>text('.energy .k-num'),before=await number();
+   await tap('整理照片');await click('#wksEdDone');await saved(1,'完成');
+   await until('document.querySelector(".energy .k-num").innerText!=='+J(before));
+   await tap('整理照片');await set('wksEdTime','14:15');await click('#wksEdSave');await saved(4,'挪时间并带走记录');
+   await until(find('整理照片 14:15')+'?.classList.contains("done")');
+   await tap('整理照片');await click('#wksEdDone');await saved(5,'撤销');
+   await until('document.querySelector(".energy .k-num").innerText==='+J(before));
+   assert.deepEqual(log,[]);
+   assert.deepEqual(lost,[]);
+ });
+
+ await t.test('鼠标拖动：同天挪、拉长、跨天、跨 20:00；没跨天不动日期',async()=>{
+   plan({0:[...DAY,['19:00','21:00','拼模型','flex']]});
+   await go();
+   const m=await perMin();
+   await pull('修自行车',p=>[p.x,p.y+30*m]);
+   await saved(1,'挪半小时');
+   assert.deepEqual(edits().at(-1),{op:'move',day:today,start:'16:00',title:'修自行车',to_day:today,to_start:'16:30',to_end:'17:30'});
+   await until(find('修自行车 16:30'));
+   await pull('修自行车',p=>[p.x,p.y+30*m],{grip:'end'});
+   await saved(2,'拉长');
+   assert.deepEqual([edits().at(-1).to_start,edits().at(-1).to_end],['16:30','18:00']);
+   await until(find('修自行车 16:30 – 18:00'));
+   const next=await rect(column(3));
+   await pull('修自行车',p=>[next.x+next.w/2,p.y]);
+   await saved(3,'跨天');
+   assert.deepEqual([edits().at(-1).to_day,edits().at(-1).to_start,edits().at(-1).to_end],[plus(today,1),'16:30','18:00']);
+   assert.equal(await ev('document.querySelector(".wide .day").dataset.date'),today,'拖走以后还看着今天');
+   await until(column(3)+'.innerText.includes("修自行车")');
+   await pull('拼模型',p=>[p.x,p.y-60*m]);
+   await saved(4,'跨 20:00 的往上挪');
+   assert.deepEqual([edits().at(-1).to_start,edits().at(-1).to_end],['18:00','20:00']);
+   assert.deepEqual(lost,[]);
+ });
+
+ await t.test('刚存完、还在重读就接着拖下一件：不丢，松手后画面补上；还没存好就拖会说一声',async()=>{
+   plan({0:DAY});
+   await go();
+   const m=await perMin();
+   await ev(`(()=>{const f=fetch;const hold=['/api/schedule/edit','/api/week'];fetch=async(a,o)=>{const x=await f(a,o);if(hold[0]&&String(a.url||a).includes(hold[0])){hold.shift();await new Promise(k=>__free=k)}return x}})()`);
+   await pull('修自行车',p=>[p.x,p.y+30*m]);
+   await until('window.__free');
+   await pull('写周报',p=>[p.x,p.y+60*m]);
+   assert.match(await text('.notice'),/上一件还在保存/);
+   await ev('(()=>{const f=__free;__free=null;f()})()');
+   await until('window.__free');
+   assert.equal(r.posts.length,1,'还在保存时拖的那次没有写');
+   const b=await rect(find('写周报','.weekTrack .event')),x=b.x+b.w/2,y=b.y+12;
+   await mouse('mouseMoved',x,y,{buttons:0});await mouse('mousePressed',x,y);await mouse('mouseMoved',x,y+30*m);
+   await ev('__free();new Promise(k=>setTimeout(k,300))');
+   await mouse('mouseMoved',x,y+60*m);await mouse('mouseReleased',x,y+60*m);
+   await saved(2,'第二件');
+   assert.deepEqual([edits().at(-1).title,edits().at(-1).to_start],['写周报','10:00']);
+   await until(find('写周报 10:00')+'&&'+find('修自行车 16:30'));
+   assert.deepEqual(lost,[]);
+ });
+
+ await t.test('拖出边界、按 Esc、只点一下都不写；存不上就退回原位并说清',async()=>{
+   plan({0:DAY});
+   await go();
+   const m=await perMin(),board=await rect(column(2));
+   await pull('修自行车',p=>[p.x,board.y-40]);
+   await pull('修自行车',p=>[p.x,p.y+60*m],{esc:true});
+   await ev('new Promise(k=>setTimeout(k,200))');
+   assert.equal(r.posts.length,0);
+   assert.equal(await count('.pg-week .ghost,dialog.pg-week'),0);
+   r.why={'/api/schedule/edit':'编的拒绝'};
+   await pull('修自行车',p=>[p.x,p.y+60*m]);
+   await until('/时间没改成：编的拒绝/.test(document.querySelector("dialog.pg-week")?.innerText)');
+   assert.ok(await ev('!!'+find('修自行车 16:00 – 17:00')),'退回原位');
+   r.why={};
+   await click('dialog.pg-week .action');
+   await saved(1,'重试');
+   await until(find('修自行车 17:00 – 18:00'));
+ });
+
+ await t.test('触屏拖动也能改时间',async()=>{
+   plan({0:DAY});
+   await go([1024,768]);
+   await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+   const m=await perMin();
+   await pull('修自行车',p=>[p.x,p.y+45*m],{touch:true});
+   await saved(1,'手指拖');
+   assert.deepEqual([edits()[0].to_start,edits()[0].to_end],['16:45','17:45']);
+   await until(find('修自行车 16:45'));
+ });
+
+ await t.test('读屏：名字说全，结果念得出来，键盘走得通，焦点回原处',async()=>{
+   plan(MIXED,[[0,'09:00','写周报']]);
+   await go();
+   const {nodes}=await cdp.send('Accessibility.getFullAXTree');
+   const names=nodes.filter(n=>!n.ignored&&n.role?.value==='button').map(n=>n.name?.value||'');
+   assert.ok(names.every(Boolean),'每个按钮都有名字');
+   for(const s of [LONG,'写周报 09:00 – 10:00 已完成','正在做，整理照片','修自行车 16:00 – 17:00'])assert.ok(names.some(n=>n.includes(s)),s);
+   assert.ok(names.some(n=>new RegExp('^今天 '+ +today.slice(8)+'，\\d 件未完成，周三 '+ +today.slice(5,7)+' 月').test(n)),'日头');
+   // 看得见的标题（会删短）都在名字里，照着屏上的字说得出是哪一块
+   assert.deepEqual(await ev('[...document.querySelectorAll(".pg-week .event")].filter(e=>!e.querySelector(".sr").textContent.includes(e.querySelector(".title span").textContent)).map(e=>e.innerText)'),[]);
+   assert.ok(nodes.some(n=>!n.ignored&&n.role?.value==='heading'&&n.name?.value==='周计划'));
+   await ev(find('修自行车')+'.focus()');
+   await key('Enter');await until('document.querySelector("dialog.pg-week[open]")');
+   assert.equal(await ev('document.querySelector("dialog.pg-week").contains(document.activeElement)'),true);
+   await key('Escape');await until('!document.querySelector("dialog.pg-week")');
+   assert.match(await ev('document.activeElement.querySelector(".sr")?.textContent'),/修自行车/);
+   await tap('修自行车');await click('#wksEdDone');
+   await until('document.querySelector(".pg-week [role=status].notice").textContent==="已完成"');
+   assert.match(await ev('document.activeElement.querySelector(".sr")?.textContent'),/修自行车.*已完成/);
+ });
+
+ await t.test('后退和切页都关掉弹层，不留东西',async()=>{
+   plan({0:DAY});
+   await go();
+   await tap('修自行车');
+   await ev('history.back()');
+   await until('!document.querySelector("dialog.pg-week")');
+   assert.equal(await ev('location.hash'),'#/week');
+   await tap('修自行车');
+   await ev('location.hash="#/learn"');
+   await until('!document.querySelector("dialog.pg-week")&&!document.querySelector(".pg-week")');
+   assert.deepEqual(await ev('__errs'),[]);
+ });
+
+ await t.test('带日期的旧链接直接看那天；读不到的说一声',async()=>{
+   plan({'-2':[['10:00','11:00','周一的事','flex']]});
+   for(const q of ['#/calendar?day=','#/week?date=']){
+     await go(PC,{hash:q+plus(today,-2)});
+     assert.equal(await ev('document.querySelector(".wide .day").dataset.date'),plus(today,-2));
+   }
+   await go(PC,{hash:'#/week?day='+plus(today,-60)});
+   assert.equal(await ev('document.querySelector(".wide .day").dataset.date'),today);
+   assert.match(await text('.notice'),/还读不到/);
+ });
+
+ await t.test('翻周：读得到的能看，读不到的写明，到头的按钮按不动',async()=>{
+   plan({'-6':[['10:00','11:00','上周四的事','flex']],6:[['10:00','11:00','下周二的事','flex']]});
+   for(const size of [PC,PHONE]){
+     await go(size);
+     await click('.pg-week .next');
+     await until('document.querySelector(".pg-week .next").disabled');
+     assert.equal(await count('.pg-week .day'),7);
+     assert.match(await ev('document.querySelectorAll(".pg-week .day")[6].getAttribute("aria-label")'),/还读不到/);
+     await click('.pg-week .today');await click('.pg-week .prev');
+     await until('document.querySelector(".pg-week .prev").disabled');
+     assert.equal(await ev('document.querySelector(".day.picked").dataset.date'),plus(today,-6),'停在那周读得到的第一天');
+   }
+ });
+
+ await t.test('筛选、专注、用时明细、简报：数字和件数对得上',async()=>{
+   plan({0:[['06:00','','起床','life'],['13:30','14:00','出门坐 12 路公交','life'],...DAY,['22:00','','睡觉','life']],1:[['10:00','11:00','明天的事','flex']]},[[0,'09:00','写周报']]);
+   await go();
+   const names=()=>ev('[...document.querySelectorAll(".wide .weekTrack .event .title span")].map(e=>e.textContent)');
+   const pick=label=>ev('[...document.querySelectorAll(".energy .filter")].find(b=>b.textContent.includes('+J(label)+')).click()');
+   assert.match(await text('.energy'),/1 h\s*完成 \/ 4 h/);
+   await pick('私事');
+   assert.deepEqual(await names(),['写周报','修自行车']);
+   await pick('私事');
+   assert.equal((await names()).length,3);
+   await click('.pg-week .focus');
+   assert.deepEqual(await names(),['整理照片']);
+   await click('.pg-week .focus');
+   await click('.energy .usage');
+   assert.match(await text('dialog.pg-week'),/平均每天 0\.6 h/);
+   assert.match(await text('dialog.pg-week .filters'),/1 h\s*\/ 3 h · 2%/,'私事 3 小时占一周 168 小时的 2%');
+   await ev('[...document.querySelectorAll("dialog.pg-week button")].find(b=>b.textContent==="24 小时").click()');
+   assert.match(await text('dialog.pg-week'),/7 天共 168 h，每晚预计睡眠 8 h，空闲 108 h，占 64%/);
+   await key('Escape');
+   await click('.wide .day');
+   assert.match(await text('dialog.pg-week'),/共 3 件[^]*路程与地点[^]*12 路公交/);
+   await click('dialog.pg-week .after');
+   assert.match(await text('dialog.pg-week'),/共 1 件[^]*明天的事/);
+   await click('dialog.pg-week .before');
+   assert.match(await text('dialog.pg-week'),/写周报/);
+ });
+
+ await t.test('挪到明天、空格拖选、双击、手机左右滑',async()=>{
+   plan({0:DAY});
+   await go();
+   await tap('修自行车');await click('dialog.pg-week .tomorrow');
+   await saved(1,'挪到明天');
+   assert.deepEqual([edits()[0].to_day,edits()[0].to_start,edits()[0].to_end],[plus(today,1),'16:00','17:00']);
+   const m=await perMin(),b=await rect(column(4)),x=b.x+b.w/2,y=t=>b.y+(t-420)*m;
+   const form=()=>ev('["Time","Dur","Day"].map(k=>{const e=document.getElementById("wksN"+k);return k==="Day"?e.selectedOptions[0].textContent:e.value})');
+   await mouse('mousePressed',x,y(600));for(const k of [630,660,690])await mouse('mouseMoved',x,y(k));await mouse('mouseReleased',x,y(690));
+   await until('document.getElementById("wksNTime")');
+   const [time,dur,day]=await form();
+   assert.deepEqual([time,dur],['10:00','90']);assert.match(day,/周五/);
+   await key('Escape');await until('!document.querySelector("dialog.pg-week")');
+   for(const clickCount of [1,2]){await mouse('mousePressed',x,y(780),{clickCount});await mouse('mouseReleased',x,y(780),{clickCount})}
+   await until('document.getElementById("wksNTime")');
+   assert.equal((await form())[0],'13:00');
+   assert.equal(r.posts.length,1,'没点保存就不写');
+   await go(PHONE);
+   const swipe=async(from,to)=>{const at=x=>[{x,y:400}];await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:at(from)});for(const k of [.5,1])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:at(from+(to-from)*k)});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})};
+   await swipe(320,120);
+   await until('document.querySelector(".day.picked").dataset.date==='+J(plus(today,1)));
+   await swipe(120,320);
+   await until('document.querySelector(".day.picked").dataset.date==='+J(today));
+ });
+
+ // ---- 返工 1：回包丢了、别处改过、没人认领的勾 ----
+ // 往后几次写接口怎么坏：ok 照常；lost 写进去了但回包丢了；drop 根本没送到；hold 写完等 __free() 才回；409 别处改过
+ const fault=(path,...how)=>ev(`(()=>{const f=fetch,how=${J(how)};fetch=async(a,o)=>{
+   if(o?.method!=='POST'||!String(a.url||a).includes(${J(path)})||!how.length)return f(a,o);
+   const k=how.shift();
+   if(k===409)return new Response(JSON.stringify({detail:'日程刚被改过，请刷新后再试'}),{status:409});
+   if(k==='drop')throw TypeError('编的：没送到');
+   if(k==='holddrop'){await new Promise(r=>__free=r);throw TypeError('编的：没送到')}
+   const x=await f(a,o);
+   if(k==='hold')await new Promise(r=>__free=r);
+   if(k==='lost')throw TypeError('编的：回包丢了');
+   return x}})()`);
+ const EDIT='/api/schedule/edit',DONE='/api/log/done';
+ const rowsOf=(n=0)=>days.find(d=>d.date===plus(today,n)).rows.map(x=>x.slice(0,3).join(' '));
+ const box=()=>text('dialog.pg-week'),shut=async()=>{await key('Escape');await until('!document.querySelector("dialog.pg-week")')};
+ const idle=()=>until('!document.querySelector(".pg-week[aria-busy]")');
+ const rest=(ms=400)=>new Promise(k=>setTimeout(k,ms));
+
+ await t.test('写成了但回包丢了：新建只有一条，改名挪时间带勾走完，删除和勾都算成',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
+   await go();
+   await fault(EDIT,'lost');
+   await click('.pg-week .create');await set('wksNlpIn','18:00 看书');await click('#wksNSave');
+   await idle();await until('!document.querySelector("dialog.pg-week")&&'+find('看书'));
+   assert.deepEqual(rowsOf().filter(x=>x.includes('看书')),['18:00 19:00 看书']);
+   await go();
+   await fault(EDIT,'lost','lost');await fault(DONE,'lost','lost');
+   await tap('写周报');await set('wksEdTitle','写月报');await set('wksEdTime','10:00');await click('#wksEdSave');
+   await idle();await until('!document.querySelector("dialog.pg-week")&&'+find('写月报 10:00')+'.classList.contains("done")');
+   assert.deepEqual(log.map(x=>[x.start,x.title,x.note]),[['10:00','写月报','写了两页']]);
+   await go();
+   await fault(EDIT,'lost');await fault(DONE,'lost','lost');
+   await tap('写月报');await click('dialog.pg-week .delete');await click('dialog.pg-week .action');
+   await idle();await until('!document.querySelector("dialog.pg-week")&&!'+find('写月报'));
+   assert.deepEqual(log,[]);
+   await tap('整理照片');await click('#wksEdDone');
+   await idle();await until('!document.querySelector("dialog.pg-week")&&'+find('整理照片')+'.classList.contains("done")');
+   assert.deepEqual(lost,[]);
+ });
+
+ await t.test('确实没写：说没存上、能重试，再点只有一条',async()=>{
+   plan({0:DAY});
+   await go();
+   await fault(EDIT,'drop');
+   await click('.pg-week .create');await set('wksNlpIn','18:00 看书');await click('#wksNSave');
+   await until('/没存上.*可以重试/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   assert.equal(rowsOf().length,3);
+   await idle();await click('#wksNSave');
+   await until('!document.querySelector("dialog.pg-week")&&'+find('看书'));
+   assert.equal(rowsOf().filter(x=>x.includes('看书')).length,1);
+ });
+
+ await t.test('没回音又读不到：不假装知道；再点先核对，不多一条，改过的字也跟上',async()=>{
+   plan({0:DAY});
+   await go();
+   await fault(EDIT,'lost');r.broken.add('/api/week');
+   await click('.pg-week .create');await set('wksNlpIn','18:00 看书');await click('#wksNSave');
+   await until('/说不准存上没有/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   await idle();await click('#wksNSave');
+   await until('/还是读不到最新的日程/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   assert.equal(r.posts.length,1,'读不到时不写');
+   r.broken.clear();await idle();
+   await set('wksNlpIn','18:00 看两本书');await click('#wksNSave');
+   await until('!document.querySelector("dialog.pg-week")&&'+find('看两本书'));
+   assert.deepEqual(rowsOf().filter(x=>x.includes('书')),['18:00 19:00 看两本书']);
+   assert.deepEqual(edits().map(b=>b.op),['add','update']);
+ });
+
+ await t.test('别处已经挪走：说已经被改过、给最新的，不叫人重试，没动日程',async()=>{
+   for(const act of ['save','delete']){
+     plan({0:DAY},[[0,'16:00','修自行车']]);
+     await go();
+     await tap('修自行车');
+     days[6].rows[2]=['17:30','18:30','修自行车','flex'];
+     await fault(EDIT,409);
+     if(act==='save'){await set('wksEdTime','15:30');await click('#wksEdSave')}
+     else{await click('dialog.pg-week .delete');await click('dialog.pg-week .action')}
+     await until('/已经被改过/.test(document.querySelector("dialog.pg-week")?.innerText)');
+     assert.doesNotMatch(await box(),/重试|刷新/,act);
+     assert.match(await box(),/修自行车[^]*17:30/,act);
+     assert.ok(rowsOf().includes('17:30 18:30 修自行车'));
+     await tap('修自行车','.entry').catch(()=>ev('document.querySelector("dialog.pg-week .entry").click()'));
+     await until('document.getElementById("wksEdTime")?.value==="17:30"');
+     await shut();await rest();
+     assert.equal(r.posts.length,0,act+'：没有写日程，也没去动别人的勾');
+   }
+ });
+
+ await t.test('挪好了、完成记录没跟上就关弹层：勾自己跟过去；关掉页面再开也会补',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
+   await go();
+   await fault(DONE,'drop');
+   await tap('写周报');await set('wksEdTime','10:00');await click('#wksEdSave');
+   await until('/时间已经改好，完成记录没改成/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   await idle();await shut();
+   await until(find('写周报 10:00')+'?.classList.contains("done")');
+   await rest();
+   assert.deepEqual(log.map(x=>[x.start,x.title,x.note]),[['10:00','写周报','写了两页']]);
+   plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
+   await go();
+   await fault(DONE,'drop','drop','drop','drop');
+   await tap('写周报');await set('wksEdTime','10:00');await click('#wksEdSave');
+   await until('/完成记录没改成/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   await idle();await shut();
+   await until('/完成记录还没跟上/.test(document.querySelector(".pg-week .notice").textContent)');
+   await go(PC,{keep:true});
+   await until(find('写周报 10:00')+'?.classList.contains("done")');
+   await rest();
+   assert.deepEqual(log.map(x=>[x.start,x.title,x.note]),[['10:00','写周报','写了两页']]);
+   assert.equal(await ev('JSON.parse(localStorage.wb_week_marks).length'),0);
+ });
+
+ await t.test('上一件还在存就点另一件的完成：有提示；上一件失败不冲掉正在填的，关了再说是哪一件',async()=>{
+   plan({0:DAY});
+   await go();
+   await fault(EDIT,'holddrop');
+   const m=await perMin();
+   await pull('修自行车',p=>[p.x,p.y+30*m]);
+   await until('window.__free');
+   await tap('整理照片');
+   await ev('document.querySelector("dialog.pg-week textarea").value="填到一半"');
+   await click('#wksEdDone');
+   assert.match(await text('dialog.pg-week .wks-err'),/上一件还在保存/);
+   await ev('__free()');await idle();await rest(200);
+   assert.equal(await ev('document.querySelector("dialog.pg-week textarea")?.value'),'填到一半');
+   await click('#wksEdDone');await saved(1,'另一件的完成');
+   await until('/没有全存上/.test(document.querySelector("dialog.pg-week")?.innerText)');
+   assert.match(await box(),/修自行车[^]*可以重试/);
+   await click('dialog.pg-week .action');
+   await until(find('修自行车 16:30'));
+   assert.deepEqual(log.map(x=>x.title),['整理照片']);
+ });
+
+ await t.test('同天同开始同名的两件：先拦住，改前面那件的名字就分开，勾留给没改的',async()=>{
+   plan({0:[...DAY,['18:00','18:30','看书','must'],['18:00','19:00','看书','must']]},[[0,'18:00','看书']]);
+   await go();
+   const m=await perMin();
+   for(const n of [0,1]){
+     await ev('[...document.querySelectorAll(".pg-week .wide .event")].filter(e=>e.item.row[2]==="看书")['+n+'].click()');
+     assert.match(await box(),/分不清是哪一件/);
+     assert.equal(await count('dialog.pg-week :is(#wksEdDone,#wksEdSave,.delete,.tomorrow)'),0);
+     await shut();
+   }
+   await pull('看书',p=>[p.x,p.y-60*m]);
+   await until('/分不清是哪一件/.test(document.querySelector("dialog.pg-week")?.innerText)');
+   assert.equal(r.posts.length,0);
+   await fault(EDIT,'lost');
+   await set('wksTwin','看小说');await click('dialog.pg-week .action');
+   await until('!document.querySelector("dialog.pg-week")&&'+find('看小说 18:00 – 18:30'));
+   assert.deepEqual(rowsOf().slice(3),['18:00 18:30 看小说','18:00 19:00 看书']);
+   assert.deepEqual(log.map(x=>x.title),['看书']);
+   await tap('看书 18:00');assert.equal(await count('#wksEdDone'),1,'分开以后照常能改');
+ });
+
+ await t.test('会撞上同名同时刻的：新建、改时间、拖动、挪到明天都先拦',async()=>{
+   plan({0:[...DAY,['17:30','18:30','练琴','must']],1:[['17:30','18:30','练琴','must'],['16:00','17:00','修自行车','flex']]});
+   await go();
+   await tap('练琴');await click('dialog.pg-week .tomorrow');
+   assert.match(await text('dialog.pg-week .wks-err'),/已经有一件同名的/);
+   await shut();
+   await click('.pg-week .create');await set('wksNlpIn','17:30 练琴');await click('#wksNSave');
+   assert.match(await text('dialog.pg-week .wks-err'),/已经有一件同名的/);
+   await shut();
+   const next=await rect(column(3));
+   await pull('修自行车',p=>[next.x+next.w/2,p.y]);
+   assert.match(await text('.notice'),/已经有一件同名的/);
+   assert.equal(r.posts.length,0);
+ });
+
+ await t.test('一句话新建不吃标题：日期只在句首或挨着几点才算，预览写出标题',async()=>{
+   plan({0:DAY});
+   await go();
+   await click('.pg-week .create');
+   assert.equal(await ev('document.activeElement.id'),'wksNlpIn','打开就能打字');
+   const got=[],want=[
+     ['准备明天的会 下午3点',0,'15:00','准备明天的会'],['写今天的日记',0,'14:00','写今天的日记'],['把后天要带的东西收好 晚上8点',0,'20:00','把后天要带的东西收好'],
+     ['préparer la réunion de demain 15h',0,'15:00','préparer la réunion de demain'],["écrire le journal d'aujourd'hui",0,'14:00',"écrire le journal d'aujourd'hui"],["ranger les affaires d'après-demain 20h",0,'20:00',"ranger les affaires d'après-demain"],
+     ['préparer la réunion de mardi 15h',0,'15:00','préparer la réunion de mardi'],['marche 14h',0,'14:00','marche'],['看周五的纪录片 晚上8点',0,'20:00','看周五的纪录片'],['准备下午3点的会',0,'14:00','准备下午3点的会'],
+     ['明天下午3点半 阅读',1,'15:30','阅读'],['阅读 明天下午3点',1,'15:00','阅读'],['开会 15:00 明天',1,'15:00','开会'],['后天 浇花',2,'14:00','浇花'],['周五 修车',2,'14:00','修车'],['下周二 14:00 体检',6,'14:00','体检'],['mardi 15h réunion',6,'15:00','réunion'],['今晚8点 看书',0,'20:00','看书'],['下午3点的会',0,'15:00','会'],['明天的会要准备 下午3点',0,'15:00','明天的会要准备'],['周五的纪录片 晚上8点',0,'20:00','周五的纪录片'],
+   ];
+   for(const [line] of want){
+     await set('wksNlpIn',line);
+     const [day,time,chips]=await ev('[document.getElementById("wksNDay").selectedOptions[0].textContent,document.getElementById("wksNTime").value,document.getElementById("wksNlpChips").textContent]');
+     const n=Array.from({length:7},(_,i)=>i).find(i=>day.includes(+plus(today,i).slice(5,7)+' 月 '+ +plus(today,i).slice(8)+' 日'));
+     got.push([line,n,time,chips.match(/^「(.*)」/)?.[1]]);
+   }
+   assert.deepEqual(got,want);
+   await set('wksNlpIn','准备明天的会 下午3点');await click('#wksNSave');await saved(1,'新建');
+   assert.deepEqual([edits()[0].day,edits()[0].start,edits()[0].title],[today,'15:00','准备明天的会']);
+ });
+
+ // 标题被别的块盖住、或伸出自己那块的
+ const COVERED=`(()=>{const ev=[...document.querySelectorAll('.pg-week .weekTrack .event')];return ev.flatMap(e=>{const s=e.querySelector('.title span');if(!s.checkVisibility()||!s.textContent)return e.matches('.wide *,:not(.split)')?[e.item.title+' 没有字']:[];const a=s.getBoundingClientRect(),own=e.getBoundingClientRect();return [a.top<own.top-1.5||a.bottom>own.bottom+1.5||a.right>own.right+1.5?e.item.title+' 出框':'',e.matches('.missed')&&a.left<own.left+3?e.item.title+' 压着红边':'',...ev.filter(o=>o!==e).map(o=>{const b=o.getBoundingClientRect();return Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5?e.item.title+' 被 '+o.item.title+' 压住':''})].filter(Boolean)})})()`;
+ await t.test('短事一件挨一件：三种电脑尺寸都不压字',async()=>{
+   const chain=(h,...names)=>names.map((n,i)=>[h+':'+String(i*15).padStart(2,'0'),h+':'+String(i*15+15).padStart(2,'0'),n,'must']);
+   const short=[...chain('08','称体重记下来','练字一页','看书十页'),...chain('17','浇花','倒垃圾','收衣服')];
+   const day=[...short,['10:00','10:30','回邮件','flex'],['10:30','11:00','打扫房间','flex']];
+   plan({0:day,1:day});
+   for(const size of SIZES.slice(0,3)){
+     await go(size);
+     assert.deepEqual(await ev(COVERED),[],size.join());
+     await ev('document.querySelectorAll(".pg-week .day")[4].click()');await rest(350);
+     assert.deepEqual(await ev(COVERED),[],size.join()+' 选中别的天');
+   }
+ });
+
+ // 主卡里看得见的几行：伸出卡片的、互相叠的
+ const LIVE=`(()=>{const c=document.querySelector('.pg-week .live'),b=c.getBoundingClientRect(),n=[...c.querySelectorAll('.liveHead,.title span,.remaining')].filter(e=>e.checkVisibility()&&e.textContent).map(e=>{const r=document.createRange();r.selectNodeContents(e);return [e.className||'标题',r.getBoundingClientRect()]});
+   const now=document.querySelector('.pg-week .across'),dot=getComputedStyle(now,'::before'),x=now.getBoundingClientRect().left+parseFloat(dot.left)+parseFloat(dot.width)+2,t=n.find(([k])=>k==='标题');
+   return [t&&t[1].left<x-.5?'圆点压住标题':'',c.querySelector('.title span').textContent.length<2?'标题没了':'',...n.map(([k,r])=>r.top<b.top-.5||r.bottom>b.bottom+.5||r.left<b.left-.5||r.right>b.right+.5?k+' 出框':''),...n.flatMap(([k,x],i)=>n.slice(i+1).map(([l,y])=>Math.min(x.bottom,y.bottom)-Math.max(x.top,y.top)>1&&Math.min(x.right,y.right)-Math.max(x.left,y.left)>1?k+' 叠 '+l:''))].filter(Boolean)})()`;
+ await t.test('主卡并排、选中别的天：不切字不叠字，放不下只留标题',async()=>{
+   for(const rows of [[['14:00','14:45','写周报','proj'],['14:00','15:00','整理照片','flex']],[['14:00','15:00','写周报','proj']],[['14:15','14:45','把阳台收拾干净再浇花','proj']]]){
+     plan({0:rows});
+     for(const size of SIZES.slice(0,3)){
+       await go(size);
+       assert.deepEqual(await ev(LIVE),[],size.join()+' '+rows.length+rows[0][2]);
+       await ev('document.querySelectorAll(".pg-week .day")[4].click()');await rest(350);
+       assert.deepEqual(await ev(LIVE),[],size.join()+' 选中别的天 '+rows.length+rows[0][2]);
+     }
+   }
+ });
+
+ await t.test('跨过 20:00 的写续到几点：标题至少留四个字，留不下就标题照旧、只画虚线边',async()=>{
+   const seen=new Set();
+   for(const start of ['19:00','19:30'])for(const name of ['给家里打电话','看电影']){
+     plan({1:[[start,'21:00',name,'must']],2:[[start,'20:00',name,'must']]});
+     for(const w of [900,1024,1280,1340,1440,1600,1912]){
+       await go([w,w<1100?768:w<1400?720:900]);
+       const [over,plain]=await ev(`[...document.querySelectorAll('.pg-week .weekTrack .event')].map(e=>{const u=e.querySelector('.until');return {name:e.querySelector('.title span').textContent,time:!e.querySelector('.time').hidden,until:u&&!u.hidden?u.textContent:'',over:e.classList.contains('over'),line:getComputedStyle(e).borderBottomStyle,out:u&&!u.hidden&&u.getBoundingClientRect().bottom>e.getBoundingClientRect().bottom+.5}})`),at=[start,name,w].join(' ');
+       assert.ok(over.over&&over.line==='dashed'&&!over.out,at+' '+JSON.stringify(over));
+       if(over.until){assert.match(over.until,/^(续到|到) 21:00$/);assert.ok([...over.name].length>=Math.min(4,[...name].length),at+' 标题只剩「'+over.name+'」')}
+       else assert.equal(over.name,plain.name,at+' 不写续到时标题照旧');
+       seen.add(start+' '+w+(over.until?' 写了':' 没写'));
+     }
+   }
+   for(const x of ['19:00 1280 写了','19:00 1440 写了','19:30 1600 写了','19:30 1912 写了'])assert.ok(seen.has(x),x+'：'+[...seen]);
+ });
+
+ await t.test('手机：竖着划不翻天；星期条「今天」那格上下留白',async()=>{
+   plan({0:DAY});
+   await go(PHONE);
+   const swipe=async(dx,dy)=>{const at=k=>[{x:200+dx*k,y:300+dy*k}];await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:at(0)});for(const k of [.5,1])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:at(k)});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await rest(150)};
+   const picked=()=>ev('document.querySelector(".day.picked").dataset.date');
+   await swipe(-90,220);assert.equal(await picked(),today,'竖着划');
+   await swipe(-90,60);assert.equal(await picked(),today,'斜着划');
+   await swipe(-90,20);assert.equal(await picked(),plus(today,1),'横着划');
+   for(const size of SIZES.slice(3)){
+     await go(size);
+     const [top,bottom,height]=await ev('(()=>{const d=document.querySelector(".day.actual"),b=d.getBoundingClientRect(),k=[...d.children].filter(e=>e.offsetHeight).map(e=>e.getBoundingClientRect());return [Math.min(...k.map(r=>r.top))-b.top,b.bottom-Math.max(...k.map(r=>r.bottom)),b.height]})()');
+     // 样页量出来：390 高 68、上下各 7.8；375 高 56、上下各 1.8
+     assert.ok(height>=(size[0]<390?56:68)&&Math.min(top,bottom)>=(size[0]<390?1.7:7.5),size.join()+' 高 '+height+' 上 '+top+' 下 '+bottom);
+   }
+ });
+
+ await t.test('最底下几像素也是拉时长，再往上才是挪',async()=>{
+   plan({0:DAY});
+   await go();
+   const m=await perMin(),b=await rect(find('修自行车','.weekTrack .event'));
+   for(const up of [1,2,5,9])assert.equal(await ev('document.elementFromPoint('+(b.x+b.w/2)+','+(b.y+b.h-up)+').className'),'resize','离底 '+up);
+   assert.notEqual(await ev('document.elementFromPoint('+(b.x+b.w/2)+','+(b.y+b.h/2)+').className'),'resize');
+   const x=b.x+b.w/2,y=b.y+b.h-1;
+   await mouse('mouseMoved',x,y,{buttons:0});await mouse('mousePressed',x,y);for(const k of [.5,1])await mouse('mouseMoved',x,y+30*m*k);await mouse('mouseReleased',x,y+30*m);
+   await saved(1,'拉长');
+   assert.deepEqual([edits()[0].to_start,edits()[0].to_end],['16:00','17:30']);
+ });
+
+ await t.test('R 和大写 R 重放，Alt、Ctrl 加 R 不重放；一块一块进来',async()=>{
+   plan(MIXED);
+   await go();
+   await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+   const press=(k,o={})=>ev('(()=>{document.getAnimations().forEach(a=>a.cancel());dispatchEvent(new KeyboardEvent("keydown",{key:'+J(k)+',...'+J(o)+'}));const a=document.getAnimations().filter(a=>a.effect.target.closest(".pg-week"));return [a.length,new Set(a.map(x=>x.effect.getTiming().delay)).size]})()');
+   for(const k of ['r','R']){const [n,delays]=await press(k);assert.ok(n>=15&&delays>=8,k+' '+n+' 块 '+delays+' 种先后')}
+   for(const o of [{altKey:true},{ctrlKey:true},{metaKey:true}])assert.equal((await press('r',o))[0],0,J(o));
+   await cdp.send('Emulation.setEmulatedMedia',{features:[]});
+ });
+
+ await t.test('开着弹层切去别页，后退不多按一次',async()=>{
+   plan({0:DAY});
+   await go(PC,{hash:'#/french'});
+   // 当成人点的：历史满 50 条时，浏览器先丢「没人点过」的那几条，全套跑到这里正好满，会把 french 和 week 丢掉
+   const byHand=expression=>cdp.send('Runtime.evaluate',{expression,userGesture:true});
+   await byHand('location.hash="#/week"');await until(find('修自行车'));
+   await byHand(find('修自行车')+'.click()');
+   await byHand('location.hash="#/learn"');await until('!document.querySelector(".pg-week")');
+   await ev('history.back()');await until(find('修自行车'));await rest();
+   assert.equal(await count('dialog.pg-week'),0);
+   await ev('history.back()');
+   await until('location.hash==="#/french"');
+ });
+
+ await t.test('刚挪完、焦点还在页里就接着拖空格新建：不丢',async()=>{
+   plan({0:DAY});
+   await go();
+   r.slow['/api/week']=500;
+   await tap('修自行车');await click('dialog.pg-week .tomorrow');
+   await saved(1,'挪到明天');
+   await ev('document.querySelector(".pg-week .day.picked").focus()');
+   const b=await rect(column(4)),x=b.x+b.w/2,y=b.y+b.h*.25;
+   await mouse('mousePressed',x,y);await mouse('mouseMoved',x,y+30);
+   await rest(1000); // 按着的时候重读回来了
+   await mouse('mouseMoved',x,y+60);await mouse('mouseReleased',x,y+60);
+   await until('document.getElementById("wksNTime")');
+ });
+
+ await t.test('刚关掉一个弹层马上开下一个：上一次后退晚到，也不关掉新开的',async()=>{
+   plan({0:DAY});
+   await go();
+   await ev('{const b=history.back.bind(history);history.back=()=>setTimeout(b,300)}'); // 机器忙时后退就是这么晚才到
+   await tap('修自行车');await key('Escape');await until('!document.querySelector("dialog.pg-week")');
+   await click('.pg-week .create');await set('wksNlpIn','18:00 看书');await rest(700);
+   assert.equal(await ev('document.getElementById("wksNlpIn")?.value'),'18:00 看书','新开的弹层和填的字还在');
+   await ev('history.back()');await rest(700);
+   assert.deepEqual([await count('dialog.pg-week'),await ev('location.hash'),await ev('!!history.state.weekPanel')],[0,'#/week',false],'后退一次正好关掉它');
+ });
+
+ await t.test('过了周一零点，上周没勾的还在过期里，写明是上周、从哪天算起',async()=>{
+   plan({'-1':[['10:00','11:00','上周日的事','flex']],'-3':[['10:00','11:00','上周五的事','flex'],['12:00','13:00','上周勾过的','flex']],0:DAY},[[-3,'12:00','上周勾过的'],[0,'09:00','写周报']],1);
+   for(const size of [PC,PHONE]){
+     await go(size);
+     assert.match(await text(),/过期未勾 2/,size.join());
+     await click('.pg-week .late');
+     assert.match(await box(),new RegExp('从 '+ +plus(today,-6).slice(5,7)+' 月 '+ +plus(today,-6).slice(8)+' 日算起'));
+     assert.match(await box(),/上周五的事[^]*上周五 10:00[^]*上周日的事[^]*上周日 10:00/);
+   }
+ });
+
+ await t.test('没写结束时间的：合计和空闲都按半小时算，并写明',async()=>{
+   plan({0:[['10:00','','浇水','flex'],['16:00','17:00','修自行车','flex']]});
+   await go();
+   assert.match(await text('.energy'),/私事[^]*?0 h\s*\/ 1\.5 h/);
+   await click('.energy .usage');
+   assert.match(await box(),/没写结束时间的按半小时算/);
+   await ev('[...document.querySelectorAll("dialog.pg-week button")].find(b=>b.textContent==="24 小时").click()');
+   assert.match(await box(),/空闲 110\.5 h/,'7×16−1.5');
+ });
+
+ await t.test('40 字、60 字标题，双方括号和别名：列表行跟着字长高，名字不丢',async()=>{
+   const L40='把阳台上的花草挨个浇一遍再顺手记下每一盆这周长了几片新叶子和要不要换个大点的花',L60=L40+'盆然后拍照存进相册里等月底一起比一比哪盆长得快';
+   plan({0:[['08:00','09:00',L40,'flex'],['09:00','10:00',L60,'flex'],['10:00','11:00','第 3 章 [[盆栽]]','must'],['11:00','12:00','读 [[笔记甲|别名乙]]','must']]});
+   for(const size of SIZES){
+     await go(size);
+     await click('.pg-week .late');
+     assert.deepEqual(await ev('[...document.querySelectorAll("dialog.pg-week .entry")].flatMap(e=>{const b=e.getBoundingClientRect(),n=e.querySelector(".name"),r=document.createRange();r.selectNodeContents(n);const a=r.getBoundingClientRect(),s=getComputedStyle(n);return a.top-b.top<6||b.bottom-a.bottom<6||a.right>b.right||(parseFloat(s.lineHeight)||99)<parseFloat(s.fontSize)?[n.textContent.slice(0,8)+" "+(a.top-b.top)+" "+(b.bottom-a.bottom)]:[]})'),[],size.join());
+     const say=await box();
+     for(const s of [L40,L60,'第 3 章 盆栽','读 别名乙'])assert.ok(say.includes(s),size.join()+' '+s);
+     assert.doesNotMatch(say+await ev('document.querySelector(".pg-week").textContent'),/\[\[|\]\]/);
+   }
+   await go();
+   await tap('第 3 章 盆栽');await click('#wksEdDone');await saved(1,'勾');
+   assert.equal(logs()[0].title,'第 3 章 [[盆栽]]');
+ });
+
+ await t.test('复习清单单独断一次：日程照常，没有报错',async()=>{
+   plan({0:DAY});
+   r.broken.add('/api/review/weights');
+   await go();
+   assert.match(await text('.board'),/修自行车/);
+   assert.deepEqual(await ev('__errs'),[]);
+ });
+
+ // ---- 返工 2：勾还没补上时那件事又动了、两个页面、提示、窄列 ----
+ const WEEKLY=[[0,'09:00','写周报','写了两页']],MARKS='wb_week_marks';
+ const ticks=()=>log.map(x=>[x.day,x.start,x.title,x.note]),kept=()=>ev('JSON.parse(localStorage.'+MARKS+'||"[]").length');
+ const sync=()=>click('.pg-week .sync');
+ // 旧记录撤完才会销掉这一条，等它比等固定几百毫秒可靠
+ const paid=at=>until('JSON.parse(localStorage.'+MARKS+'||"[]").length===0',(at||'')+' 补完');
+ const wiped=async()=>{for(let i=0;i<240&&log.length;i++)await rest(25)};
+ // 记下通知里说过的每一句：通知三秒就没，事后看不到
+ const listen=()=>ev('(()=>{window.__said=[];new MutationObserver(()=>{const s=document.querySelector(".pg-week>.notice").textContent;if(s)__said.push(s)}).observe(document.querySelector(".pg-week>.notice"),{childList:true,characterData:true,subtree:true})})()');
+ const said=re=>ev('__said.filter(s=>'+re+'.test(s))');
+ const failed=()=>until('/完成记录没改成/.test(document.querySelector("dialog.pg-week")?.innerText)');
+ // 真后端里那件事在别处变了：直接改日程，不动完成记录（后端就是这样）
+ const elsewhere=fn=>{const rows=days[6].rows,i=rows.findIndex(x=>x[2]==='写周报');fn(rows,i)};
+ // 「写周报」打过勾、有备注，挪到 10:00 时记录写不上，关掉提示
+ async function owing(size=PC){
+   plan({0:DAY},WEEKLY);
+   await go(size);await listen();
+   r.broken.add(DONE);
+   if(size[0]>820)await pull('写周报',await perMin().then(m=>p=>[p.x,p.y+60*m]));
+   else{await tap('写周报');await set('wksMsTime','10:00');await click('#wksMsSave')}
+   await failed();await idle();await shut();await rest(150);
+   assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']]);
+ }
+
+ await t.test('勾还没补上，同一页里那件事又被拖、改名、改时间：勾和备注落在最后的位置；关掉页面再开也一样',async()=>{
+   for(const [how,start,title] of [['拖','11:00','写周报'],['改名','10:00','写季报'],['改时间','12:00','写周报'],['改名又改时间','12:00','写季报'],['拖回原处','09:00','写周报']])for(const reopen of [false,true]){
+     const at=how+(reopen?'，关掉再开':'');
+     await owing();
+     const m=await perMin();
+     if(how==='拖')await pull('写周报',p=>[p.x,p.y+60*m]);
+     else if(how==='拖回原处')await pull('写周报',p=>[p.x,p.y-60*m]);
+     else{
+       await tap('写周报');
+       assert.equal(await ev('document.querySelector("dialog.pg-week textarea").value'),'写了两页',at+' 备注看得见');
+       if(title!=='写周报')await set('wksEdTitle',title);
+       if(start!=='10:00')await set('wksEdTime',start);
+       await click('#wksEdSave');
+     }
+     if(how!=='拖回原处'){await failed();await idle();await shut()} // 回到打勾的位置，勾本来就在，没有要写的
+     await rest(150);
+     assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']],at+' 没写成新的之前，旧的不动');
+     r.broken.clear();
+     if(reopen)await go(PC,{keep:true});else await sync();
+     await until(find(title+' '+start)+'?.classList.contains("done")',at+' 勾跟到最后的位置');
+     await paid(at);
+     assert.deepEqual(ticks(),[[today,start,title,'写了两页']],at);
+     assert.equal(await kept(),0,at);
+     assert.equal(await count('.pg-week .stray'),0,at);
+     assert.deepEqual(lost,[]);
+   }
+ });
+
+ await t.test('勾还没补上，那件事在别处被挪走、改名、删掉：旧记录和备注一条不动，说一句，留着给看',async()=>{
+   for(const [how,change] of [['挪走',(rows,i)=>rows[i]=['11:00','12:00','写周报','flex']],['改名',(rows,i)=>rows[i][2]='写季报'],['删掉',(rows,i)=>rows.splice(i,1)]])for(const reopen of [false,true]){
+     const at=how+(reopen?'，关掉再开':'');
+     await owing();
+     elsewhere(change);
+     r.broken.clear();
+     if(reopen)await go(PC,{keep:true});else await sync();
+     await until('document.querySelector(".pg-week .stray")',at+' 小标记');
+     await rest(200);
+     assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']],at);
+     if(!reopen)await until('__said.some(s=>/没跟上/.test(s))',at+' 说一句');
+     if(!reopen)assert.deepEqual(await said('/写周报』的完成记录没跟上，请看一眼/'),['『写周报』的完成记录没跟上，请看一眼'],at);
+     await sync();await rest(300);
+     assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']],at+' 再读一次');
+     await click('.pg-week .stray');
+     assert.match(await box(),/写周报[^]*09:00[^]*备注：写了两页/,at);
+     // 照着做一遍：看过了点掉，标记没了，记录还在
+     await click('dialog.pg-week .forget');await shut().catch(()=>{});
+     await until('!document.querySelector(".pg-week .stray")');
+     assert.equal(await kept(),0,at);
+     assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']],at+' 点掉只是不再提');
+   }
+   // 别处又挪回来了：接着补上
+   await owing();
+   elsewhere((rows,i)=>rows[i]=['11:00','12:00','写周报','flex']);
+   r.broken.clear();await sync();
+   await until('document.querySelector(".pg-week .stray")');
+   elsewhere((rows,i)=>rows[i]=['10:00','11:00','写周报','flex']);
+   r.broken.add(DONE);await sync(); // 找着了却写不上：话跟着换，不再说找不到
+   await until('/还没跟上/.test(document.querySelector(".pg-week .notice").textContent)');
+   await click('.pg-week .stray');assert.match(await box(),/会自动补上/);assert.doesNotMatch(await box(),/找不到/);await shut();
+   r.broken.clear();await sync();
+   await until(find('写周报 10:00')+'?.classList.contains("done")&&!document.querySelector(".pg-week .stray")');
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页']]);
+ });
+
+ await t.test('勾还没补上时自己动手：标记完成、撤销、删除都算数，不会又冒出来',async()=>{
+   await owing();
+   r.broken.clear();
+   await tap('写周报');await click('#wksEdDone');
+   await until(find('写周报 10:00')+'?.classList.contains("done")');await paid();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页']],'自己勾上，备注带过去，旧的不留');
+   assert.equal(await kept(),0);
+   await owing();
+   r.broken.clear();
+   await tap('写周报');await click('dialog.pg-week .delete');await click('dialog.pg-week .action');
+   await until('!document.querySelector("dialog.pg-week")&&!'+find('写周报'));await wiped();await paid();
+   assert.deepEqual(ticks(),[],'自己删的，记录一起撤');
+   assert.deepEqual([await kept(),await count('.pg-week .stray')],[0,0]);
+   // 删掉了、记录没撤成就关掉：说一句，恢复后自己撤完
+   plan({0:DAY},WEEKLY);
+   await go();r.broken.add(DONE);
+   await tap('写周报');await click('dialog.pg-week .delete');await click('dialog.pg-week .action');
+   await until('/安排已经删掉，完成记录没撤掉/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
+   await until('/还没撤掉，会接着撤/.test(document.querySelector(".pg-week .notice").textContent)');
+   r.broken.clear();await sync();
+   await until('!document.querySelector(".pg-week .stray")');
+   assert.deepEqual([ticks(),await kept()],[[],0]);
+   // 新的写成了、旧的没撤掉，这时撤勾：两条都撤
+   plan({0:DAY},WEEKLY);
+   await go();
+   await ev(`(()=>{const f=fetch;let n=0;fetch=async(a,o)=>{if(o?.method==='POST'&&String(a.url||a).includes('${DONE}')&&++n>1&&n<4)throw TypeError('编的：没送到');return f(a,o)}})()`);
+   const m=await perMin();
+   await pull('写周报',p=>[p.x,p.y+60*m]);
+   await failed();await idle();
+   assert.equal(log.length,2,'新旧各一条');
+   await ev('document.querySelector("dialog.pg-week").close()');await rest();
+   await until(find('写周报 10:00')+'?.classList.contains("done")');
+   await tap('写周报');await click('#wksEdDone');
+   await until('!'+find('写周报 10:00')+'?.classList.contains("done")');await wiped();await sync();await rest();
+   assert.deepEqual(ticks(),[]);
+ });
+
+ // 第二个页面：同一个网址的内嵌页，本机存的东西是同一份，脚本各跑各的
+ const second=async()=>{
+   await ev(`new Promise(k=>{const f=document.createElement('iframe');f.id='two';f.style.cssText='position:fixed;left:0;top:0;width:1440px;height:900px;z-index:-1;border:0';f.onload=k;f.src='/#/week';document.body.append(f)})`);
+   const doc='document.getElementById("two").contentDocument';
+   await until(doc+'.querySelector(".pg-week .board .event")');
+   return e=>ev('(document=>'+e+')('+doc+')');
+ };
+ await t.test('两个页面都开着：一页补好后主人撤掉的勾，另一页不再打回来；各欠一条互不盖掉',async()=>{
+   await owing();
+   const two=await second();
+   await two(find('修自行车')+'.click()'); // 乙开着弹层，手里是旧清单
+   r.broken.clear();await sync();
+   await until(find('写周报 10:00')+'?.classList.contains("done")');
+   await tap('写周报');await click('#wksEdDone');
+   await until('!'+find('写周报 10:00')+'.classList.contains("done")');await wiped();
+   assert.deepEqual(ticks(),[]);
+   await two('document.querySelector("dialog[open]").close()');
+   await rest(700);await two('document.querySelector(".pg-week .sync").click()');await rest(700);
+   assert.deepEqual(ticks(),[],'主人撤掉的勾被另一页打回来了');
+   // 各欠一条
+   plan({0:[['09:00','10:00','写周报','flex'],['11:00','12:00','练琴','must'],['16:00','17:00','修自行车','flex']]},[[0,'09:00','写周报','写了两页'],[0,'11:00','练琴','半小时']]);
+   await go();
+   const other=await second();
+   r.broken.add(DONE);
+   await tap('写周报');await set('wksEdTitle','写月报');await click('#wksEdSave');await failed();await idle();
+   await other(find('练琴')+'.click()');
+   await other('(()=>{const e=document.getElementById("wksEdTitle");e.value="练曲子";e.dispatchEvent(new Event("input",{bubbles:true}));document.getElementById("wksEdSave").click()})()');
+   await until('/完成记录没改成/.test(document.getElementById("two").contentDocument.querySelector("dialog.pg-week")?.innerText)');
+   assert.equal(await kept(),2,'后存的盖掉了先存的');
+   r.broken.clear();
+   await go(PC,{keep:true});
+   await until(find('写月报')+'?.classList.contains("done")&&'+find('练曲子')+'?.classList.contains("done")');await paid();
+   assert.deepEqual(ticks().map(x=>x.slice(2)).sort(),[['写月报','写了两页'],['练曲子','半小时']].sort());
+   assert.equal(await kept(),0);
+ });
+
+ await t.test('补勾的提示：没写成的不提，一直补不上只说一次、留一个小标记，补的时候不挡别的保存',async()=>{
+   plan({0:DAY},WEEKLY);
+   await go();await listen();
+   r.broken.add(EDIT);
+   const m=await perMin();
+   await pull('写周报',p=>[p.x,p.y+60*m]);
+   await until('/时间没改成/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();await rest();
+   await tap('整理照片');await shut();await rest();
+   assert.deepEqual(await said('/完成记录|正在补/'),[],'日程根本没挪，没有什么要补');
+   assert.equal(await count('.pg-week .stray'),0);
+   for(const size of [PC,[1024,768],PHONE,SIZES[4]]){
+     await owing(size);
+     await until('document.querySelector(".pg-week .stray")');
+     for(let i=0;i<5;i++){await sync();await rest(120)}
+     assert.deepEqual(await said('/完成记录/'),['『写周报』的完成记录还没跟上，会接着补'],size.join());
+     const b=await rect('document.querySelector(".pg-week .stray")');
+     assert.ok(b.w>0&&b.x>=0&&b.x+b.w<=size[0]&&b.y+b.h<=size[1]&&(size[0]>820||b.w>=44&&b.h>=44),size.join()+' '+J(b));
+     assert.equal(await ev('document.documentElement.scrollWidth<=innerWidth&&document.querySelector(".pg-week").getBoundingClientRect().bottom<=innerHeight+1'),true,size.join());
+     await click('.pg-week .stray');
+     assert.match(await box(),/写周报[^]*备注：写了两页/);
+     assert.equal(await count('dialog.pg-week .forget'),0,'还在补的不用点掉');
+     await shut();
+   }
+   await owing();
+   r.broken.clear();r.hung.add(DONE);
+   await sync();await rest(300);
+   await pull('修自行车',p=>[p.x,p.y+30*m]);
+   await until(find('修自行车 16:30'),'补勾挂住时别的照常存');
+   assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']]);
+ });
+
+ await t.test('上次没读到就新建：先重读再存，不多一条；还读不到就不存',async()=>{
+   plan({0:DAY});
+   await go();
+   await fault(EDIT,'lost');r.broken.add('/api/week');
+   const add=async()=>{await click('.pg-week .create');await set('wksNlpIn','18:00 看书');await click('#wksNSave')};
+   await add();
+   await until('/说不准存上没有/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   await idle();await shut();
+   await add();
+   await until('/读不到最新的日程，先不写/.test(document.querySelector("dialog.pg-week .wks-err")?.textContent)');
+   assert.equal(r.posts.length,1,'读不到时不写');
+   await idle();r.broken.clear();
+   await click('#wksNSave');
+   await until('/已经有一件同名的/.test(document.querySelector("dialog.pg-week .wks-err")?.textContent)');
+   assert.doesNotMatch(await text('dialog.pg-week .wks-err'),/重试/);
+   assert.deepEqual(rowsOf().filter(x=>x.includes('看书')),['18:00 19:00 看书']);
+   await idle();await set('wksNlpIn','20:00 看书');await click('#wksNSave');
+   await until('!document.querySelector("dialog.pg-week")&&'+find('看书 20:00'));
+   assert.equal(rowsOf().length,5);
+ });
+
+ await t.test('409 只说一遍怎么办，不接「可以重试」',async()=>{
+   plan({0:DAY});
+   await go();
+   await fault(EDIT,409);
+   await tap('修自行车');await set('wksEdTime','15:30');await click('#wksEdSave');
+   await until('/刚被改过/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   assert.equal(await text('dialog.pg-week .wks-err'),'时间没改成：日程刚被改过，请刷新后再试。');
+ });
+
+ await t.test('窄列的字离格子两边至少 2 像素，放不下的末尾淡出；宽列和手机不变',async()=>{
+   const chain=(h,...names)=>names.map((n,i)=>[h+':'+String(i*15).padStart(2,'0'),h+':'+String(i*15+15).padStart(2,'0'),n,'must']);
+   const day=[...chain('08','称体重记下来','练字一页','看书十页'),['10:00','10:30','回邮件','flex'],['12:00','13:30','把阳台收拾干净再浇花最后拍照存进相册里','flex'],['15:00','15:45','写周报','proj'],['15:00','16:00','整理照片','flex'],...chain('17','浇花','倒垃圾','收衣服')];
+   plan({'-1':day,0:day,1:day},[[1,'10:00','回邮件']]);
+   const LOOK=`[...document.querySelectorAll('.pg-week .event')].filter(e=>e.offsetWidth).flatMap(e=>{const s=e.querySelector('.title span'),r=document.createRange();if(!s.textContent||!s.checkVisibility())return [];r.selectNodeContents(s);const b=e.getBoundingClientRect(),k=[...r.getClientRects()].filter(x=>x.width>1);return [{name:e.item.title,shown:s.textContent,cut:s.textContent!==e.item.short,fade:getComputedStyle(s).maskImage!=='none',wide:!!e.closest('.wide,.phone'),left:+(Math.min(...k.map(x=>x.left))-b.left).toFixed(1),right:+(b.right-Math.max(...k.map(x=>x.right))).toFixed(1)}]})`;
+   for(const size of SIZES){
+     await go(size);
+     const all=await ev(LOOK),narrow=all.filter(x=>!x.wide);
+     assert.deepEqual(narrow.filter(x=>x.left<2||x.right<2),[],size.join()+' 顶到边');
+     assert.deepEqual(narrow.filter(x=>x.cut!==x.fade),[],size.join()+' 淡出和截短对不上');
+     assert.deepEqual(all.filter(x=>x.wide&&x.fade),[],size.join()+' 宽列和手机不淡出');
+     if(size[0]>820)assert.ok(narrow.some(x=>x.cut&&x.name==='称体重记下来')&&narrow.some(x=>!x.cut),size.join()+' 两种都量到了');
+   }
+ });
+});

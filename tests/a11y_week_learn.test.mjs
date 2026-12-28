@@ -225,53 +225,30 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
     })))`);
   }
 
-  test('本周页：过去/完成选中环与拖动阴影、详情按钮高度 <= 48px、去整块 opacity（不依赖 axe）', async () => {
-    // 1440 桌面端。主色要等于主页实际画出来的砖红
-    const colorOf = name => evalJs(`(() => { const e = document.body.appendChild(document.createElement('i')); e.style.color = 'var(${name}, transparent)'; const c = getComputedStyle(e).color; e.remove(); return c; })()`);
+  test('本周页：主色同主页、过去和完成的块不整块变淡、键盘焦点框看得见、详情按钮高度 <= 48px（不依赖 axe）', async () => {
+    // 1440 桌面端。画在完成刻度和主卡上的主色要等于主页实际画出来的砖红
     await openRoute('#/', { width: 1440, height: 900, mobile: false }, "!!document.querySelector('.hm')");
-    const home = await colorOf('--accent');
+    const home = await evalJs(`(() => { const e = document.body.appendChild(document.createElement('i')); e.style.color = 'var(--accent, transparent)'; const c = getComputedStyle(e).color; e.remove(); return c; })()`);
     assert.notEqual(home, 'rgba(0, 0, 0, 0)');
     await openRoute('#/week', { width: 1440, height: 900, mobile: false }, "document.body.classList.contains('settled') && !!document.querySelector('.wks-root')");
-    assert.equal(await colorOf('--wks-accent'), home);
+    assert.equal(await evalJs("getComputedStyle(document.querySelector('.wks-root .mini .filled')).backgroundColor"), home);
 
-    // 点选一个过去且未完成的非三餐日程（09:45 AI 块），检查选中环 + 详情「Marquer fait」按钮
-    const selCheck = await evalJs(`(() => {
+    // 旧版式点一下是「选中」、描一圈；新版式点一下就开详情，要看得见的是键盘焦点框
+    const past = await evalJs(`(() => {
       const ev = document.querySelector('.wks-ev.past.wks-cat-ai');
       if (!ev) return { missing: true };
-      ev.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, clientX: 10, clientY: 10 }));
-      window.dispatchEvent(new PointerEvent('pointerup', { button: 0, bubbles: true, clientX: 10, clientY: 10 }));
-      const cs = getComputedStyle(ev);
-      const pastShadow = cs.boxShadow, pastBorder = cs.borderTopColor, pastBW = cs.borderTopWidth;
-      // 再加 done 验证 done+selected 也有环
-      ev.classList.add('done');
-      const doneShadow = getComputedStyle(ev).boxShadow;
-      ev.classList.remove('done');
-      // 验证 past/done 拖动阴影仍在
-      ev.classList.remove('selected');
-      ev.classList.add('dragging');
-      const dragShadow = getComputedStyle(ev).boxShadow;
-      ev.classList.remove('dragging');
-      // 验证三餐 selected 不多出环
-      const meal = document.querySelector('.wks-ev.past.wks-cat-meal');
-      meal?.classList.add('selected');
-      const mealShadow = meal ? getComputedStyle(meal).boxShadow : '';
-      meal?.classList.remove('selected');
-      // 验证晚间小条 done+selected 变底色与边框
-      const spill = document.querySelector('.wks-spill.done');
-      spill?.classList.add('selected');
-      const spillBg = spill ? getComputedStyle(spill).backgroundColor : '';
-      spill?.classList.remove('selected');
+      const look = e => { e.focus({ focusVisible: true }); const c = getComputedStyle(e); return [c.outlineStyle, parseFloat(c.outlineWidth)]; };
+      const rings = ['.wks-ev.past.wks-cat-ai', '.wks-ev.done', '.wks-spill'].map(s => [s, ...look(document.querySelector(s))]);
       // 验证过去/完成块不用整块 opacity 变淡
       const badOp = [...document.querySelectorAll('.wks-ev.past, .wks-ev.done, .wks-spill.done')].filter(e => parseFloat(getComputedStyle(e).opacity) < 0.99).length;
-      return { pastShadow, pastBorder, pastBW, doneShadow, dragShadow, mealShadow, spillBg, badOp };
+      const doneBg = getComputedStyle(document.querySelector('.wks-ev.done')).backgroundColor, openBg = getComputedStyle(ev).backgroundColor;
+      ev.click();
+      return { rings, badOp, doneBg, openBg };
     })()`);
-    assert.ok(!selCheck.missing, '找不到 .wks-ev.past.wks-cat-ai');
-    assert.match(selCheck.pastShadow, /0px 0px 0px 3px/, `过去日程选中环丢失：${selCheck.pastShadow}`);
-    assert.match(selCheck.doneShadow, /0px 0px 0px 3px/, `完成日程选中环丢失：${selCheck.doneShadow}`);
-    assert.match(selCheck.dragShadow, /0px 16px 30px -10px/, `过去日程拖动阴影丢失：${selCheck.dragShadow}`);
-    assert.doesNotMatch(selCheck.mealShadow, /0px 0px 0px 3px/, `三餐不应有选中环：${selCheck.mealShadow}`);
-    assert.notEqual(selCheck.spillBg, 'rgb(246, 247, 249)', `晚间小条 done+selected 底色未变化：${selCheck.spillBg}`);
-    assert.equal(selCheck.badOp, 0, '仍有日程块用整块 opacity 变淡');
+    assert.ok(!past.missing, '找不到 .wks-ev.past.wks-cat-ai');
+    for (const [s, style, width] of past.rings) assert.ok(style !== 'none' && width >= 2, `${s} 键盘焦点框看不见：${style} ${width}`);
+    assert.equal(past.badOp, 0, '仍有日程块用整块 opacity 变淡');
+    assert.notEqual(past.doneBg, past.openBg, '做完的和没做完的底色一样');
 
     // 核对电脑抽屉按钮三种状态（没做完、改过未保存、已做完）：高度 <= 48px，图标正常且与文字同行
     const measureBtn = sel => evalJs(`(() => {
@@ -297,11 +274,7 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
     assert.ok(dEditDone && dEditDone.cls.includes('wks-bsec') && dEditDone.h <= 48 && dEditDone.svgH <= 20, `1440 改过未保存完成按钮异常：${JSON.stringify(dEditDone)}`);
 
     // 已做完态（点选 07:45 已完成项）
-    await evalJs(`(() => {
-      const ev = document.querySelector('.wks-ev.done');
-      ev.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, clientX: 10, clientY: 10 }));
-      window.dispatchEvent(new PointerEvent('pointerup', { button: 0, bubbles: true, clientX: 10, clientY: 10 }));
-    })()`);
+    await evalJs("document.querySelector('.wks-ev.done').click()");
     const dDone = await measureBtn('#wksEdDone');
     assert.ok(dDone && dDone.cls.includes('done-on') && dDone.h <= 48 && dDone.svgH <= 20, `1440 已做完按钮异常：${JSON.stringify(dDone)}`);
 
@@ -319,13 +292,14 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
     assert.ok(mEditSave && mEditSave.cls.includes('wks-bpri') && mEditSave.h <= 48, `390 改过未保存保存按钮异常：${JSON.stringify(mEditSave)}`);
     assert.ok(mEditDone && mEditDone.cls.includes('wks-bsec') && mEditDone.h <= 48 && mEditDone.svgH <= 20, `390 改过未保存完成按钮异常：${JSON.stringify(mEditDone)}`);
 
-    await evalJs("document.querySelector('.wks-mmask')?.classList.remove('open'); document.querySelector('.wks-mev.done')?.click()");
+    // 手机一屏只列前几件，做完的那件在当天简报里
+    await evalJs("document.querySelector('.wks-msheet').close();document.querySelector('.pg-week .day.picked').click();[...document.querySelectorAll('dialog.pg-week .wks-mschip')].find(e => e.getAttribute('aria-label').includes('已完成')).click()");
     await sleep(150);
     const mDone = await measureBtn('#wksMsDone');
     assert.ok(mDone && mDone.cls.includes('done-on') && mDone.h <= 48 && mDone.svgH <= 20, `390 已做完按钮异常：${JSON.stringify(mDone)}`);
   });
 
-  test('本周页对比度：15:00 固定时钟下 6 分类、边界日程、nowpill/mnowt/mnx、全 past 与全 done 均过（需 axe）', { skip: skipNoAxe }, async () => {
+  test('本周页对比度：15:00 固定时钟下 6 分类、边界日程、现在线、主卡、全 past 与全 done 均过（需 axe）', { skip: skipNoAxe }, async () => {
     for (const vp of [{ width: 1440, height: 900, mobile: false }, { width: 390, height: 844, mobile: true }]) {
       await openRoute('#/week', vp, "document.body.classList.contains('settled') && !!document.querySelector('.wks-root')");
       if (!vp.mobile) {
@@ -333,10 +307,9 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
         for (const c of ['wks-cat-class', 'wks-cat-ai', 'wks-cat-sport', 'wks-cat-meal', 'wks-cat-habit', 'wks-cat-perso']) {
           assert.ok(cats.includes(c), `缺少分类 ${c}`);
         }
-        assert.ok(await evalJs("!!document.querySelector('.wks-nowpill')"), '15:00 时电脑端必须渲染 .wks-nowpill');
+        assert.ok(await evalJs("!!document.querySelector('.today .now') && !!document.querySelector('.wks-ev.live')"), '15:00 时电脑端必须有现在线和主卡');
       } else {
-        assert.ok(await evalJs("!!document.querySelector('.mnowt')"), '15:00 时手机端必须渲染 .mnowt');
-        assert.ok(await evalJs("!!document.querySelector('.mnx')"), '15:00 时手机端必须渲染 .mnx');
+        assert.ok(await evalJs("!!document.querySelector('.current .mobileNow') && !!document.querySelector('.wks-mev.live')"), '15:00 时手机端必须有「现在」点和主卡');
       }
       // 1) 正常态 + 2) 全 past（只给日间块，不给晚间小条硬加 past） + 3) 全 done + 4) 全 past+done
       for (const mode of ['normal', 'past', 'done', 'both']) {
