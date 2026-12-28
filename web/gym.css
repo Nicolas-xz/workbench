@@ -1,87 +1,5 @@
-/* ===== 健身页 #/gym（11-30 D2「身体当主角」，稿 docs/mockups/2026-11-30-gym/d2-body.html，用户选定）=====
-   电脑：左 57 右 43 两列，左 身体卡（今天三格 / 正反人形 + 排行 / 本周 7 天），右 下一次训练（1fr）/ 睡眠、步数两张小卡 / 体重一条，整页锁一屏（.fit）。
-   手机（≤820）：身体卡吃掉剩下的高度 → 训练一条 → 睡眠、步数、体重三块小卡；细节都在抽屉里。
-   颜色只三种：电光橙 --acc（训练、肌肉、活动、步数）、靛蓝 --gy-ind（睡眠）、青 --gy-cy（喝水）。
-   动效只动 transform / opacity / stroke-dasharray，曲线 var(--ease)，入场只放一次（.still、body.settled），减少动效时全关（style.css 全局规则） */
-:root{--gy-fig-min:64px;--gy-pods-min:16px;--gy-ind:#5B6CF0;--gy-ind2:#B4BCFA;--gy-cy:#1FA9CF;--gy-acc-t:var(--accent-ink)}
-
-.gy-stage{display:grid;grid-template-columns:minmax(0,55fr) minmax(0,45fr);gap:18px}
-.gy-col{display:grid;gap:16px;min-width:0;min-height:0}
-.gy-r{grid-template-rows:minmax(0,1fr) auto}
-.gy-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
-.gy-card{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;padding:22px 26px;border-radius:var(--r);text-align:left}
-.gy-card.tap{cursor:pointer}
-.gy-card.tap:focus-visible{box-shadow:var(--focus)}
-.gy-stage .reveal{animation:gy-in .6s var(--ease) calc(var(--i,0) * 60ms) both}
-body.settled .gy-stage :is(.reveal,.gy-gr .a,.gy-mr i>b,.fig .m,.wl,.area,.wd,.pod>b){animation:none}
-@keyframes gy-in{from{opacity:0;transform:translateY(12px)}}
-@keyframes gy-arc{from{stroke-dashoffset:100}}
-@keyframes gy-dash{from{stroke-dasharray:0 100}}
-@keyframes gy-fade{from{opacity:0}}
-@keyframes gy-grow{from{transform:scaleX(0)}}
-@keyframes gy-rise{from{transform:scaleY(0)}}
-@keyframes gy-pop{0%{transform:scale(0)}60%{transform:scale(1.3)}100%{transform:scale(1)}}
-.gy-err:empty{display:none}
-.gy-hd,.gy-bnote,.gy-strip,.gy-cbtn,.gy-vbtn{display:none}
-
-/* 卡头：标题 14px 粗体，旁边一句灰字 */
-.gy-ch{flex:none;display:flex;align-items:center;gap:10px;min-height:24px;min-width:0}
-.gy-ch h2{flex:none;font:700 14px/1.3 var(--font);letter-spacing:-.01em;color:var(--ink)}
-.gy-mut{min-width:0;font:500 12px/1.35 var(--font);color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gy-ch .chev{flex:none;margin-left:auto;width:15px;height:15px;fill:none;stroke:var(--ink3);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-/* 深色按钮（设目标、记下、保存目标）：中性色 */
-.gy-dark{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 20px;border-radius:999px;background:var(--ink);color:#fff;font:700 14px/1 var(--font);cursor:pointer;box-shadow:var(--shadow-cta);transition:transform .15s var(--ease)}
-.gy-dark:disabled{opacity:.5;cursor:default}
-.gy-dark:focus-visible{box-shadow:var(--focus)}
-@media (hover:hover){.gy-dark:not(:disabled):hover{background:#2B2F37}}
-:is(.gy-dark,.gy-go,.gy-jd>button,.gy-tool,.gy-wadd,.gy-gplus):not(:disabled):active{transform:scale(.97)}
-
-/* ===== 身体卡（主角） ===== */
-.gy-body{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto auto;overflow:hidden}
-.gy-body>*{position:relative;min-width:0}
-/* 今天三格：浅底胶囊，三格等宽，发丝线分隔；每格 小环 + 图标 / 灰标签 / 数字 */
-.gy-gauges{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:14px 0 4px;padding:10px 6px;border-radius:20px;background:var(--well)}
-.gy-gauges>*+*{border-left:1px solid rgba(10,10,10,.07)}
-.gy-gw{display:flex;align-items:center;min-width:0;padding-right:10px}
-.gy-gw>.gy-g{flex:1}
-.gy-g{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:12px;min-width:0;padding:0 14px;border-radius:14px;cursor:pointer}
-.gy-g:focus-visible{box-shadow:var(--focus)}
-.gy-gr{position:relative;flex:none;width:42px;height:42px;color:var(--c)}
-.gy-gr.gy-vial-mini{width:30px;height:44px;margin:0 4px}
-.gy-vial-cv{display:block;width:100%;height:100%}
-.gy-vial-hero{display:flex;align-items:center;gap:18px;padding:14px 16px;margin:12px 0 14px;border-radius:20px;background:linear-gradient(135deg,#F3FAFE,var(--well));box-shadow:inset 0 0 0 1px rgba(18,156,197,.14)}
-.gy-vial-tall{flex:none;width:78px;height:132px;cursor:pointer}
-.gy-vial-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
-.gy-vial-meta>span{font:600 12px/1.3 var(--font);color:var(--ink3)}
-.gy-vial-meta>b{font:200 34px/1 var(--num);letter-spacing:-.035em;color:var(--ink)}
-.gy-vial-meta>b>small{margin-left:4px;font:500 13px/1 var(--font);color:var(--ink3)}
-.gy-vial-meta .gy-acts{margin-top:2px;gap:8px}
-.gy-vial-meta .gy-dark{min-height:36px;padding:0 15px;font-size:13px;background:var(--gy-cy)}
-@media (hover:hover){.gy-vial-meta .gy-dark:not(:disabled):hover{background:#128CAF}}
-.gy-gr>svg:first-child{display:block;width:100%;height:100%;transform:rotate(-90deg)}
-.gy-gr circle{fill:none;stroke:var(--c);stroke-width:7}
-.gy-gr .t{stroke-opacity:.15}
-.gy-gr .a{stroke-linecap:round}
-.gy-gr .z{opacity:0}
-.gy-stage:not(.still) .gy-gr .a{animation:gy-dash 1.1s var(--ease) .2s both}
-.gy-gr .ic{position:absolute;inset:0;margin:auto;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.gy-g .tx{display:flex;flex-direction:column;gap:4px;min-width:0}
-.gy-g .tx>span{font:600 11.5px/1 var(--font);color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gy-g .tx>b{font:400 20px/1 var(--num);letter-spacing:-.02em;color:var(--ink);white-space:nowrap}
-.gy-g .tx>b>small{margin-left:3px;font:500 11.5px/1 var(--font);letter-spacing:0;color:var(--ink3)}
-.gy-gplus{all:unset;box-sizing:border-box;position:relative;flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#fff;color:var(--gy-cy);box-shadow:0 0 0 1px rgba(10,10,10,.08),0 2px 6px -2px rgba(10,10,10,.15);cursor:pointer;transition:transform .15s var(--ease)}
-.gy-gplus>svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round}
-.gy-gplus::after{content:"";position:absolute;inset:-7px} /* 点按区补到 44px */
-.gy-gplus:focus-visible{box-shadow:var(--focus)}
-.gy-gplus:disabled{opacity:.5;cursor:default}
-.gy-gauges.gy-nog{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 10px 10px 18px}
-.gy-gauges.gy-nog>*{border:0}
-.gy-gauges.gy-nog>.note{margin:0;font-size:13px}
-/* 人形 + 排行 */
-.gy-bs{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 176px;align-items:center;gap:18px}
-.gy-figs{position:relative;height:100%;min-height:0;min-width:0;display:flex;justify-content:center;padding:10px 0 18px}
-.gy-figs::after{content:"";position:absolute;left:16%;right:16%;bottom:4px;height:22px;border-radius:50%;background:radial-gradient(closest-side,rgba(10,10,10,.14),transparent);pointer-events:none}
-.gy-figs>svg{height:100%;aspect-ratio:648/1210;max-width:50%;overflow:visible}
+/* 健身页 #/gym 和 #/gym/train（同一张页）。人体图 .bd 主页和知识球也在用 */
+:root{--gy-fig-min:64px}
 .bd .base{fill:var(--line-soft)}
 .bd .skin{fill:var(--line-soft)}
 .bd .m{fill:var(--line-soft);cursor:pointer;transition:fill .3s,filter .2s}
@@ -91,635 +9,378 @@ body.settled .gy-stage :is(.reveal,.gy-gr .a,.gy-mr i>b,.fig .m,.wl,.area,.wd,.p
 .bd .next{stroke:var(--ink);stroke-width:1.8px;stroke-linejoin:round;stroke-dasharray:none}
 .bd .shine,.bd .base,.bd .skin{pointer-events:none}
 @media (hover:hover){.bd .m:hover{filter:brightness(.92)}}
-.gy-stage:not(.still) .fig .m{animation:gy-fade .7s var(--ease) calc(var(--j) * 30ms + 150ms) both}
-.gy-mr{display:flex;flex-direction:column;justify-content:center;gap:4px;min-width:0;min-height:0;overflow:hidden}
-.gy-mr>button{all:unset;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:5px;padding:5px 6px;margin:0 -6px;border-radius:10px;font:600 12.5px/1.25 var(--font);color:var(--ink);cursor:pointer;transition:background-color .16s ease,transform .2s cubic-bezier(.22,1,.36,1)}
-@media (hover:hover){.gy-mr>button:hover{background:var(--well);transform:translateX(2.5px)}}
-.gy-mr>button:focus-visible{box-shadow:var(--focus)}
-.gy-mr .n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gy-mr .n>small{font-weight:600;color:var(--ink3)}
-.gy-mr em{font:700 12.5px/1.25 var(--num);font-style:normal}
-.gy-mr i{grid-column:1/-1;display:block;height:6px;border-radius:99px;background:var(--line-soft);box-shadow:inset 0 1px 1px rgba(15,23,42,.05);overflow:hidden}
-.gy-mr i>b{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 45%,var(--surface)),var(--accent));box-shadow:inset 0 1px 0 rgba(255,255,255,.45);transform-origin:left}
-.gy-stage:not(.still) .gy-mr i>b{animation:gy-grow .9s var(--ease) calc(var(--i) * 60ms + 400ms) both}
-.gy-mr .zero{color:#9A5000}
-.gy-mr .zero i{background:#FEF4E6;box-shadow:inset 0 0 0 1px #F2C585}
-.gy-mr>.note{align-self:center}
-.gy-leg{display:flex;align-items:center;gap:8px;margin-top:6px;font:600 10.5px/1 var(--font);color:var(--ink3);white-space:nowrap}
-.gy-leg>i{flex:none;width:48px;height:6px;border-radius:999px;background:linear-gradient(90deg,#FFD6C8,#FF4D2D,#BE280E)}
-.gy-bnote{align-items:center;gap:6px;min-width:0;font:600 11.5px/1.2 var(--font);color:var(--ink2);white-space:nowrap}
-.gy-bnote>i{flex:none;width:14px;border-top:1.6px solid var(--ink)}
-.gy-bnote>em{margin-left:auto;font-style:normal;color:#9A5000;overflow:hidden;text-overflow:ellipsis}
-/* 本周 7 天：一排胶囊 */
-.gy-wk{list-style:none;margin:0;padding:14px 0 0;display:grid;grid-template-columns:repeat(7,minmax(min-content,1fr));gap:6px;border-top:1px solid var(--line)} /* 平时等宽，哪格的字放不下就自己变宽 */
-.gy-wk>li{box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:3px;min-width:0;height:30px;border-radius:999px;background:var(--well);font:600 11px/1 var(--font);color:var(--ink3);white-space:nowrap;overflow:hidden}
-.gy-wk>li>b{font:700 11px/1 var(--num)}
-.gy-wk>.s-done{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--gy-acc-t)}
-.gy-wk>.s-planned{background:none;border:1.5px dashed color-mix(in srgb,var(--accent) 55%,transparent);color:var(--gy-acc-t)}
-.gy-wk>.now{box-shadow:inset 0 0 0 1.5px var(--ink);color:var(--ink)}
-.gy-wk>.co{position:relative}
-.gy-wk>.co::after{content:"";position:absolute;top:3px;right:8px;width:6px;height:6px;border-radius:50%;background:var(--accent)} /* 教练改过的那天 */
-.modal .gy-wk{margin-top:16px}
 
-/* ===== 下一次训练 ===== */
-.gy-wo{padding:20px 22px}
-.gy-wt0{flex:none;display:flex;align-items:flex-start;gap:12px}
-.gy-wt0>div{flex:1;min-width:0}
-.gy-k{font:600 12.5px/1.3 var(--font);color:var(--gy-acc-t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gy-wh{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin-top:6px;font:800 26px/1.1 var(--font);letter-spacing:-.025em;color:var(--ink)}
-.gy-wh>.j{font-weight:200;color:var(--ink2)}
-.gy-wh>.tx{min-width:0}
-.gy-wh>.chip{align-self:center;font-size:12px;letter-spacing:0}
-.gy-wm{margin-top:6px;font:500 12.5px/1.35 var(--font);color:var(--ink3)}
-.gy-log{all:unset;box-sizing:border-box;flex:none;display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:999px;font:600 12.5px/1 var(--font);color:var(--ink2);box-shadow:inset 0 0 0 1px var(--line);cursor:pointer}
-@media (hover:hover){.gy-log:hover{background:var(--well)}}
-.gy-xl{flex:1;min-height:0;margin-top:14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:6px 12px;overflow:hidden}
-.gy-xt{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-width:0;min-height:0;padding:4px 6px;margin:0 -6px;border-radius:12px;cursor:pointer;
- transition:background-color .18s ease,transform .22s cubic-bezier(.22,1,.36,1),box-shadow .22s ease}
-@media (hover:hover){.gy-xt:hover{background:var(--well);transform:translateX(2.5px);box-shadow:inset 0 0 0 1px rgba(15,23,42,.06)}.gy-xt:hover>img{transform:scale(1.05)}}
-.gy-xt:focus-visible,.gy-more:focus-visible{box-shadow:var(--focus)}
-:is(.gy-xt,.gy-more)[hidden]{display:none}
-/* 动作放不下时的「还有 N 个动作」：高度写死，列表不用重排 */
-.gy-more{all:unset;box-sizing:border-box;flex:none;align-self:flex-start;display:flex;align-items:center;height:36px;margin:4px 0 0 -10px;padding:0 10px;border-radius:12px;font:600 12.5px/1.25 var(--font);color:var(--gy-acc-t);cursor:pointer}
-@media (hover:hover){.gy-more:hover{background:var(--well)}}
-.gy-xt>img{flex:none;width:48px;height:48px;max-height:100%;border-radius:12px;background:var(--well);object-fit:contain;padding:3px;box-sizing:border-box;transition:transform .24s cubic-bezier(.22,1,.36,1)}
-.gy-xt>.t{display:flex;flex-direction:column;gap:3px;min-width:0}
-.gy-xt b{font:600 12.5px/1.25 var(--font);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gy-xt small{font:500 11.5px/1.25 var(--font);color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gy-xt.co small{color:var(--gy-acc-t)} /* 教练改过的动作：文字写明改了什么，颜色只是帮着找 */
-/* 教练一行（gym-coach.js）：整行一个按钮；练完问的那行是一组按钮（.gy-fb） */
-.gy-cr{all:unset;box-sizing:border-box;flex:none;display:flex;align-items:center;gap:10px;width:100%;min-width:0;height:44px;margin-top:10px;padding:0 6px 0 12px;border-radius:12px;background:var(--well);font:500 13.5px/1.4 var(--font);color:var(--ink2);cursor:pointer;transition:background-color .16s ease}
-.gy-cr>svg,.gy-cq>svg,.gy-cbtn>svg{flex:none;width:24px;height:24px;fill:none;stroke:var(--gy-acc-t);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.gy-cr .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gy-cr .t span{max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.gy-cp{flex:none;display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:999px;background:#fff;box-shadow:inset 0 0 0 1px var(--line);font:600 12.5px/1.2 var(--font);color:var(--ink)}
-.gy-cr.gy-fb{gap:6px;padding:0 6px 0 0;cursor:auto}
-.gy-cq{all:unset;box-sizing:border-box;flex:1;display:flex;align-items:center;gap:10px;min-width:0;height:44px;padding-left:12px;border-radius:12px;cursor:pointer}
-.gy-fb-c{all:unset;box-sizing:border-box;position:relative;flex:none;min-width:40px;min-height:32px;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;background:#fff;box-shadow:inset 0 0 0 1px rgba(15,23,42,.1);font:600 12.5px/1.2 var(--font);color:var(--ink);cursor:pointer;transition:background .16s ease,transform .16s var(--ease)}
-.gy-fb-c::after{content:"";position:absolute;inset:-6px -2px} /* 点按区补到 44px 高 */
-.gy-fb-c:active{transform:scale(.97)}
-.gy-fb-c:disabled{opacity:.5;cursor:default}
-.gy-fb-c>.sh{display:none}
-@media (hover:hover){.gy-cr:not(.gy-fb):hover,.gy-cq:hover{background:var(--line-soft)}.gy-fb-c:not(:disabled):hover{background:var(--well)}}
-:is(.gy-cr,.gy-cq,.gy-fb-c,.gy-cbtn):focus-visible{box-shadow:var(--focus)}
-/* 休息 / 轻松有氧 / 先别练：占动作列表的位置 */
-.gy-rest{flex:1;min-height:0;margin-top:14px;padding:16px 18px;display:flex;flex-direction:column;align-items:flex-start;justify-content:safe center;gap:8px;border-radius:14px;background:var(--well);color:var(--ink2);overflow:hidden auto}
-.gy-rest>b{font:700 18px/1.3 var(--font);color:var(--ink)}
-.gy-rest>p,.modal .gy-rest>p{margin:0;font:500 13.5px/1.55 var(--font);color:inherit;max-width:44em}
-.gy-rest>.gy-lbtn{margin-top:4px;background:#fff;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
-.gy-rest.acute{background:var(--warn-soft);color:var(--warn)}
-.gy-rest.acute>b{color:var(--warn)}
-.gy-wo.gy-noex .gy-go{background:none;color:var(--ink2);font-size:14px;height:42px;padding:0 16px;box-shadow:inset 0 0 0 1px var(--line)} /* 今天不练：「开练」不当主按钮 */
-.gy-wo.gy-noex .gy-go>svg{display:none}
-.gy-ls{flex:none;display:grid;gap:6px;margin-top:10px}
-.gy-ls>.gy-stop{margin-top:0}
-/* 停了好几处：就医那句和「好了，恢复」不许被挤掉，让这几行自己滚 */
-.gy-ls:not(:empty){flex:0 1 auto;min-height:42px;margin:7px -3px 0;padding:3px;overflow-y:auto}
-.gy-ls+.gy-rest{flex:1 0 auto}
-.gy-stop{display:flex;align-items:center;justify-content:space-between;gap:10px;font:600 12.5px/1.3 var(--font);color:var(--gy-t)}
-.gy-stop>span>span+span{margin-left:.3em} /* 「En pause : Pectoraux (…)」三段之间的空格 */
-.gy-lbtn{all:unset;box-sizing:border-box;flex:none;display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:999px;background:var(--ink);color:#fff;font:600 12.5px/1 var(--font);cursor:pointer}
-.gy-lb{flex:none;display:flex;align-items:center;gap:10px;margin-top:14px}
-.gy-tool{all:unset;box-sizing:border-box;flex:none;display:inline-flex;align-items:center;gap:6px;height:42px;padding:0 15px 0 12px;border-radius:999px;font:600 13px/1 var(--font);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;transition:transform .15s var(--ease)}
-.gy-tool>svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-@media (hover:hover){.gy-tool:hover{background:var(--well)}}
-.gy-jd{display:flex;gap:5px}
-.gy-jd>*{all:unset;box-sizing:border-box;position:relative;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--line);font:700 11px/1 var(--num);color:var(--ink3);cursor:pointer}
-.gy-jd>*::after{content:"";position:absolute;inset:-5px -1px} /* 点按区补到 44px 高 */
-.gy-jd>.on{background:color-mix(in srgb,var(--accent) 12%,transparent);box-shadow:inset 0 0 0 1.5px var(--accent);color:var(--gy-acc-t)}
-.gy-jd>button:disabled{opacity:.4;cursor:default}
-@media (hover:hover){.gy-jd>button:not(:disabled):hover{box-shadow:inset 0 0 0 1px var(--ink3);color:var(--ink)}}
-/* 主按钮：砖红，白字 */
-.gy-go{margin-left:auto;display:inline-flex;align-items:center;gap:8px;height:48px;padding:0 20px 0 24px;border-radius:999px;background:var(--accent);color:#fff;font:700 19px/1 var(--font);letter-spacing:-.01em;white-space:nowrap;
- box-shadow:0 10px 22px -10px rgba(10,10,10,.45),inset 0 1px 0 rgba(255,255,255,.3);transition:transform .35s var(--ease)}
-.gy-go>svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform .35s var(--ease)}
-@media (hover:hover){.gy-go:hover{transform:scale(1.03)}.gy-go:hover>svg{transform:translateX(3px)}}
-:is(.gy-go,.gy-jd>*,.gy-tool,.gy-lbtn,.gy-log,.gy-wadd):focus-visible{box-shadow:var(--focus)}
-.gy-xfoot{flex-wrap:wrap;margin-top:18px}
-
-/* ===== 睡眠 / 步数小卡：大字平均 + 七个胶囊 ===== */
-.gy-sleep{--c:var(--gy-ind);--c2:var(--gy-ind2)}
-.gy-steps{--c:var(--accent);--c2:var(--tint-2)}
-.gy-cap{height:172px;padding:16px 18px}
-.gy-big{flex:none;margin-top:6px;font:200 30px/1 var(--num);letter-spacing:-.03em;color:var(--ink);white-space:nowrap;overflow:hidden}
-.gy-big>small{margin-left:5px;font:500 11px/1 var(--font);letter-spacing:0;color:var(--ink3)}
-.gy-pods{position:relative;flex:1;min-height:0;margin-top:10px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
-.gy-pods .pod{position:relative;border-radius:999px;
- background:linear-gradient(90deg,rgba(255,255,255,.92),rgba(234,238,247,.65) 50%,rgba(255,255,255,.92));
- box-shadow:inset 1.5px 0 3px rgba(255,255,255,.95),inset 0 0 0 1px rgba(15,23,42,.08);overflow:hidden;
- transition:transform .24s cubic-bezier(.22,1,.36,1)}
-.gy-pods .pod::after{content:"";position:absolute;top:4px;bottom:4px;left:3px;width:3px;border-radius:99px;background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,255,255,.15));pointer-events:none;z-index:2}
-.gy-pods .pod>b{position:absolute;left:1px;right:1px;bottom:1px;border-radius:999px;background:linear-gradient(180deg,var(--c2),var(--c));
- box-shadow:inset 0 2px 3px rgba(255,255,255,.65);transform-origin:bottom;z-index:1}
-.gy-stage:not(.still) .gy-pods .pod>b{animation:gy-rise .8s var(--ease) .3s both}
-.gy-pods .nd{background:repeating-linear-gradient(180deg,rgba(15,23,42,.06) 0 2px,transparent 2px 6px);box-shadow:inset 0 0 0 1px rgba(15,23,42,.05)}
-.gy-pods .nd::after{display:none}
-.gy-pods .now{box-shadow:0 0 0 1.6px var(--ink),0 6px 14px -8px rgba(15,23,42,.35)}
-.gy-pods .tl{position:absolute;left:-3px;right:-3px;border-top:1.5px dashed rgba(15,23,42,.28);z-index:3}
-@media (hover:hover){.gy-cap:hover .gy-pods .now{transform:translateY(-2px)}}
-.gy-d7{flex:none;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin-top:5px;font:600 9.5px/1 var(--font);color:var(--ink3);text-align:center}
-.gy-cap.big{display:flex;flex-direction:column;height:180px;margin-top:16px;padding:0}
-.gy-cap.big .gy-d7{font-size:11px;margin-top:8px}
-
-/* ===== 体重一条：大字 + 「→ 目标体重 · 还差多少」+ 细进度条 + 「+」 ===== */
-.gy-wtl{grid-column:1/-1;flex-direction:row;align-items:center;gap:14px;padding:14px 18px}
-.gy-wtl>h2{flex:none;font:700 14px/1 var(--font)}
-.gy-hb{all:unset;cursor:pointer;border-radius:6px}
-.gy-hb:focus-visible{box-shadow:var(--focus)}
-.gy-wn{flex:none;font:200 28px/1 var(--num);letter-spacing:-.03em;color:var(--ink);white-space:nowrap}
-.gy-wn>small{margin-left:3px;font:500 12px/1 var(--font);letter-spacing:0;color:var(--ink3)}
-.gy-wmid{flex:1;min-width:0;display:flex;flex-direction:column;gap:7px}
-.gy-wmid>p{display:flex;justify-content:space-between;gap:10px;font:500 12px/1.2 var(--font);color:var(--ink2);white-space:nowrap}
-.gy-wmid>p>span{overflow:hidden;text-overflow:ellipsis}
-.gy-wmid>p>.due{font-weight:700;color:var(--gy-acc-t)}
-.gy-wbar{display:block;height:7px;border-radius:999px;background:var(--line-soft);box-shadow:inset 0 1px 2px rgba(15,23,42,.07);overflow:hidden}
-.gy-wbar>b{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 45%,var(--surface)),var(--accent));box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}
-.gy-wadd{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--ink);color:#fff;cursor:pointer;
- box-shadow:0 8px 18px -10px rgba(15,23,42,.5),inset 0 1px 0 rgba(255,255,255,.25);transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .2s ease}
-.gy-wadd.due{background:var(--accent);box-shadow:0 10px 22px -10px color-mix(in srgb,var(--accent) 65%,transparent),inset 0 1px 0 rgba(255,255,255,.35)}
-@media (hover:hover){.gy-wadd:hover{transform:scale(1.07)}}
-.gy-wadd>svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
-.gy-wtl>.note{flex:1;margin:0}
-
-/* 体重图：真实称重橙线 + 淡橙面积，计划灰虚线，目标绿虚线 / 淡绿带，「今天」竖线；没有格网 */
-.gy-chart{position:relative;border-radius:12px;outline:none;touch-action:pan-y;cursor:pointer}
-.gy-chart:focus-visible{box-shadow:var(--focus)}
-.gy-chart svg{display:block;width:100%;height:100%;fill:none;overflow:visible}
-.gy-chart text{stroke:none;fill:var(--ink3);font:500 11px var(--num)}
-.gy-chart .tn{font-weight:700;fill:var(--ink)}
-.gy-chart .pl{font:700 12px var(--num);fill:var(--ink)}
-.gy-chart .gl{font-weight:700;fill:var(--success);stroke:var(--card);stroke-width:4px;paint-order:stroke} /* 白边：计划虚线收尾正好穿过这行字 */
-.gy-chart .goal{stroke:var(--success);stroke-width:1.2;stroke-dasharray:2 4;opacity:.75}
-.gy-chart .band{fill:var(--success);opacity:.08}
-.gy-chart .plan{stroke:var(--ink);stroke-opacity:.28;stroke-width:1.5;stroke-dasharray:5 6}
-.gy-chart .now{stroke:var(--ink);stroke-opacity:.15}
-.gy-chart .cross{stroke:var(--ink3);stroke-opacity:.5}
-.gy-chart .area{fill:url(#gy-area);stroke:none}
-.gy-chart .wl{stroke:url(#gy-wl);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
-.gy-chart .wd{fill:#fff;stroke:var(--accent);stroke-width:2.5;transform-box:fill-box;transform-origin:center}
-.gy-chart .wd.last{fill:var(--accent);stroke:#fff;stroke-width:3}
-.gy-chart .st{fill:#fff;stroke:var(--ink3);stroke-width:2}
-.gy-chart .wl.in{stroke-dasharray:100;animation:gy-arc 1.2s var(--ease) .2s both}
-.gy-chart .area.in{animation:gy-fade .8s var(--ease) .6s both}
-.gy-chart .wd.last.in{animation:gy-pop .42s var(--ease) 1.1s both}
-.gy-tip{position:absolute;transform:translateX(-50%);display:grid;gap:1px;padding:6px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);font:500 11.5px/1.35 var(--font);color:var(--ink3);white-space:nowrap;pointer-events:none}
-.gy-tip[hidden]{display:none}
-.gy-tip>b{font:700 14px/1.2 var(--num);color:var(--ink)}
-
-
-/* ===== 抽屉里的东西：今天三格说明、目标原因、历次称重、近 7 天 ===== */
-.gy-ri{list-style:none;padding:0;margin-top:14px;display:grid;gap:14px}
-.gy-ri>li>div{display:grid;grid-template-columns:10px minmax(0,1fr) auto auto;align-items:baseline;gap:10px}
-.gy-ri>li>div>i{align-self:center;width:10px;height:10px;border-radius:50%;background:var(--c)}
-.gy-ri>li>div>b{font:700 14.5px/1.3 var(--font)}
-.gy-ri>li>div>b+b{font:700 15px/1.3 var(--num);color:var(--ink)}
-.gy-ri>li>div>b+b>small{margin-left:3px;font:500 12px/1 var(--num);color:var(--ink3)}
-.gy-ri em.ok{font:700 12px/1.3 var(--font);font-style:normal;color:var(--success)}
-.modal .gy-ri p{margin:3px 0 0 20px;font-size:13px;line-height:1.5}
-.gy-h4{margin-top:22px;font:700 13px/1.3 var(--font);color:var(--ink3)}
-.gy-facts{display:flex;gap:20px;min-width:0;margin-top:10px}
-.gy-facts>div{display:flex;flex-direction:column;gap:2px;min-width:0;font:500 12px/1.3 var(--font);color:var(--ink3)}
-.gy-facts b{font:300 24px/1.1 var(--num);letter-spacing:-.02em;color:var(--ink);white-space:nowrap}
-.gy-facts b small{margin-left:2px;font:600 12px/1 var(--font);color:var(--ink3)}
-.gy-rs{margin:10px 0 0;padding-left:18px;display:grid;gap:4px;font-size:13px;line-height:1.5;color:var(--ink2)}
-.gy-lost{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin-top:10px;font:600 13px/1.3 var(--font);color:var(--ink2)}
-.gy-lost>b{font:700 18px/1 var(--num);color:var(--ink)}
-.gy-lost>b small{margin-left:2px;font:600 12px/1 var(--font);color:var(--ink3)}
-.gy-st{align-self:center;padding:4px 10px;border-radius:999px;background:var(--well);font:700 12px/1.3 var(--font);color:var(--ink2);white-space:nowrap}
-.gy-st.ahead{background:var(--success-soft);color:var(--success)}
-.gy-st.behind{background:var(--gy-soft);color:var(--gy-t)}
-/* 体重抽屉（照 dd.png）：最近一次的大字、历次称重、计划一行，下面改目标 */
-.gy-wnow{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;margin-top:6px;font:500 14px/1.3 var(--font);color:var(--ink3)}
-.gy-wnow>b{margin-right:10px;white-space:nowrap;font:800 34px/1.1 var(--num);letter-spacing:-.03em;color:var(--ink)}
-.gy-wnow>b>small{margin-left:4px;font:800 22px/1 var(--num)}
-.gy-wplan{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:12px 2px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:500 13px/1.4 var(--font);color:var(--ink3)}
-.gy-wplan>b{font:700 13.5px/1.4 var(--num);color:var(--ink);text-align:right}
-.gy-wl+.gy-wplan{border-top:0}
-/* 肌肉抽屉：这块每周几组、0 组「该补了」，停练的「恢复练这块」；下面细分肌群里这块加粗 */
-.gy-mu{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;margin-top:2px;font:500 14px/1.4 var(--font);color:var(--ink3)}
-.gy-mu>b{font:300 28px/1 var(--num);letter-spacing:-.02em;color:var(--ink)}
-.gy-zero{padding:3px 9px;border-radius:999px;background:var(--warn-soft);font-weight:700;color:var(--warn)}
-.modal .gy-stop{color:var(--gy-t)}
-.modal .gy-stop .gy-lbtn{background:var(--ink);min-height:40px}
-.modal .gy-vol{margin-top:18px}
-.gy-vol>h4{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 10px;margin:0 0 10px}
-.gy-vol>h4>small{font:500 12px/1.3 var(--font);color:var(--ink3)}
-.gy-bars>span.on{font-weight:800;color:var(--ink)}
-.gy-wl{list-style:none;padding:0;margin-top:14px}
-.gy-wl>li{display:grid;grid-template-columns:3.4em auto minmax(0,1fr) auto;align-items:baseline;gap:12px;padding:10px 2px;border-top:1px solid var(--line)}
-.gy-wl .d{font:500 13px/1.3 var(--num);color:var(--ink3)}
-.gy-wl b{font:700 17px/1.2 var(--num);color:var(--ink)}
-.gy-wl b small{margin-left:2px;font:600 11.5px/1 var(--font);color:var(--ink3)}
-.gy-wl>li>small{min-width:0;font:500 12.5px/1.3 var(--font);color:var(--ink3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gy-wl em{font:700 13px/1.3 var(--num);font-style:normal;color:var(--ink2)}
-.gy-wl em.up{color:var(--gy-t)}
-.modal .gy-weigh{margin-top:14px}
-.modal .gy-acts .btn{min-height:46px}
-
-/* 体重抽屉里的图：固定高度 */
-.modal .gy-chart{height:200px;margin-top:14px}
-
-/* 训练页和动作详情的示范区（11-30）：动作线稿放在浅底上，右下角「看视频」，点了才播（style.css 的 .photo 是给照片的，这里盖掉） */
-.photo.art{background:var(--well)}
-.photo.art>img{object-fit:contain;padding:5% 0;box-sizing:border-box}
-.photo.art>.vplay{left:auto;top:auto;right:12px;bottom:12px;margin:0;width:auto;height:40px;padding:0 16px 0 12px;display:inline-flex;align-items:center;gap:7px;border-radius:999px;background:var(--ink);color:#fff;font:700 13px/1 var(--font)}
-.photo.art>.vplay>svg{width:13px;height:13px;margin:0;fill:#fff}
-.adj-opt>img,.gy-pic{object-fit:contain;background:var(--well)}
-@media (max-width:820px){.photo.art>.vplay{right:8px;bottom:8px;height:34px;padding:0 12px 0 10px;font-size:12px}}
-
-/* 窄电脑窗口（821–1100，比如 900×800）：排行窄一点，训练卡的动作单一列、少列几个 */
-@media (min-width:821px) and (max-width:1100px){
- .gy-stage{gap:14px}
- .gy-col,.gy-two{gap:12px}
- .gy-card{padding:18px 18px}
- .gy-bs{grid-template-columns:minmax(0,1fr) 132px;gap:10px}
- .gy-mr .n>small,.gy-leg{display:none}
- .gy-g{gap:8px;padding:0 8px}
- .gy-gr{width:34px;height:34px}
- .gy-gr.gy-vial-mini{width:24px;height:36px;margin:0 2px}
- .gy-g .tx>span>.x,.gy-g .tx>b>small{display:none}
- .gy-g .tx>b{font-size:17px}
- .gy-xl{grid-template-columns:minmax(0,1fr)}
- .gy-xl>:nth-child(n+6){display:none}
- .gy-wh{font-size:22px}
- .gy-lb>.gy-tool>span{display:none}
- .gy-lb>.gy-tool{padding:0 12px}
- .gy-jd{gap:2px}.gy-jd>*{width:30px;height:30px}
- .gy-lb{gap:6px}
- .gy-go{height:44px;padding:0 16px}.gy-go>svg{display:none}
- .gy-wk{gap:3px}
- .gy-cap{height:150px;padding:14px}
- .gy-big{font-size:24px}
-
+/* 本页自带页头，外壳那条不显示（和日程等页同一个做法） */
+body[data-m=gym] .top { display: none; }
+.pg-gym.k-app { display: grid; grid-template: 64px minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; }
+@media (max-width: 820px) {
+  .pg-gym.k-app button, .k-sheet:has(.pg-gym.gp-in) button { min-width: 44px; min-height: 44px; }
 }
-/* 1366 以下的电脑：训练卡底下一排放不下「热身」两个字，只留图标，名字在 title */
-@media (min-width:821px) and (max-width:1366px){.gy-lb>.gy-tool>span{display:none}.gy-lb>.gy-tool{padding:0 12px}.gy-jd{gap:3px}
- /* 再窄就让 J1–J5 的圆点一起缩，别把「开练」挤出卡片 */
- .gy-wo>.gy-lb>.gy-jd{flex:0 1 auto;min-width:0;align-items:center}.gy-wo>.gy-lb>.gy-jd>*{flex:0 1 auto;height:auto;aspect-ratio:1}}
-/* 矮的电脑窗口（1280×800、900×800）：人形和卡片都收一点 */
-@media (min-width:821px) and (max-height:860px){
- .gy-card{padding-top:18px;padding-bottom:18px}
- .gy-gauges{margin-top:10px;padding:8px 6px}
- .gy-cap{height:150px}
- .gy-wtl{padding:12px 18px}
- .gy-wk{padding-top:10px}.gy-wk>li{height:28px}
- /* 有「先不练」那行时会把「开练」顶出卡片：那行只写一行 */
- .gy-wo .gy-stop{flex-wrap:nowrap;white-space:nowrap}
- .gy-wo .gy-stop>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
- .gy-wo .gy-stop>span>span:nth-child(3){display:none}
- .gy-wo>.gy-ls{max-height:84px} /* 露两条，多的滚 */
- /* 休息块的按钮放到标题右边：省出一行，停了好几处时「开练」那行也不出卡片 */
- .gy-wo>.gy-rest{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;align-content:safe center;gap:4px 10px;padding:10px 14px}
- .gy-wo>.gy-rest>p{grid-column:1/-1}
- .gy-wo>.gy-rest>.gy-lbtn{grid-area:1/2;margin:0}
-}
+/* 名字用 gp- 的几个：gy- 的同名样式还在 style.css 里（旧健身页的），叫 gy- 会被它染上 */
+/* 健身页。电脑一屏：左上主卡（今天练什么 / 正在练），右上人体，下面是这周的小人和身体数据。训练时主卡占满左边整列 */
+.pg-gym .gp { min-height: 0; display: grid; gap: var(--gap); grid-template: minmax(min-content, 480fr) minmax(16.5vh, 156fr) minmax(16.5vh, 156fr) / minmax(0, 464fr) minmax(0, 220fr) minmax(0, 288fr) minmax(0, 192fr); }
+.pg-gym .gy-hero { grid-area: 1 / 1 / 2 / 3; padding: 20px 24px 12px; }
+.pg-gym .gp-body { grid-area: 1 / 3 / 2 / 5; }
+.pg-gym .gy-week { grid-area: 2 / 1 / 4 / 2; }
+.pg-gym .gy-act { grid-area: 2 / 2 / 4 / 3; }
+.pg-gym .gy-weight { grid-area: 2 / 3 / 3 / 5; }
+.pg-gym .gy-sleep { grid-area: 3 / 3 / 4 / 4; }
+.pg-gym .gy-water { grid-area: 3 / 4 / 4 / 5; }
+.pg-gym .training .gy-hero { grid-area: 1 / 1 / 4 / 3; }
+.pg-gym .gy-log { grid-area: 2 / 3 / 4 / 5; }
+.pg-gym .gy-defs { position: absolute; width: 0; height: 0; }
+.pg-gym .gy-defs .a { fill: var(--tint); }
+.pg-gym .gy-defs .b { fill: color-mix(in srgb, var(--accent) 58%, transparent); }
+.pg-gym .gy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pg-gym .gy-plain { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; transition: transform .16s var(--out); }
+.pg-gym .gy-plain:active { transform: scale(.97); }
+.pg-gym .gy-count { margin-left: auto; font-size: 20px; line-height: 24px; white-space: nowrap; }
+.pg-gym .gy-count small { font-size: 12px; color: var(--ink-3); }
 
-/* ===== 手机（≤820）：一屏 —— 身体（吃掉剩下的高度）→ 训练一条 → 睡眠 | 步数 | 体重 ===== */
-@media (max-width:820px){
- /* 页头里健身自己的两样：日期 · 本周 x/n，右边称重圆钮 */
- body[data-m=gym] .top:not(.sub) #today-date{display:none}
- .gy-hd{display:contents}
- .top.sub .gy-hd{display:none}
- .gy-hs{flex:1;min-width:0;font:500 12.5px/1.3 var(--font);color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- .gy-hw{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);cursor:pointer}
- .gy-hw.due{color:var(--accent)}
- .gy-hw svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
- .gy-hw:focus-visible{box-shadow:var(--focus)}
- .gy-hw:active{transform:scale(.95)}
+/* 主卡 */
+.pg-gym .gy-hero > .k-card-b { display: grid; column-gap: 16px; grid-template: "head pic" auto "now pic" minmax(min-content, 1fr) "acts pic" auto "reel reel" auto / minmax(0, 44fr) minmax(0, 56fr); }
+.pg-gym .gp-pic { grid-area: pic; min-height: 0; position: relative; }
+.pg-gym .gp-pic > img { position: absolute; inset: -6px 0 6px; width: 100%; height: calc(100% - 4px); object-fit: contain; }
+.pg-gym .gy-hero img { filter: brightness(0) invert(1); }
+.pg-gym .gp-pic > .gy-fig { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pg-gym .gy-hero .gy-next .gy-fig { width: 36px; height: 36px; }
+.pg-gym .gy-reel .gy-fig { width: 52px; height: 52px; }
+.pg-gym .gy-opt .gy-fig { width: 48px; height: 56px; }
+.pg-gym .gy-hero .k-load { grid-column: 1; grid-row: 1 / 3; align-self: center; }
+.pg-gym .gy-hero .k-load p { font-size: 18px; line-height: 26px; }
+.pg-gym .gy-hero .k-state { grid-column: 1 / -1; grid-row: 1 / -1; }
+.pg-gym .gy-head { grid-area: head; display: grid; gap: 4px; justify-items: start; }
+.pg-gym .gy-head > p { display: flex; align-items: center; gap: 8px; }
+.pg-gym .gy-hero .k-tag { color: var(--accent-ink); background: var(--on-accent); }
+.pg-gym .gy-head h2 { font-size: 26px; line-height: 34px; font-weight: 500; letter-spacing: .02em; }
+.pg-gym .gy-coach { font-size: 12px; line-height: 20px; border-bottom: 1px solid color-mix(in srgb, var(--on-accent) 45%, transparent); white-space: normal; text-align: left; }
+.pg-gym .gy-coach span span { display: inline-block; } /* 一行放不下就在逗号后面换 */
+.pg-gym .gy-coach .k-icon { width: 14px; height: 14px; }
+.pg-gym .gy-now { grid-area: now; align-self: center; display: grid; gap: 2px; }
+.pg-gym .gy-now h3 { font-size: 16px; line-height: 24px; }
+.pg-gym .gy-now p { font-size: 13px; line-height: 20px; }
+.pg-gym .gy-now .gy-big { font-size: 60px; line-height: 64px; letter-spacing: -.03em; font-variant-numeric: proportional-nums; }
+.pg-gym .gy-now .gy-big.word { font-size: 36px; letter-spacing: .01em; }
+.pg-gym .gy-big small { margin-left: 6px; font-size: 16px; letter-spacing: 0; }
+.pg-gym .gp-acts { grid-area: acts; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 0 14px; }
+.pg-gym .k-btn.gy-go { height: 48px; padding: 0 32px; font-size: 16px; }
+.pg-gym .gy-ghost { height: 36px; padding: 0 10px; border-radius: 999px; color: var(--on-accent); }
+.pg-gym .solid :focus-visible { outline-color: var(--on-accent); }
 
- .gy-stage{display:flex;flex-direction:column;gap:10px}
- .gy-card{padding:14px}
- /* 身体：三格、人形、一行说明；排行、7 天、副标题都进抽屉 */
- .gy-body{flex:1;grid-template-rows:auto auto minmax(0,1fr) auto}
- .gy-body .gy-mut,.gy-mr,.gy-body>.gy-wk{display:none}
- .gy-bs{grid-template-columns:minmax(0,1fr);gap:0}
- .gy-figs{gap:4px;padding:4px 0 12px}
- .gy-bnote{display:flex;margin-top:2px}
- .gy-gauges{margin:8px 0 0;padding:8px 2px;border-radius:16px}
- .gy-g{gap:7px;padding:0 7px}
- .gy-gw{padding-right:6px}
- .gy-gr{width:34px;height:34px}
- .gy-gr.gy-vial-mini{width:24px;height:36px;margin:0 2px}
- .gy-gr .ic{width:13px;height:13px}
- .gy-g .tx>span>.x,.gy-g .tx>b>small{display:none}
- .gy-g .tx>span{font-size:10.5px}
- .gy-g .tx>b{font-size:15px}
- .gy-gplus{width:26px;height:26px}
- .gy-gplus>svg{width:12px;height:12px}
- .gy-gplus::after{inset:-9px}
- .gy-gauges.gy-nog{padding:8px 8px 8px 14px}
- .gy-gauges.gy-nog>.note{font-size:12px}
- /* 训练一条：标题 + 一排缩略图，右边「开练」；点卡片开动作单抽屉（热身、补记、换一天都在里面） */
- .gy-r{flex:none;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:auto auto;gap:10px}
- .gy-wo{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px;padding:14px 16px}
- .gy-wt0{grid-column:1}
- .gy-wo>:is(.gy-cr,.gy-rest){grid-column:1/-1}
- .gy-fb-c>.lg,.gy-cr .t .lg{display:none}
- .gy-fb-c>.sh{display:inline}
- .gy-wo>.gy-rest{margin-top:8px;padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px}
- .gy-wo>.gy-rest>b{font-size:15px}
- .gy-wo>.gy-rest>p{grid-column:1;font-size:12.5px;line-height:1.45;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
- .gy-wo>.gy-rest.acute>p{display:block;grid-column:1/-1} /* 就医提示一个字都不省；走满整宽，法语按钮长，挤在旁边会把人形顶没 */
- .gy-wo>.gy-ls{grid-column:1/-1;display:flex;gap:16px;min-width:0;min-height:0;margin:5px -3px -3px;padding:3px;overflow-x:auto;scrollbar-width:none} /* 停几处都只占一行，横着滑：再高就把身体卡顶没了 */
- .gy-ls>.gy-stop{flex:1 0 auto}
- .gy-cq>svg{display:none} /* 问题和三个词要排在一行里 */
- .gy-cq{padding-left:12px}
- .gy-wo>.gy-rest>.gy-lbtn{grid-area:1/2/span 2;align-self:center;margin:0;min-height:44px}
- .gy-wo>.gy-rest.acute>.gy-lbtn{grid-area:1/2} .gy-wo>.gy-rest.acute>b{align-self:center}
- .gy-log,.gy-wm,.gy-xl,.gy-wo>.gy-ls:not(.pain),.gy-wo>.gy-lb>.gy-tool,.gy-wo>.gy-lb>.gy-jd{display:none} /* 只藏卡片上的；抽屉底下的热身、补记、换一天、结束训练要留着 */
- .gy-wh{margin-top:4px;flex-wrap:nowrap;font-size:19px;white-space:nowrap}
- .gy-wh>.tx{overflow:hidden;text-overflow:ellipsis}
- .gy-wh>.chip{display:none}
- .gy-wo>.gy-lb{grid-column:2;grid-row:1;margin:0}
- .gy-go{height:44px;padding:0 16px 0 18px}
- .gy-strip{grid-column:1/-1;display:flex;gap:6px;margin-top:10px}
- .gy-strip>img{flex:1;min-width:0;aspect-ratio:1;max-height:42px;border-radius:10px;background:var(--well);object-fit:contain;padding:2px;box-sizing:border-box}
- .gy-strip>.co{outline:2px solid var(--accent);outline-offset:-2px} /* 教练改过的：主色内描边 */
- /* 三块小卡 */
- .gy-two{display:contents}
- .gy-cap,.gy-wtl{height:116px;padding:12px}
- .gy-cap .gy-mut,.gy-d7{display:none}
- .gy-big>small{font-size:11px;line-height:1} /* 12-01 审核：手机上也写「平均」，不然和顶上「昨晚」对不上 */
- .gy-big{margin-top:4px;font-size:20px}
- .gy-pods{gap:3px;margin-top:8px}
- .gy-wtl{grid-column:auto;flex-direction:column;align-items:stretch;justify-content:space-between;gap:4px}
- .gy-wtl>h2{font-size:14px;line-height:1.3}
- .gy-wn{font-size:22px}
- .gy-wadd,.gy-wmid>p>span+span{display:none}
- .gy-wmid{flex:none;gap:6px}
- .gy-wmid>p{font-size:11px}
-}
-@media (max-width:820px) and (max-height:760px){
- /* 矮手机：平时收成「开练」左边一颗圆钮，只有要问练得怎么样时才露整行 */
- .gy-wo>.gy-cr:not(.gy-fb){display:none}
- .gy-wo>.gy-lb>.gy-cbtn{all:unset;box-sizing:border-box;position:relative;display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:50%;background:var(--well);cursor:pointer}
- .gy-wo:has(>.gy-fb)>.gy-lb>.gy-cbtn{display:none}
- .gy-wo>.gy-lb>.gy-cbtn.on::after{content:"";position:absolute;top:0;right:0;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px #fff}
- .gy-wo>.gy-lb>.gy-cbtn.down::after{background:var(--warn)} /* 教练用不了 */
- .gy-wo>.gy-lb>.gy-cbtn:focus-visible{box-shadow:var(--focus)}
- .gy-strip{display:none}
- .gy-cap,.gy-wtl{height:100px}
- .gy-wtl{padding-block:8px;gap:2px}.gy-wmid{gap:3px} /* 100px 高装得下两行字和进度条 */
- .gy-wo{padding:12px 14px}
-}
-@media (max-width:380px){.gy-go>svg{display:none}.gy-g{padding:0 5px;gap:5px}.gy-gr{width:30px;height:30px}.gy-gr.gy-vial-mini{width:22px;height:32px;margin:0 1px}} /* 375 宽放不下，箭头先让 */
-/* 12-01「结束训练」：手机和窄屏上别的工具按钮只剩图标，这个要把字留着（点错的代价大） */
-.gy-lb>.gy-tool.gy-end>span{display:inline}
-.gy-lb>.gy-tool.gy-end{padding:0 15px 0 12px}
-/* 12-01 训练页「要领」：动作图左下角的白胶囊（和右下黑色「看视频」配一对），点了从底部弹出 */
-.tips{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:7px;height:40px;padding:0 12px 0 11px;border-radius:999px;background:rgba(255,255,255,.94);color:var(--ink);font:700 13px/1 var(--font);box-shadow:0 6px 18px -8px rgba(22,24,29,.35);cursor:pointer;transition:transform .2s var(--ease)}
-.tips>svg{flex:none;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.tips>svg:last-child{width:12px;height:12px;color:var(--ink3)}
-.tips:active{transform:scale(.97)}
-.tips:focus-visible{box-shadow:var(--focus)}
-.photo.art>.tips{position:absolute;left:12px;bottom:12px}
-.exb>.tips{align-self:flex-start;background:var(--well);box-shadow:none} /* 放视频时图没了，挪到卡里 */
-@media (max-width:820px){.photo.art>.tips{left:8px;bottom:8px;height:34px;padding:0 10px;font-size:12px}}
-.modal .tip-cues{gap:12px;margin:10px 0 18px}
-.modal .tip-cues li{gap:12px;font-size:15px;line-height:1.55;color:var(--ink)}
-.modal .tip-cues li:before{width:24px;height:24px;font-size:12px;margin-top:0}
-.modal .tip-note{margin:0 0 16px;font-size:13.5px;line-height:1.55}
-/* 超级组两张都能记了：没轮到的那张不再变灰（像点不了） */
-.ex.wait{opacity:1}
-/* 手机：「完成这一组」任何高度都贴在卡底、不被切（以前只有矮手机才贴，812 高的也会切掉半个，要拖）；放不下的在卡里滚 */
-@media (max-width:820px){
- .train .ex>.photo{flex:0 1000 auto;min-height:88px}
- .train .ex>.exb,.train .ex>.exb:not(:has(.tips[open])){flex:1 1 auto;min-height:0;overflow:auto}
- .exb>.go-set{position:sticky;bottom:0;z-index:2;flex:none}
-}
-/* —— 12-01 审核改的训练页 —— */
-/* 进度格：手机上名字放不下，放动作小线稿（两张 = 超级组） */
-.strip>.seg>.thumbs{display:none}
-@media (max-width:820px){
- .strip>.seg{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:20px 5px;column-gap:3px;row-gap:5px;align-content:center;align-items:center;padding:0 6px}
- .strip>.seg>.thumbs{display:flex;justify-content:flex-end;gap:1px;min-width:0;overflow:hidden}
- .strip>.seg>.thumbs>img{height:20px;width:auto;max-width:24px;object-fit:contain}
- .strip>.seg>i{grid-column:1/-1}
-}
-/* 卡上的上次 / 备注最多三行，不把加减钮挤出去 */
-.exb>.ex-info{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
-.ex-err{margin:-2px 0 0;font:600 13px/1.3 var(--font);color:var(--error)}
-/* 视频弹层：16:9 全宽 */
-.vid-16x9{margin-top:12px;width:100%;aspect-ratio:16/9;border-radius:16px;overflow:hidden;background:#111}
-.vid-16x9>iframe{display:block;width:100%;height:100%;border:0}
-/* 休息：页面顶上一条，不挡下面的卡 */
-.rest{inset:calc(10px + env(safe-area-inset-top)) 12px auto 12px;background:none;place-items:start center;pointer-events:none}
-.rest .panel{pointer-events:auto;width:min(560px,100%);padding:10px 12px;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"c i" "c r";column-gap:12px;row-gap:6px;align-items:center;text-align:left;border-radius:20px;box-shadow:0 14px 32px -14px rgba(22,24,29,.4)}
-.rest .clock{grid-area:c;margin:0;width:64px;height:64px}
-.rest .clock .t b{font-size:17px}
-.rest .clock .t small{display:none}
-.rest .clock circle{stroke-width:9}
-.rest-i{grid-area:i;min-width:0}
-.rest .nextup{margin:2px 0 0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rest .row{grid-area:r;flex-wrap:nowrap;justify-content:flex-start;gap:6px}
-.rest .row .chipbtn{min-height:36px;padding:0 11px}
-/* 练完一屏 */
-.done-sum{width:100%;max-width:560px;margin:auto;display:flex;flex-direction:column;gap:14px;padding:8px 2px}
-.done-sum>h2{font:800 30px/1.1 var(--font);letter-spacing:-.02em}
-.done-sum>.sum-t{margin-top:-8px;font:600 15px/1.3 var(--font);color:var(--ink2)}
-.done-sum>h3{margin-top:4px;font:700 14px/1.3 var(--font)}
-.sum-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:10px}
-.sum-stats>div{display:flex;flex-direction:column;gap:6px;padding:14px 16px;border-radius:16px;background:var(--well)}
-.sum-stats b{font:800 30px/1 var(--num);letter-spacing:-.02em;color:var(--ink)}
-.sum-stats small{font:500 12.5px/1.2 var(--font);color:var(--ink3)}
-.sum-up{list-style:none;padding:0;display:grid;gap:6px}
-.sum-up>li{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;background:var(--gy-soft);font-size:14px}
-.sum-up b{color:var(--gy-t);white-space:nowrap}
-.sum-row{display:flex;gap:10px;margin-top:4px}
-.sum-row>.go-set{flex:1}
-.gy-off-train :is(.go-set,.sum-row){margin-top:14px}
-.gy-off-train .sum-row>.go-set{margin-top:0}
-.gy-off-train .gy-done>.btn{margin-top:14px;min-height:44px}
-.gy-off-train .gy-err{margin:8px 0 0}
-.gy-off-train .gy-set{margin-top:10px}
-.gy-off-train .gy-set .field{box-sizing:border-box;min-height:48px}
-.sum-row>.btn{min-height:54px;border-radius:16px}
-/* 重量 14.5 这种四位数在手机上被切成「14.」：数字跟着框宽缩 */
-.stp>.v{container-type:inline-size}
-.stp input{font-size:min(22px,36cqi)}
-/* 手机：顶上两颗胶囊并一行、底下提示和「提前结束」并一行，省出的高度给卡（以前「完成这一组」会压住加减钮） */
-@media (max-width:820px){
- .train-tools{flex-wrap:nowrap;min-width:0}
- .tpill{min-width:0;padding:0 10px;font-size:12.5px}
- .tpill>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- .train-foot{flex-wrap:nowrap}
- .train-foot>.train-hint{flex:1;min-width:0;font-size:12px;line-height:1.35}
- .train-foot>.save{flex:none;min-height:44px;padding:0 16px}
- .train .ex>.photo{min-height:72px}
-}
-.rest .row .chipbtn{white-space:nowrap;font-size:12.5px}
-.sum-hit{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:13.5px;color:var(--ink2)}
-.sum-m{padding:3px 10px;border-radius:999px;background:var(--gy-soft);color:var(--gy-t);font-weight:600}
-.tip-figs{flex:none;display:flex;gap:2px;height:var(--h,96px)}
-.tip-figs>svg{height:100%;width:auto;aspect-ratio:648/1210;overflow:visible}
+/* 一天的动作排成一条 */
+.pg-gym .gy-reel { grid-area: reel; display: flex; gap: 4px; margin: 0 -8px; padding: 8px 0 0; border-top: 1px solid color-mix(in srgb, var(--on-accent) 28%, transparent); list-style: none; }
+.pg-gym .gy-reel li { flex: 1 1 0; min-width: 0; position: relative; }
+.pg-gym .gy-reel button { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 2px 6px; border-radius: var(--r-in); font-size: 11px; line-height: 14px; text-align: center; text-wrap: balance; transition: transform .16s var(--out); }
+.pg-gym .gy-reel button:active { transform: scale(.97); }
+.pg-gym .gy-reel img { width: 52px; height: 52px; }
+.pg-gym .gy-reel .warm .k-icon { width: 28px; height: 28px; margin: 12px; stroke-width: 1.500; }
+.pg-gym .gy-reel [aria-current] { background: color-mix(in srgb, var(--accent-deep) 72%, transparent); }
+.pg-gym .gy-reel .off { opacity: .55; text-decoration: line-through; }
+.pg-gym .gy-reel .k-cells { width: 80%; height: 5px; gap: 2px; margin-top: auto; }
+.pg-gym .solid .k-cells i { --hatch-c: var(--on-accent); background: var(--hatch) color-mix(in srgb, var(--on-accent) 16%, transparent); }
+.pg-gym .solid .k-cells i.on { background: var(--on-accent); }
+.pg-gym .gy-reel .tied::before { content: ""; position: absolute; left: -10px; top: 30px; width: 16px; border-top: 1.500px solid var(--on-accent); }
+.pg-gym .gy-reel.many span { display: none; }
 
-/* 12-01 审核 #13：手机上字长了不截，关键行放两行 */
-@media (max-width:820px){
- .gy-bnote{flex-wrap:wrap;row-gap:2px}
- .gy-bnote em,.gy-wt0 .gy-k,.gy-wmid p span{white-space:normal}
- .gy-wh .tx{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.15}
- .gy-cap .gy-big>small{display:block;margin:2px 0 0}
-}
-/* 12-01 审核 #18：喝水「+」看着 26px，点的范围扩到 44px */
-.gy-gplus{position:relative}
-.gy-gplus::after{content:"";position:absolute;inset:-9px}
-/* 上次做了多少、动作备注是参考信息，用正文灰；红色留给出错和「第一次」提示 */
-.exb>.ex-info{color:var(--ink2)}
-/* 单位「kg/main」比数字那一栏宽：让它跨出去一点，不裁 */
-.stp .v>small{white-space:nowrap;overflow:visible;margin:0 -10px;text-align:center}
+/* 停掉的动作、重量为什么变了 */
+.pg-gym .gy-now .gp-why { font-size: 12px; line-height: 18px; }
+.pg-gym .gy-step + .gp-why { margin: -4px 0 6px; }
 
-/* ===== 教练抽屉（gym-coach.js）：标题、对话自己滚、输入框贴底 ===== */
-#modal:has(>.gy-coach){display:flex;flex-direction:column;overflow:hidden}
-.gy-coach{flex:1;min-height:0;display:flex;flex-direction:column;outline:none}
-.gy-coach [hidden]{display:none!important}
-.modal .gy-coach>h3{margin:0;line-height:34px}
-.gy-coach :is(button,summary):focus-visible{box-shadow:var(--focus)}
-.modal .gy-coach p{margin:0;font-size:14px;line-height:1.6}
-.gyc-more,.gyc-back{all:unset;box-sizing:border-box;align-self:flex-start;display:inline-flex;align-items:center;gap:4px;min-height:44px;margin:-6px 0 0 -8px;padding:0 8px;border-radius:12px;font:500 13px/1.3 var(--font);color:var(--ink2);cursor:pointer}
-:is(.gyc-more,.gyc-back,.gyc-x,.gyc-go)>svg{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.gyc-more>svg{width:14px;height:14px}
-.gyc-talk{flex:1;min-height:0;display:flex;flex-direction:column}
-.gyc-log{position:relative;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;margin:0 -8px;padding:4px 8px 16px;scrollbar-width:thin}
-.gyc-msgs{display:grid;gap:16px}
-.gyc-msgs:not(:empty)+.gyc-aux:not(:empty){margin-top:16px}
-.gyc-aux{display:grid;gap:12px;justify-items:start}
-.modal .gyc-me{justify-self:end;max-width:85%;padding:9px 14px;border-radius:16px 16px 4px 16px;background:var(--well);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
-.gyc-co{display:grid;gap:10px;min-width:0}
-.modal .gyc-co>.say,.modal .gyc-q{font-size:15px;color:var(--ink);overflow-wrap:anywhere;white-space:pre-wrap}
-.modal .gyc-sys>p,.modal .gyc-note{font-size:12.5px;color:var(--ink3)}
-.gyc-note.mem{display:flex;align-items:center;gap:8px}
-.gyc-card{padding:16px;border-radius:16px;background:var(--well);display:grid;gap:8px;min-width:0}
-.gyc-card h4{margin:0;font:700 15px/1.35 var(--font);color:var(--ink)}
-.gyc-card.acute{background:var(--warn-soft)}
-.gyc-card.acute h4{color:var(--warn)}
-.modal .gyc-tot{font:500 13px/1.5 var(--font);color:var(--ink2)}
-.gyc-ch{list-style:none;margin:2px 0;padding:0;display:grid;gap:10px}
-.gyc-ch>li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:10px}
-.gyc-ch img{width:40px;height:40px;border-radius:10px;background:#fff;object-fit:contain;padding:2px;box-sizing:border-box}
-.gyc-ch .n{display:grid;gap:1px;min-width:0;font:600 13.5px/1.35 var(--font);color:var(--ink);overflow-wrap:anywhere}
-.gyc-ch .n>b{font-weight:600}
-.gyc-ch .swap .n>b{font-weight:700}
-.gyc-ch .n>del{color:var(--ink3)}
-.gyc-ch .n>small{font:400 12px/1.4 var(--font);color:var(--ink3)}
-.gyc-ch .r{display:grid;justify-items:end;gap:2px;font:600 13px/1.35 var(--font);color:var(--ink);white-space:nowrap}
-.gyc-ch .drop .r{color:var(--ink3)}
-.gyc-ch .warn{color:var(--warn)}
-.gyc-ch .new{font-size:11.5px;color:var(--gy-acc-t)}
-.modal .gyc-later{font-size:13px;color:var(--ink2)}
-.gyc-acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:4px}
-.gyc-ok{all:unset;box-sizing:border-box;flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 20px;border-radius:999px;background:var(--gy-btn);color:#fff;font:600 14px/1.2 var(--font);cursor:pointer;transition:transform .16s var(--ease)}
-.gyc-ok:active{transform:scale(.97)}
-.gyc-ok:disabled{opacity:.6;cursor:default}
-.gyc-txt{all:unset;box-sizing:border-box;flex:none;display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border-radius:12px;font:600 13px/1.2 var(--font);color:var(--ink2);cursor:pointer}
-.gyc-old>summary{display:flex;align-items:center;flex-wrap:wrap;min-height:44px;padding:0 14px;border-radius:12px;background:var(--well);font:500 13px/1.4 var(--font);color:var(--ink2);cursor:pointer;list-style:none}
-.gyc-old>summary::-webkit-details-marker{display:none}
-.gyc-old>summary::after{content:"";margin-left:auto;width:7px;height:7px;border:solid var(--ink3);border-width:0 1.8px 1.8px 0;transform:rotate(45deg);transition:transform .16s ease}
-.gyc-old[open]>summary::after{transform:rotate(225deg)}
-.gyc-old[open]>summary{border-radius:12px 12px 0 0}
-.gyc-old[open]>.gyc-card{border-radius:0 0 16px 16px;padding-top:4px}
-.modal .gyc-wait{display:flex;align-items:center;gap:10px;font-size:13.5px;color:var(--ink2)}
-.gyc-wait>i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent);animation:gyc-breathe 2.4s ease-in-out infinite}
-@keyframes gyc-breathe{50%{opacity:.25}}
-@media (prefers-reduced-motion:reduce){.gyc-wait>i{animation:none}}
-.gyc-w{display:flex;flex-wrap:wrap;gap:8px}
-.gyc-chip{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:999px;box-shadow:inset 0 0 0 1px var(--line);background:var(--surface);font:500 13.5px/1.2 var(--font);color:var(--ink);cursor:pointer}
-.gyc-places{display:grid;gap:10px}
-.gyc-log>:not(:empty)~.gyc-places{margin-top:20px}
-.gyc-places>h4{margin:0;font:700 15px/1.35 var(--font);color:var(--ink)}
-.gyc-places .gyc-chip>span:first-child{display:inline-block}
-.gyc-chip.off{background:var(--warn-soft);box-shadow:none;color:var(--warn);cursor:default;gap:.35em} /* flex 里单独的空格不占地方 */
-.gyc-chip[aria-busy]{opacity:.6}
-.gyc-aux .gy-tired{width:100%;box-sizing:border-box}
-.gyc-down{display:grid;gap:10px;justify-items:start;width:100%;box-sizing:border-box;padding:14px 16px;border-radius:16px;background:var(--well)}
-.gyc-form{flex:none;display:flex;align-items:flex-end;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
-.gyc-in{flex:1;min-width:0;box-sizing:border-box;min-height:44px;max-height:116px;padding:10px 14px;border:1px solid rgba(10,10,10,.16);border-radius:14px;background:var(--surface);color:var(--ink);font:400 16px/1.45 var(--font);resize:none;outline:none;overflow-y:auto;scrollbar-width:thin}
-.gyc-in::placeholder{color:var(--ink3)}
-.gyc-in:focus{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
-.gyc-go{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--gy-btn);color:#fff;cursor:pointer;transition:background-color .16s ease}
-.gyc-go:disabled{background:var(--well);color:var(--ink3);cursor:default}
-@media (hover:hover){:is(.gyc-more,.gyc-back,.gyc-txt,.gyc-x,.gyc-chip):hover{background:var(--line-soft)}.gyc-ok:not(:disabled):hover,.gyc-go:not(:disabled):hover{filter:brightness(.94)}}
-/* 填 key */
-.gyc-key{display:grid;gap:8px;width:100%}
-.gyc-key>label{font:600 14px/1.4 var(--font);color:var(--ink)}
-.gyc-key>.r{display:flex;flex-wrap:wrap;gap:8px}
-.gyc-key .field{flex:1 1 150px;width:auto;min-width:0;height:48px;box-sizing:border-box}
-.gyc-key .gyc-ok{min-height:48px}
-.gyc-key>small{font:400 12.5px/1.5 var(--font);color:var(--ink3)}
-.modal .gyc-err{font-size:13px;color:var(--error)}
-.gyc-err:empty{display:none}
-/* 第二层：关于教练 */
-.gyc-about{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;margin:-6px -12px 0;padding:6px 12px 8px;scrollbar-width:thin}
-.modal .gyc-about>h3{margin:10px 0 8px;line-height:1.4}
-.gyc-back{position:sticky;top:0;margin-top:-4px}
-.gyc-mem{list-style:none;margin:0;padding:0}
-.gyc-mem>li{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
-.gyc-mem>li>span{flex:1;min-width:0;display:grid;gap:2px}
-.gyc-mem b{font:500 14px/1.5 var(--font);color:var(--ink);overflow-wrap:anywhere}
-.gyc-mem small,.gyc-spend small{font:400 12px/1.4 var(--font);color:var(--ink3)}
-.gyc-x{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;color:var(--ink3);cursor:pointer}
-.modal .gyc-about>.gyc-spend{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 10px;margin-top:20px;font-size:13.5px}
-.gyc-bar{display:block;height:4px;margin-top:8px;border-radius:999px;background:#E6E6EA;overflow:hidden}
-.gyc-bar>b{display:block;height:100%;border-radius:inherit;background:var(--ink2)}
-.gyc-ks{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px;margin-top:16px}
-.modal .gyc-ks>p{font-size:13.5px}
-/* 抽屉里的提示条抬到输入框上面，别压住 */
-.scrim .toast{bottom:110px}
-@media (min-width:821px){.scrim.drawer .toast{left:auto;right:calc(12px + min(440px,92vw) / 2);transform:translateX(50%);animation:none}}
-@media (max-width:820px){#modal:has(>.gy-coach){min-height:60dvh;padding-bottom:calc(14px + env(safe-area-inset-bottom))}.modal .gy-coach>h3{font-size:19px}}
+/* 疼：圆圈加叉，打在关节上；上色的肌肉只表示练到 */
+.pg-gym .gy-hurt circle { fill: var(--ink); stroke: var(--surface); stroke-width: 10; }
+.pg-gym .gy-hurt path { fill: none; stroke: var(--surface); stroke-width: 13; stroke-linecap: round; }
+.pg-gym .solid .gy-hurt circle { fill: var(--on-accent); stroke: var(--accent); }
+.pg-gym .solid .gy-hurt path { stroke: var(--accent); }
 
-@media (max-width:820px) and (max-height:760px){
- .gy-stage:has(.gy-rest.acute) .gy-body{padding:6px 10px;grid-template-rows:auto;align-content:center}
- .gy-stage:has(.gy-rest.acute) .gy-body>.gy-ch{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden} /* 标题只留给读屏，三格自己有名字 */
- .gy-stage:has(.gy-rest.acute) .gy-gauges{margin:0;padding-block:4px}
-}
-/* 急性伤提示占了高度，剩下的画不出看得清的人形：人形和它的图例都不画 */
-@media (max-width:820px) and (max-height:760px){.gy-stage:has(.gy-rest.acute) :is(.gy-bs,.gy-bnote){display:none}}
-/* 没设目标、体重读不到（12-23）：小卡不掉字。读不到时只剩体重这一张，占满一行；「设目标」的字装进框里（矮手机才收矮），人形收掉时身体卡那段说明也收紧 */
-@media (max-width:820px){
- .gy-two>.gy-wtl:only-child{grid-column:1/-1}
- .gy-two>.gy-wtl:has(>.gy-tool){padding:3px 5px;gap:0}
- .gy-wtl>.note{font-size:11px;line-height:1.2}
- .gy-wtl>.gy-tool{justify-content:center;height:auto;min-height:42px;padding:2px;border-radius:14px;font-size:11px;line-height:1.15;text-align:center} /* 字折行时框跟着长；胶囊的弧会切到头尾两行，圆角收小 */
-}
-@media (max-width:820px) and (max-height:760px){
- /* 矮手机上「设目标」最矮收到 28px（高屏至少 42px），点按区用 ::after 补到 40px 以上（上面是说明文字，不挡别的可点处） */
- .gy-wtl>.gy-tool{position:relative;min-height:28px;padding:1px 2px}
- .gy-wtl>.gy-tool::after{content:"";position:absolute;inset:-6px 0}
- /* 没设目标又收掉人形：说明占一行，「每周几组」和「设目标」并排，不多占高度 */
- .gy-stage.gy-nofig .gy-body:has(>.gy-nog){grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;align-items:center;gap:2px 8px;padding-block:4px}
- .gy-stage.gy-nofig .gy-gauges.gy-nog{display:contents}
- .gy-stage.gy-nofig .gy-gauges.gy-nog>.note{grid-area:1/1/2/-1;font-size:11.5px;line-height:1.25}
- .gy-stage.gy-nofig .gy-gauges.gy-nog>.gy-dark{grid-area:2/2;min-height:40px;padding:0 10px;font-size:12.5px}
- .gy-stage.gy-nofig .gy-body:has(>.gy-nog)>.gy-vbtn{grid-area:2/1;margin:0}
-}
-/* 休息、有氧日不矮的手机（390×844）：教练那行和休息说明要读得全，折行、不省略；高度从人形那边让 */
-@media (max-width:820px) and (min-height:761px){
- .gy-wo.gy-noex>.gy-cr:not(.gy-fb){height:auto;min-height:44px;padding-block:4px}
- .gy-wo.gy-noex>.gy-cr .t,.gy-wo.gy-noex>.gy-cr .t span{white-space:normal;overflow:visible}
- .gy-wo.gy-noex>.gy-rest>p{display:block;grid-column:1/-1}
- .gy-wo.gy-noex>.gy-rest>.gy-lbtn{grid-area:1/2}
-}
-/* 人形画不到 --gy-fig-min（gym.js 量）：先收卡头和内边距让出高度（.gy-tight），还不够就连图例整块收掉（.gy-nofig），高度给下面的卡 */
-@media (max-width:820px){
- .gy-stage.gy-tight .gy-body{padding:6px 10px;grid-template-rows:auto minmax(0,1fr) auto}
- .gy-stage.gy-tight .gy-body>.gy-ch{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
- .gy-stage.gy-tight .gy-body>.gy-gauges{margin:0;padding-block:4px}
- .gy-stage.gy-nofig :is(.gy-bs,.gy-bnote){display:none}
- .gy-stage.gy-nofig .gy-body{flex:none;grid-template-rows:auto}
- .gy-stage.gy-nofig .gy-r{flex:1;grid-template-rows:auto minmax(0,1fr)}
- .gy-stage.gy-nofig :is(.gy-cap,.gy-wtl){height:auto}
- .gy-stage.gy-nofig .gy-vbtn{all:unset;box-sizing:border-box;position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;margin-top:6px;padding:0 10px 0 14px;border-radius:12px;background:var(--well);font:600 12.5px/1.2 var(--font);color:var(--ink);cursor:pointer}
- .gy-stage.gy-nofig .gy-vbtn>svg{width:15px;height:15px;fill:none;stroke:var(--ink3);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
- .gy-stage.gy-nofig .gy-vbtn:focus-visible{box-shadow:var(--focus)}
- .gy-stage.gy-nopods .gy-pods{display:none} /* 柱子矮过 --gy-pods-min 只剩几条短线：整块不画 */
- .gy-stage.gy-nofig.gy-novbtn .gy-vbtn{display:none}
- /* 练完那句问话要读得全：放不下就折行，这一行跟着长高 */
- .gy-cr.gy-fb{height:auto;min-height:44px}
- .gy-cq{height:auto;min-height:44px}
- .gy-cq .t,.gy-cq .t span{white-space:normal;overflow:visible}
+/* 正在练 */
+.pg-gym .lift > .k-card-b { grid-template: "head pic" auto "now pic" minmax(min-content, 1fr) "acts acts" auto "next next" auto "reel reel" auto / minmax(0, 46fr) minmax(0, 54fr); }
+.pg-gym .lift .gp-pic { margin-top: 36px; }
+.pg-gym .gy-top { position: absolute; top: -6px; right: -10px; display: flex; }
+.pg-gym .gy-setno { display: grid; gap: 8px; margin-bottom: 12px; }
+.pg-gym .gy-setno p { font-size: 16px; }
+.pg-gym .gy-setno .k-cells { max-width: 220px; height: 10px; }
+.pg-gym .gy-step { display: flex; align-items: center; gap: 4px; margin-left: -8px; }
+.pg-gym .gy-step button { flex: none; width: 48px; height: 48px; border-radius: 50%; font-size: 26px; line-height: 1; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-accent) 45%, transparent); transition: transform .16s var(--out); touch-action: manipulation; }
+.pg-gym .gy-step button:active { transform: scale(.94); }
+.pg-gym .gy-step label { flex: 0 1 204px; display: flex; align-items: baseline; justify-content: center; }
+.pg-gym .gy-step input { width: calc(var(--n, 2) * .62em + 4px); max-width: 100%; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 64px; line-height: 76px; letter-spacing: -.03em; text-align: center; appearance: textfield; }
+.pg-gym .gy-step.r input { font-size: 44px; line-height: 56px; }
+.pg-gym .gy-step input::placeholder { color: color-mix(in srgb, var(--on-accent) 60%, transparent); }
+/* 自重：没加重量时框里写「自重」，不写 0 kg */
+.pg-gym .gy-step.body input:placeholder-shown { width: 2.200em; font-size: 40px; letter-spacing: 0; }
+.pg-gym .gy-step.body input::placeholder { color: inherit; }
+.pg-gym .gy-step.body:has(input:placeholder-shown) small { display: none; }
+.pg-gym input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.pg-gym .gy-step small { margin-left: 4px; font-size: 14px; white-space: nowrap; }
+.pg-gym .gy-now .gp-err { font-size: 14px; }
+.pg-gym .gp-err:not(:empty) { justify-self: start; padding: 4px 12px; border-radius: 999px; color: var(--down); background: var(--on-accent); }
+.pg-gym .gy-next { grid-area: next; display: flex; align-items: center; gap: 8px; padding: 0 0 10px; white-space: nowrap; }
+.pg-gym .gy-next b { white-space: normal; }
+.pg-gym .gy-next img { width: 36px; height: 36px; }
+.pg-gym .gy-rest { grid-area: pic; min-height: 0; place-self: center; width: min(300px, 100%); }
+.pg-gym .gy-rest > p { display: flex; justify-content: center; gap: 8px; }
+.pg-gym .gy-rest .k-dial { max-width: 300px; margin: 0 auto; }
+.pg-gym .gy-rest .k-dial :is(.on, .off) { stroke: var(--on-accent); }
+.pg-gym .gy-rest .k-dial :is(div, .k-num) { color: var(--on-accent); }
+.pg-gym .gy-rest .k-dial .k-num { font-size: 44px; line-height: 48px; }
+
+/* 小人：实心是练过，斜纹是还没练 */
+.pg-gym .gy-fig { display: block; min-width: 0; min-height: 0; aspect-ratio: 648 / 1210; }
+.pg-gym .gy-fig :is(.base, .skin, .m) { fill: color-mix(in srgb, var(--ink) 8%, var(--surface)); }
+.pg-gym .gy-fig :is(.edge, .shine) { fill: none; stroke: none; }
+.pg-gym .gy-fig .m:not(.zero) { fill: url(#gy-hatch); }
+.pg-gym .gy-fig.done .m:not(.zero) { fill: var(--accent); }
+.pg-gym .gy-fig.stop .m:not(.zero) { fill: color-mix(in srgb, var(--ink) 8%, var(--surface)); stroke: var(--ink-2); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.pg-gym .gy-pause { fill: none; stroke: var(--ink-2); stroke-width: 52; }
+.pg-gym .gy-fig.done .m.help { fill: color-mix(in oklab, var(--accent) 34%, var(--surface)); }
+.pg-gym .solid .gy-fig :is(.base, .skin, .m) { fill: color-mix(in srgb, var(--on-accent) 20%, transparent); }
+.pg-gym .solid .gy-fig.done .m:not(.zero) { fill: var(--on-accent); }
+.pg-gym .gp-pair { flex: 1; min-height: 0; display: flex; justify-content: center; gap: 24px; }
+.pg-gym .gp-pair .gy-fig { height: 100%; }
+.pg-gym .gp-pic .gp-pair { position: absolute; inset: 0; }
+.pg-gym .gp-days { flex: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(24px, auto) auto; align-content: center; gap: 8px 4px; margin: 0; padding: 0; list-style: none; }
+.pg-gym .gp-days li { position: relative; min-width: 0; min-height: 0; grid-row: 1 / 4; display: grid; grid-template-rows: subgrid; justify-items: center; font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.pg-gym .gp-days .gy-fig { width: 100%; height: auto; }
+.pg-gym .gp-days .on b { font-size: 14px; color: var(--ink); }
+.pg-gym .gp-days .now span { color: var(--accent-ink); }
+.pg-gym .gp-days .gy-mod { position: absolute; top: 5px; left: calc(50% + 15px); width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+/* 点图看明细：透明按钮盖住整块图，图上本来的按钮在它上面 */
+.pg-gym .k-card-b:has(> .gy-hit) { position: relative; }
+.pg-gym .gy-hit { position: absolute; inset: 0; border-radius: var(--r-in); cursor: pointer; }
+.pg-gym .k-card-b:has(> .gy-hit) button:not(.gy-hit) { position: relative; z-index: 1; }
+
+/* 人体 */
+.pg-gym .gp-body .k-body-l > p { margin-bottom: 8px; }
+.pg-gym .gp-body .k-body .m.none { fill: color-mix(in srgb, var(--ink) 7%, var(--surface)); }
+.pg-gym .gp-body .k-body .next { stroke: color-mix(in oklab, var(--accent) 60%, #0B0B0C); }
+.pg-gym .gp-stop { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pg-gym .gp-stop p { flex: 1 1 auto; min-width: 0; }
+
+/* 活动、体重、睡眠、喝水 */
+.pg-gym .gy-act .k-card-b { justify-content: space-between; }
+.pg-gym .gy-act .k-dial { min-height: 0; flex: 0 1 auto; }
+/* 没有目标就没有表盘，步数图长高，把空出来的地方用上 */
+.pg-gym .gy-act .k-num + .gy-steps { flex: 1; min-height: 0; grid-template-rows: auto minmax(0, 1fr) auto; margin-top: 12px; }
+.pg-gym .gy-act .k-num + .gy-steps .k-spark { height: auto; }
+.pg-gym .gy-steps { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pg-gym .gy-steps p { display: flex; align-items: center; gap: 6px; }
+.pg-gym .gy-steps b { font-size: 20px; line-height: 24px; }
+.pg-gym .gy-steps .gy-ends { justify-content: space-between; font-size: 11px; line-height: 14px; color: var(--ink-3); }
+.pg-gym .gy-steps small { font-size: 12px; color: var(--ink-3); }
+.pg-gym .gy-weight > .k-card-b { flex-direction: row; gap: 20px; }
+.pg-gym .gy-weight > .k-card-b > div:first-child { white-space: nowrap; align-self: center; }
+.pg-gym .gy-weight .k-num { font-size: 28px; }
+.pg-gym .gy-weight .gy-line { flex: 1; min-width: 0; }
+.pg-gym .gy-weight .gy-line p:not(.k-num) { white-space: normal; min-width: 0; text-wrap: balance; }
+.pg-gym .gy-weight .gy-line .k-btn { flex: none; }
+.pg-gym .gy-plan { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 11px; line-height: 14px; color: var(--ink-3); }
+.pg-gym .gy-plan > div { flex: 1; min-height: 0; position: relative; }
+.pg-gym .gy-plan svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; }
+.pg-gym .gy-plan path { vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
+.pg-gym .gy-plan .band { fill: var(--tint); }
+.pg-gym .gy-plan .plan { stroke: var(--ink-3); stroke-width: 1.250; stroke-dasharray: 3 4; }
+.pg-gym .gy-plan .real { stroke: var(--accent); stroke-width: 2; }
+.pg-gym .gy-plan .dot { stroke: var(--accent); stroke-width: 6; }
+.pg-gym .gy-plan b { position: absolute; left: var(--x); top: 0; bottom: 0; border-left: 1px solid var(--line-2); }
+.pg-gym .gy-plan b span { position: absolute; top: -2px; left: 4px; white-space: nowrap; }
+.pg-gym .gy-plan em { position: absolute; left: 6px; top: var(--y); transform: translateY(-50%); font-style: normal; color: var(--accent-ink); white-space: nowrap; }
+.pg-gym .gy-plan em.p { left: var(--x); transform: translate(4px, -110%); color: var(--ink-3); }
+/* 体重弹层里那张：指着哪个点，那个点放大，下面写读数 */
+.pg-gym .gy-chart { display: grid; gap: 4px; }
+.pg-gym .gy-chart .gy-plan > div { flex: none; height: 160px; touch-action: pan-y; }
+.pg-gym .gy-chart .dot.on { stroke-width: 12; }
+.pg-gym .gy-read { font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.pg-gym .gp-body .k-body-f .m { cursor: pointer; }
+.pg-gym .gp-err .gy-plain { color: inherit; text-decoration: underline; }
+.pg-gym .gy-plan > p { display: flex; justify-content: space-between; padding-top: 4px; }
+.pg-gym .gy-nights { flex: 1; min-height: 0; display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 11px; line-height: 14px; color: var(--ink-3); }
+.pg-gym .gy-nights li { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pg-gym .gy-nights li > i { position: relative; flex: 1; width: 16px; }
+.pg-gym .gy-nights li > i::before { content: ""; position: absolute; inset: auto 0 0; height: calc(var(--g) * 100%); border-radius: 6px; background: var(--hatch) var(--tint); }
+.pg-gym .gy-nights i > i { position: absolute; inset: auto 0 0; height: calc(var(--v) * 100%); border-radius: 6px; background: color-mix(in oklab, var(--accent) 52%, var(--surface)); }
+.pg-gym .gy-nights .on i > i { background: var(--accent); }
+.pg-gym .gy-nights .on span { color: var(--ink); }
+.pg-gym .gy-nights em { flex: 1; display: grid; place-content: end; font-style: normal; white-space: nowrap; }
+.pg-gym .gy-bottles { flex: 1; min-height: 0; display: flex; gap: 6px; }
+.pg-gym .gy-bottles svg { flex: 0 1 24px; min-width: 0; height: 100%; }
+.pg-gym .gy-bottles path { fill: url(#gy-hatch-s); stroke: var(--accent); stroke-width: 1; }
+.pg-gym .gy-bottles .on path { fill: var(--accent); }
+.pg-gym .gy-bottles .on .cap { stroke: var(--surface); }
+.pg-gym .gy-water .k-card-b { gap: 6px; }
+.pg-gym .gy-water .gy-count { margin: 0; }
+.pg-gym .gy-water .gy-row { flex-wrap: nowrap; gap: 0; }
+.pg-gym .gy-water .minus path { d: path("M5 12h14"); }
+
+/* 做到哪了 */
+.pg-gym .gy-log ul { flex: 1; min-height: 0; overflow: auto; display: grid; grid-auto-rows: minmax(min-content, 64px); align-content: start; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; padding-right: 8px; }
+.pg-gym .gy-log li { display: flex; border-top: 1px solid var(--line); }
+.pg-gym .gy-log li:first-child { border: 0; }
+.pg-gym .gy-log li > * { width: 100%; min-height: 28px; display: grid; grid-template-columns: minmax(0, 1fr) 96px 104px; align-items: center; gap: 12px; text-align: left; }
+.pg-gym .gy-log b { text-align: right; white-space: nowrap; }
+.pg-gym .gy-log small { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.pg-gym .gy-log .off { color: var(--ink-3); }
+.pg-gym .gy-log [aria-current] > span { color: var(--accent-ink); }
+
+/* 弹层里 */
+.pg-gym.gp-in { display: grid; gap: 12px; }
+.pg-gym.gp-in :is(p, h3, ul, ol, dl, dd, figure) { margin: 0; padding: 0; list-style: none; font-weight: 400; }
+.pg-gym.gp-in h3 { font-size: 14px; font-weight: 500; }
+.pg-gym.gp-in small { font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.pg-gym .gy-facts { display: flex; flex-wrap: wrap; gap: 8px 32px; }
+.pg-gym .gy-facts dt { font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.pg-gym .gy-facts dd { font-size: 22px; line-height: 28px; font-variant-numeric: tabular-nums; }
+.pg-gym .gy-daily li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 34px; border-top: 1px solid var(--line); }
+.pg-gym .gy-daily li:first-child { border: 0; }
+.pg-gym .gy-daily small { text-align: right; }
+.pg-gym .gy-daily b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pg-gym .gy-why-list { display: grid; gap: 6px; }
+.pg-gym .gy-quit { position: sticky; bottom: 0; display: grid; gap: 8px; padding: 12px 0; background: var(--surface); border-top: 1px solid var(--line); }
+.pg-gym .gp-foot .gy-quit { padding: 0; border: 0; }
+.pg-gym .gp-foot:has(.gy-quit) > :not(.gy-quit) { display: none; }
+.pg-gym .gy-opts { display: grid; }
+.pg-gym .gy-opt { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 0; border-top: 1px solid var(--line); text-align: left; }
+.pg-gym .gy-opts > :first-child { border: 0; }
+.pg-gym .gy-opt img { width: 48px; height: 48px; }
+.pg-gym .gy-opt > span { flex: 1; min-width: 0; display: grid; }
+.pg-gym .gy-opt .k-icon { color: var(--accent-ink); }
+.pg-gym .gy-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.pg-gym .gy-chips .gy-plain { height: 36px; padding: 0 14px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line-2); }
+.pg-gym .gy-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pg-gym .gy-shots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pg-gym .gy-shots img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: var(--r-in); }
+.pg-gym .gy-shots figcaption { padding-top: 4px; font-size: 12px; color: var(--ink-3); }
+.pg-gym.gp-in .gy-cues { padding-left: 20px; list-style: decimal; line-height: 24px; }
+.pg-gym .gy-warm { display: grid; gap: 14px; }
+.pg-gym .gy-warm li { display: grid; gap: 2px; justify-items: start; }
+.pg-gym .gy-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pg-gym .gy-fields :is(label, span, select, input) { min-width: 0; } /* 日期框自带的最小宽度会把窄屏撑出去 */
+.pg-gym .gy-fields :is(select, input) { width: 100%; font-size: 16px; }
+.pg-gym .gy-fields select { border: 0; background: none; font: inherit; color: inherit; }
+.pg-gym .gy-bad { color: var(--down); }
+.pg-gym .gy-bad:empty { display: none; }
+.k-sheet:has(.gy-fill)[open] { display: flex; flex-direction: column; overflow: hidden; }
+.k-sheet:has(.gy-fill) > .gp-in { min-height: 0; display: flex; flex-direction: column; }
+.pg-gym.gp-in .gy-fill { flex: 1; min-height: 0; overflow: auto; padding-right: 10px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; display: grid; gap: 14px; }
+.pg-gym .gp-foot { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.pg-gym .gy-fill li { display: flex; gap: 12px; }
+.pg-gym .gy-fill li > img { flex: none; width: 56px; height: 56px; }
+.pg-gym .gy-fill li > div { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.pg-gym .gy-fill select { justify-self: start; max-width: 100%; height: 32px; border: 0; background: none; font: inherit; color: var(--ink); }
+.pg-gym .gy-sets { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px 12px; }
+.pg-gym .gy-sets > div { display: grid; gap: 2px; }
+.pg-gym .gy-sets span { display: flex; gap: 4px; }
+.pg-gym .gy-sets input { flex: 1; min-width: 0; width: 0; height: 36px; padding: 0 2px; border: 0; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line-2); background: none; font: inherit; color: var(--ink); text-align: center; appearance: textfield; }
+.pg-gym .gy-sets input::placeholder { font-size: 11px; color: var(--ink-3); }
+.pg-gym .gy-changes, .pg-gym .gy-memory { display: grid; gap: 10px; }
+.pg-gym .gy-changes li { display: flex; align-items: center; gap: 12px; }
+.pg-gym .gy-changes img { width: 44px; height: 44px; }
+.pg-gym .gy-changes span { display: grid; }
+.pg-gym .gy-memory li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.pg-gym .gy-memory .gy-plain { color: var(--accent-ink); font-size: 12px; min-height: 28px; }
+.pg-gym .gy-talk { display: grid; gap: 8px; max-height: 200px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.pg-gym .gy-talk li { max-width: 86%; padding: 8px 12px; border-radius: 14px; background: var(--well); }
+.pg-gym .gy-talk p { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; margin-top: 4px; font-size: 12px; line-height: 18px; }
+.pg-gym .gy-talk .gy-plain { min-height: 28px; color: var(--accent-ink); }
+.pg-gym .gy-talk .me { justify-self: end; background: var(--tint); }
+.pg-gym .gy-say { display: grid; gap: 8px; }
+.pg-gym .gy-say textarea { width: 100%; padding: 10px 12px; border: 0; border-radius: var(--r-in); box-shadow: inset 0 0 0 1px var(--line-2); background: none; font: inherit; font-size: 16px; color: var(--ink); resize: none; }
+.pg-gym .gy-muscles li { display: grid; grid-template-columns: 72px 1fr auto; align-items: center; gap: 8px; line-height: 26px; }
+.pg-gym .gy-muscles li > i { display: flex; gap: 3px; }
+.pg-gym .gy-muscles i > i { width: 10px; height: 12px; border-radius: 3px; background: var(--accent); }
+
+@media (hover: hover) and (pointer: fine) {
+  .pg-gym .gy-reel button:hover, .pg-gym .gy-ghost:hover { background: color-mix(in srgb, var(--on-accent) 12%, transparent); }
 }
 
-/* 曲线的渐变写在 gym.js 的 SVG 里，颜色在这里跟主色 */
-#gy-area stop{stop-color:var(--accent)}
-#gy-wl stop{stop-color:var(--accent)}
-#gy-wl stop:first-child{stop-color:color-mix(in srgb,var(--accent) 45%,var(--surface))}
+/* 宽屏右边那张卡已经画了每个动作做到第几组，胶片条不再画一遍 */
+@media (min-width: 1001px) {
+  .pg-gym .gp > :not(.gy-hero) { height: 0; min-height: 100%; } /* 行高只听主卡的：名字很长时主卡长高、页面往下滑，字不叠 */
+  .pg-gym .gy-reel .k-cells { display: none; }
+  .pg-gym .idle .gp-acts { flex-wrap: nowrap; }
+}
+
+/* 矮的电脑屏：主卡收紧一档，字才不会互相压住 */
+@media (min-width: 1001px) and (max-height: 820px) {
+  .pg-gym .gy-hero.idle { padding: 14px 24px 8px; }
+  .pg-gym .idle .gy-head { gap: 2px; }
+  .pg-gym .idle .gy-head h2 { font-size: 22px; line-height: 28px; }
+  .pg-gym .idle .gy-coach { line-height: 16px; }
+  .pg-gym .idle .gy-now { gap: 0; }
+  .pg-gym .idle .gy-big { font-size: 44px; line-height: 46px; }
+  .pg-gym .idle .gy-big.word { font-size: 30px; line-height: 40px; }
+  .pg-gym .idle .gp-acts { padding: 4px 0 8px; }
+  .pg-gym .idle .gy-go { height: 40px; padding: 0 28px; }
+  .pg-gym .idle .gy-reel { padding-top: 4px; }
+  .pg-gym .idle .gy-reel :is(img, .gy-fig) { width: 40px; height: 40px; }
+  .pg-gym .idle .gy-reel .warm .k-icon { width: 24px; height: 24px; margin: 8px; }
+  .pg-gym .gy-log li > * { min-height: 24px; }
+}
+
+/* 最矮的一档（1280×720）：教练那句和「和谁交替做」都占两行时也放得下 */
+@media (min-width: 1001px) and (max-height: 760px) {
+  .pg-gym .idle .gy-now h3 { font-size: 14px; line-height: 20px; }
+  .pg-gym .idle .gy-now p { line-height: 18px; }
+  .pg-gym .idle .gy-now .gy-big:not(.word) { font-size: 36px; line-height: 38px; }
+}
+
+/* 平板和手机：往下滑 */
+@media (max-width: 1000px) {
+  .pg-gym .gp { grid-template: none / repeat(12, minmax(0, 1fr)); align-content: start; }
+  .pg-gym .gp > :is(.gy-hero, .gp-body, .gy-week, .gy-act, .gy-weight, .gy-sleep, .gy-water, .gy-log) { grid-area: auto; }
+  .pg-gym .gp > .gy-hero { grid-column: 1 / -1; min-height: 480px; }
+  .pg-gym .gp > .gy-week { grid-column: span 7; height: 300px; }
+  .pg-gym .gp > .gy-act { grid-column: span 5; height: 300px; }
+  .pg-gym .gp > .gp-body, .pg-gym .gp > .gy-log { grid-column: 1 / -1; }
+  .pg-gym .gy-log ul { grid-auto-rows: auto; }
+  .pg-gym .gp > .gp-body { height: 420px; }
+  .pg-gym .gp > .gy-weight { grid-column: 1 / -1; height: 190px; }
+  .pg-gym .gp > .gy-sleep { grid-column: span 7; height: 170px; }
+  .pg-gym .gp > .gy-water { grid-column: span 5; height: 170px; }
+  .pg-gym .gp > .gy-week { order: 1; } .pg-gym .gp > .gy-act { order: 2; } .pg-gym .gp > .gp-body, .pg-gym .gp > .gy-log { order: 3; } .pg-gym .gp > :is(.gy-weight, .gy-sleep, .gy-water) { order: 4; }
+}
+@media (max-width: 820px) {
+  /* 主按钮在屏幕下半截，提示条挪到顶上，不压着它 */
+  body:has(#app > .pg-gym) .k-toast { top: calc(env(safe-area-inset-top) + 8px); bottom: auto; width: max-content; max-width: calc(100vw - 24px); white-space: normal; border-radius: 22px; }
+  body:has(#app > .pg-gym) .k-toast.low { top: auto; bottom: 80px; }
+  body:has(#app > .pg-gym) .k-toast .k-btn { flex: none; }
+  .pg-gym .k-top-t p, .pg-gym .k-top > .k-ib { display: none; } /* 手机靠底栏切页，收起导航的按钮用不上（主页同一个做法） */
+  .pg-gym .gp > .gy-hero { min-height: calc(100dvh - 64px - 76px - 12px - env(safe-area-inset-top)); padding: 16px 16px 8px; }
+  .pg-gym .gp > :is(.gy-week, .gy-act, .gy-sleep, .gy-water) { grid-column: 1 / -1; }
+  .pg-gym .gp > .gy-week { height: 236px; }
+  .pg-gym .gp > .gy-act { height: 330px; }
+  .pg-gym .gp > .gy-act:has(.k-num + .gy-steps) { height: 230px; }
+  .pg-gym .gy-act .k-dial { max-width: 210px; }
+  .pg-gym .gy-hero > .k-card-b { grid-template: "head" auto "pic" minmax(150px, 1fr) "now" auto "acts" auto "reel" auto / minmax(0, 1fr); }
+  .pg-gym .lift > .k-card-b { grid-template: "head" auto "pic" minmax(110px, 1fr) "now" auto "acts" auto "next" auto "reel" auto / minmax(0, 1fr); }
+  .pg-gym .gy-wide { display: none; }
+  .pg-gym .lift .gp-pic { margin-top: 0; }
+  .pg-gym .gy-rest .k-dial { max-width: 224px; }
+  .pg-gym .lift .gp-acts { gap: 0; justify-content: space-between; }
+  .pg-gym .lift .k-btn.gy-go { padding: 0 20px; }
+  .pg-gym .gy-reel { gap: 0; margin: 0 -12px; overflow-x: auto; scrollbar-width: none; }
+  .pg-gym .gy-reel li { flex: 1 0 calc(100% / 7); } /* 当前那张占一张半，右边就总露半张 */
+  .pg-gym .gy-reel li:has([aria-current]) { flex-basis: calc(100% * 1.5 / 7); }
+  .pg-gym .gy-reel [aria-current] span { display: block; }
+  .pg-gym .gy-reel.more { mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); }
+  .pg-gym .gy-reel.back { mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); }
+  .pg-gym .gy-reel.more.back { mask-image: linear-gradient(to right, transparent, #000 44px calc(100% - 44px), transparent); }
+  .pg-gym .gy-reel button { min-height: 48px; }
+  .pg-gym .gy-reel img, .pg-gym .gy-reel .gy-fig { width: 40px; height: 40px; }
+  .pg-gym .gy-reel .warm .k-icon { width: 24px; height: 24px; margin: 8px; }
+  .pg-gym .gy-reel span { display: none; }
+  .pg-gym .gy-reel .tied::before { left: -6px; top: 24px; width: 12px; }
+  .pg-gym .gp-pic > img { inset: 4px 0 0; }
+  .pg-gym .gy-ghost, .pg-gym .gy-opt, .pg-gym .gy-chips .gy-plain, .pg-gym .gy-memory .gy-plain, .pg-gym .gy-talk .gy-plain, .pg-gym .gy-log button, .pg-gym .gy-coach, .pg-gym .gp-body .k-link { min-height: 44px; }
+  .pg-gym .gy-sets input { height: 44px; font-size: 16px; }
+}
+
+/* 真站多出来的几样：读不到最新的、没记上的那一组、关卡里的输入框、教练弹层分段 */
+.pg-gym .gy-stale { font-size: 12px; color: var(--ink-2); }
+.pg-gym .gy-stale .brief { display: none; }
+@media (max-width: 820px) { .pg-gym .gy-stale .full { display: none; } .pg-gym .gy-stale .brief { display: inline; } }
+.pg-gym .gy-part { display: contents; }
+.pg-gym .gy-hole { display: grid; gap: 4px; max-width: 220px; }
+.pg-gym .gy-talk .note { justify-self: center; background: none; color: var(--ink-3); font-size: 12px; }
+.pg-gym .gy-talk summary { cursor: pointer; }
+.pg-gym .gy-memory small { display: block; }

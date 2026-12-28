@@ -1,88 +1,37 @@
-// 健身页的教练：训练卡里的一行话 + 点开的抽屉（对话、改动、关于教练、填 key）。改什么、数字多少全由后端给，这里只画。
-import { el, getJson, postJson, openModal, closeModal, lockModal, afterModal, fmtNum } from '../ui.js';
-import { icon, shut, nameOf, tired, pickedKind } from './train.js';
+// 健身页的教练弹层：改了什么、它记住的、今天的对话、说一句、填 key。改什么、数字多少全由后端给，这里只画。
+import { h, num, button } from '../kit.js';
+import { getJson, postJson } from '../ui.js';
 import { laterDay, received, unsay } from '../gym-logic.js';
-
-const ymd = d => d.toLocaleDateString('sv');
-const raw = (t, cls = '', tag = 'span') => el(tag, t, { className: cls });
-const node = (tag, cls, ...kids) => { const e = el(tag, null, { className: cls }); e.append(...kids.filter(k => k != null)); return e; };
-const btn = (cls, text, fn, more) => { const b = el('button', null, { type: 'button', className: cls, ...more }); if (text) b.append(el('span', text)); b.onclick = fn; return b; };
-const KEYED = new Set(['no_key', 'bad_key', 'no_credit']); // 换个 key 就能好的三种
-const FAIL = '没改成，稍后再试';
+import { today, pickedKind } from '../gym-store.js';
+import { toast, md, weekday, days, drawing, short, plain, DOWN, KEYED } from '../gym-art.js';
 
 // 只放内存里（切页还在，刷新就没了）：没发出去的字、正在等的那句、上一次没成的原因。不进 localStorage
-const S = { draft: '', about: null, pending: null, down: null, ui: null };
+const T = { draft: '', about: null, pending: null, down: null, ui: null };
 
-// 「少 2 个动作、少 8 组」
-function delta(c) {
-  const out = [], put = ([a, b], unit) => { if (a !== b) out.push(`${b < a ? '少' : '多'} ${Math.abs(b - a)} ${unit}`); };
-  if (c.totals) {
-    put(c.totals.items, '个动作');
-    put(c.totals.sets, '组');
-  }
-  return out.join('、') || `改了 ${c.changes.length} 处`;
-}
-// 休息 / 轻松有氧 / 先别练 的标题
-const restTitle = (c, isToday) => (c.acute ? '今天先别练' : c.mode !== 'cardio' ? (isToday ? '今天休息' : '下一次休息')
-  : c.cardio_min ? `轻松有氧 ${c.cardio_min} 分钟` : '轻松有氧');
-export const resting = d => !!d.coach && d.coach.mode !== 'train';
+// 一处改动写成一句：组数、重量、次数哪样变了写哪样
+const span = r => (r[0] === r[1] ? `${r[0]}` : `${r[0]}–${r[1]}`);
+const what = o => ({ drop: '不练了', pause: '先不练', add: o.sets ? `新加 ${o.sets[1]} 组` : '新加的' })[o.type] || [o.type === 'swap' && `换掉${o.from_zh}`, o.sets && o.sets[0] !== o.sets[1] && `${o.sets[0]} → ${o.sets[1]} 组`, o.weight && `${o.weight[0]} → ${o.weight[1]} kg`, o.reps && `${span(o.reps[0])} → ${span(o.reps[1])} 次`].filter(Boolean).join('，') || (o.sets ? `${o.sets[1]} 组` : '');
+const totals = t => (t ? [['items', '个动作'], ['sets', '组'], ['minutes', '分钟']].map(([k, u]) => [...(t[k] || []).map(Math.round), u]).filter(([a, b]) => a !== b).map(([a, b, u]) => `${a} → ${b} ${u}`).join('，') : '');
 
-const kg = w => `${fmtNum(w)} kg`;
-const setsWord = n => `${n} 组`;
-const reps = r => (r[0] === r[1] ? `${r[0]}` : `${r[0]}–${r[1]}`);
-// 一项改动右边的字：不练了 / 先停 / 4 → 3 组 / 30 → 25 kg …
-function what(c) {
-  if (c.type === 'drop') return [el('span', '不练了')];
-  if (c.type === 'pause') return [el('span', '先停', { className: 'warn' })];
-  if (c.type === 'add') return [node('span', '', setsWord(c.sets[1]))];
-  const out = [];
-  if (c.sets && c.sets[0] !== c.sets[1]) { const [a, b] = c.sets; out.push(`${a} → ${b} 组`); }
-  if (c.weight) out.push(`${fmtNum(c.weight[0])} → ${kg(c.weight[1])}`);
-  if (c.reps) { const [a, b] = c.reps.map(reps); out.push(`${a} → ${b} 次`); }
-  if (!out.length && c.sets) out.push(setsWord(c.sets[1])); // 换了动作、组数没变
-  return out.map(x => node('span', '', x));
-}
-// 动作格第二行：「3 组 · 原来 4 组」「换掉了 绳索下压」；没变过的返回 null，照旧写组数次数
-export function tileNote(d, x) {
-  const c = d.coach?.changes?.find(y => y.id === x.id);
-  if (!c) return null;
-  if (c.type === 'swap') return [el('span', '换掉了'), ' ', raw(c.from_zh)];
-  if (c.type === 'add') return [el('span', '新加的'), ' · ', setsWord(c.sets[1])];
-  const side = i => [c.sets && setsWord(c.sets[i]), c.weight && kg(c.weight[i]), !c.sets && !c.weight && c.reps && `${reps(c.reps[i])} 次`]
-    .filter(Boolean).flatMap((t, j) => (j ? [' ', t] : [t]));
-  return [...side(1), ' · ', el('span', '原来'), ' ', ...side(0)];
-}
+// c：gym-view.js 给的今天这份数据和弹层、存取那几个函数
+export function mountCoach(c) {
+  const { D, N, coached, injury } = c;
+  let ui = null, poll = 0, keyMsg = '', keyForm = null; // ui = 弹层开着时的几个节点
+  const me = T.ui = { reload: () => c.reload(), paint: () => { paint(); c.draw(); } };
+  const down = () => T.down?.state || (D.coach === undefined ? null : !D.coach || c.stale.has('coach') ? 'offline' : D.coach.state !== 'ok' ? D.coach.state : null);
+  const busy = () => !!T.pending || !!D.coach?.busy;
 
-const DOWN_ROW = { no_key: '教练还没接上，照原计划练', bad_key: 'key 用不了了，照原计划练', no_credit: '教练的额度用完了，照原计划练',
-  cap: '这个月聊到上限了，下月 1 号恢复', offline: '没连上，照原计划练', error: '教练这边出错了，照原计划练' };
-const DOWN_SAY = { no_key: '教练还没接上', bad_key: '这个 key 用不了了', no_credit: '这个 key 没有额度了', offline: '没连上', error: '教练这边出错了，要修' };
-
-// ctx：{ reload（重读整页数据）, toast(字或节点, 按钮), box（页面容器，关抽屉后焦点回到那一行） }
-export function mountCoach(ctx) {
-  let d = null, data = null, view = 'talk', keyForm = null, keyMsg = '', poll = 0, ui = null; // ui = 抽屉开着时的几个节点
-  S.ui = { reload: ctx.reload, paint: () => paint() };
-  const here = () => data?.key?.here;
-  const down = () => S.down?.state || (!data ? 'offline' : data.state !== 'ok' ? data.state : null);
-  const busy = () => !!S.pending || !!data?.busy;
-  const lastCard = () => data?.messages.at(-1)?.card;
-  const isToday = day => !day || day === ymd(new Date());
-  const post = async (url, body) => { try { const r = await postJson('/api/gym/coach/' + url, body); return r.ok ? await r.json() : null; } catch { return null; } };
-  const undo = (url, body) => ['撤销', async () => { if (!await post(url, body)) ctx.toast(FAIL); ctx.reload(); }];
-
-  // ---- 说一句话：关了抽屉、切了页也接着等，回来画在当时开着的那一页上 ----
+  // 说一句话：关了弹层、切了页也接着等，回来画在当时开着的那一页上
   async function say(text) {
     text = text.trim();
     if (busy() || !text) return;
-    const kind = pickedKind(), about = S.about, was = S.down?.kept ? S.down : null;
-    Object.assign(S, { draft: '', about: null, down: null, pending: { text, at: Date.now() } });
-    keyMsg = '';
-    S.ui.paint();
-    ctx.box.querySelector('.gy-wo>.gy-cr')?.replaceWith(row()); // 卡上那行（矮手机是圆钮）马上写「教练在想」，关掉抽屉也看得到
-    ctx.box.querySelector('.gy-wo>.gy-lb>.gy-cbtn')?.replaceWith(roundBtn());
-    const slow = setTimeout(() => S.ui.paint(), 15000);
-    let r, mark = { text, last: data?.messages.at(-1)?.id ?? 0 };
+    const kind = pickedKind(), about = T.about, was = T.down?.kept ? T.down : null;
+    Object.assign(T, { draft: '', about: null, down: null, pending: { text, at: Date.now() } });
+    T.ui.paint();
+    const slow = setTimeout(() => T.ui.paint(), 15000);
+    let r, mark = { text, last: D.coach?.messages.at(-1)?.id ?? 0 };
     try {
-      if (was || !data) { // 上次断在半路，后端可能其实收到了：先看一眼再发，不然重复花钱、重复减组
+      if (was || !D.coach) { // 上次断在半路，后端可能其实收到了：先看一眼再发，不然重复花钱、重复减组
         mark = was || { text, last: Infinity };
         const t = await getJson('/api/gym/coach');
         if (received(was, t.messages)) r = { status: 'got' };
@@ -95,405 +44,169 @@ export function mountCoach(ctx) {
       }
     } catch { r = { status: 'offline' }; }
     clearTimeout(slow);
-    S.pending = null;
+    T.pending = null;
     if (!r.card) { // 没进对话：话放回输入框（等的时候又打了字就接在后面）；上次那句其实收到了，就只放回后来加的
-      S.draft = [r.status === 'got' ? unsay(text, was.text) : text, S.draft].filter(Boolean).join('\n');
-      if (r.status !== 'got') S.about = about;
-      else if (S.draft) ctx.toast('刚才那句已经收到了，这句还没发');
+      T.draft = [r.status === 'got' ? unsay(text, was.text) : text, T.draft].filter(Boolean).join('\n');
+      if (r.status !== 'got') T.about = about;
+      else if (T.draft) toast('刚才那句已经收到了，这句还没发');
     }
-    if (r.status === 'offline' || r.status === 'error') S.down = { state: r.status, kept: !r.card, ...mark };
-    await S.ui.reload();
-    S.ui.paint();
+    if (r.status === 'offline' || r.status === 'error') T.down = { state: r.status, kept: !r.card, ...mark };
+    await T.ui.reload();
+    T.ui.paint();
   }
-  const retry = () => { if (S.down?.kept && S.draft.trim()) return say(S.draft); S.down = null; ctx.reload(); };
+  const retry = () => { if (T.down?.kept && T.draft.trim()) return say(T.draft); T.down = null; c.reload(); };
 
-  // ---- 马上生效的几个按钮 ----
-  async function reset() {
-    const r = await post('reset', {});
-    if (!r) return ctx.toast(FAIL);
-    if (!ui) closeModal(); // 在动作单里点的：那张还是旧内容，关掉
-    ctx.toast('今天和后面几天都回到原计划了', r.n ? undo('reset', { undo: r.undo }) : undefined); // 别处已经撤过了：没有可撤销的
-    await ctx.reload();
-  }
-  async function heal(region) {
-    const ok = !!await post('heal', { region });
-    if (ok && !ui) closeModal();
-    ctx.toast(ok ? '恢复了' : FAIL);
-    if (ok) await ctx.reload();
-    return ok;
-  }
-  async function forget(m) {
-    if (!await post('forget', { id: m.id })) return ctx.toast(FAIL);
-    ctx.toast(node('span', '', el('span', '忘掉了：'), raw(m.text)), undo('forget', { id: m.id, undo: true }));
-    ctx.reload();
+  const forget = m => c.post('忘掉', '/api/gym/coach/forget', { id: m.id }, `忘掉了：${m.text}`, { undo: () => () => c.post('撤销', '/api/gym/coach/forget', { id: m.id, undo: true }, '又记住了') });
+  // 今天和后面几天一起退；今天叫停时不给：要练从主卡的「还想练」走
+  // 最近一句没经过 Claude、只由程序认的话：可能漏了哪里疼。急性的（胸闷、头晕）和没有动作可避开的，点部位没用，不叫点；这句以后点过部位也不再提
+  const HEARD = 'workbench-heard', tagOf = m => `${today()}:${m.id}`;
+  let placed = '';
+  try { placed = localStorage.getItem(HEARD) || ''; } catch { /* 读不了就再提一次 */ }
+  const guessed = () => { const m = D.coach?.unheard && D.coach.messages.findLast(x => x.card?.unheard); return m && !m.card.acute && !injury().acute && !(m.card.sore.length && m.card.sore.every(z => z === '别处')) && placed !== tagOf(m) ? m : null; };
+  const place = () => { const m = guessed(); if (!m) return; placed = tagOf(m); try { localStorage.setItem(HEARD, placed); } catch { /* 存不下就只在这次打开时管用 */ } };
+  const undoable = () => !c.restToday() && !injury().acute && (D.coach?.edited || coached().edited);
+  const back = () => c.post('回到原计划', '/api/gym/coach/reset', {}, r => (r.n ? '今天和后面几天都回到原计划了' : '没有要退的改动'), { undo: c.putBack });
+  async function feel(due, v) {
+    if (await c.write('记感觉', () => c.call('/api/gym/feedback', { day: due.day, state: v }), '记下了，下次照这个调', { key: '记感觉' + v }) === true && v === 'tired') ui?.input.focus(); // 说累：教练那句「哪块累」已经在对话里了
   }
 
-  // ---- 训练卡里的一行 ----
-  const question = due => `${due.day === ymd(new Date()) ? '今天' : '昨天'} J${due.kind[1]} 练得怎么样？`;
-  // 这会儿该说哪件事：那一行和圆钮共用这个先后。等回话排在休息前面：歇着已经有一整块写着，等回话只有这里说
-  function mood() {
-    if (busy()) return 'busy';
-    if (down() && !d.coach?.edited && !resting(d)) return 'down';
-    const dn = down(); // 密钥失效、到上限：点进去回不了话，别说在等他回
-    if (lastCard()?.status === 'ask' && !KEYED.has(dn) && dn !== 'cap') return 'ask';
-    if (resting(d)) return 'rest';
-    if (d.coach?.changes?.length) return 'changed';
-    if (d.coach?.note) return 'note';
-    if (data?.edited) return 'later'; // 只改了后面几天
-    return d.tired ? 'tired' : ''; // 睡得少、今天自动减一组
+  // ---- 弹层里一段一段，数据变了只换那一段：正在打的字、正在粘的 key、展开着的旧改动都不动 ----
+  function part(k, v, make) {
+    const sig = JSON.stringify(v), e = ui.at[k];
+    if (ui.sig[k] === sig) return;
+    ui.sig[k] = sig;
+    const had = e.contains(document.activeElement);
+    e.replaceChildren(...h('div', null, make()).childNodes);
+    if (had) (e.querySelector('button, input') || ui.input).focus();
   }
-  function rowSays() { // [一句话, 右边的小字]
-    const c = d.coach, dn = down(), today = isToday(d.day), now = mood();
-    if (now === 'busy') return ['教练在想今天怎么改…'];
-    if (now === 'down') return [DOWN_ROW[dn], KEYED.has(dn) ? here() && (dn === 'no_key' ? '接上' : '换 key') : dn !== 'cap' && '再试一次'];
-    if (now === 'ask') return ['教练在等你回一句'];
-    if (now === 'rest') return [today ? '教练改过今天的计划' : '教练改过下一次的计划', '看改动'];
-    if (now === 'changed') {
-      const t = c.totals, by = t ? t.sets[1] - t.sets[0] || t.items[1] - t.items[0] : 0;
-      const rest = `${by < 0 ? '轻一点' : by > 0 ? '多练一点' : '微调'}：${delta(c)}`; // 手机上放不下，卡头已经写了哪天，省掉「今天 / 下一次」
-      return [node('span', '', el('span', today ? '今天' : '下一次', { className: 'lg' }), rest), '看改动'];
-    }
-    if (now === 'note') return [c.note];
-    if (now === 'later') return ['后面几天改过了', '看改动'];
-    const m = d.tired?.sleep_min;
-    if (d.tired) return [m != null ? `昨晚睡了 ${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}，今天每项少一组。还累就说` : '今天每项少一组。还累就说'];
-    return ['今天怎么样？累、疼、赶时间，直接说'];
+  const row = (o, mark) => h('li', null, drawing(o.id), h('span', null, h('b', null, `${o.zh}，${what(o)}${mark ? '，刚改' : ''}`), o.why && h('small', null, o.why)));
+  const restName = o => (o.acute ? '先别练' : o.mode === 'cardio' ? `轻松有氧${o.cardio_min ? ` ${o.cardio_min} 分钟` : ''}` : '休息');
+  function laterText(l, old) {
+    const on = laterDay(N().week.days, l, today(), old);
+    return on && `${!on.day ? '下次' : on.day === today() ? '今天' : `周${weekday(on.day)}`}${short(c.dayOf(l.kind))}：${l.mode !== 'train' ? restName(l) : l.changes.map(o => `${o.zh}${what(o)}`).join('，') || '照原计划'}`;
   }
-  function row() {
-    const due = d.feedback_due;
-    if (due && !busy()) return askRow(due);
-    const [text, pill] = rowSays();
-    const b = btn('gy-cr' + (busy() ? ' busy' : ''), null, () => { open(); if (pill === '再试一次') retry(); });
-    b.append(icon('whistle'), node('span', 't', text instanceof Node ? text : el('span', text)), ...(pill ? [el('span', pill, { className: 'gy-cp' })] : []));
-    return b;
+  // 一条消息。folded = 已经不是现在这份计划的旧改动，折起来
+  function message({ m, folded, n, mem, sore }) {
+    if (m.who === 'me') return h('li', { class: 'me', 'aria-live': 'off' }, m.text);
+    if (m.who === 'note') return h('li', { class: 'note' }, `${m.at.slice(11, 16)} ${m.text}`.trim(), sore && h('p', null, `${sore.join('、')}还停着，不疼了点「好了」`));
+    const k = m.card;
+    return h('li', { class: 'coach' }, m.text || (k?.changed ? '改好了。' : ''), k && [
+      k.changed && folded && h('details', null, h('summary', null, `第 ${n} 次改：${k.mode !== 'train' ? restName(k) : totals(k.totals) || `改了 ${k.changes.length} 处`}`), k.changes.map(o => h('p', null, `${o.zh}，${what(o)}`))),
+      k.status === 'none' && h('p', null, '今天的计划没变'), k.blocked?.length > 0 && h('p', null, `这条没照做：${k.blocked.join('；')}`),
+      k.later?.map(l => laterText(l, folded)).filter(Boolean).map(t => h('p', null, t)),
+      k.remembered?.map(o => { const on = mem.includes(o.id); return h('p', null, `${on ? '记住了' : '忘掉了'}：${o.text}`, on && plain('别记', () => forget(o), { name: `别记：${o.text}` })); })]);
   }
-  // 练完问一句：点一下就存，不靠 AI；点问题那半边是直接说
-  function askRow(due) {
-    const box = el('div', null, { className: 'gy-cr gy-fb', role: 'group', ariaLabel: question(due) }), t = el('span', question(due), { className: 't' });
-    const q = btn('gy-cq', null, () => { S.about = due.day; open(); });
-    q.append(icon('whistle'), t);
-    const chips = [['good', '状态好', '好'], ['ok', '一般'], ['tired', '累']].map(([v, long, short]) => {
-      const b = btn('gy-fb-c', null, async () => {
-        chips.forEach(x => (x.disabled = true));
-        let ok = false;
-        try { ok = (await postJson('/api/gym/feedback', { day: due.day, state: v })).ok; } catch { /* 下面写没记上 */ }
-        chips.forEach(x => (x.disabled = false));
-        if (!ok) { t.textContent = '没记上，再点一次'; t.role = 'alert'; b.focus(); return; }
-        await ctx.reload();
-        if (v === 'tired') open(); else ctx.toast('记下了'); // 说累：教练那句「哪块累」已经在对话里了
-      });
-      b.append(...(short ? [el('span', long, { className: 'lg' }), el('span', short, { className: 'sh' })] : [el('span', long)]));
-      return b;
+  const newest = () => { const all = D.coach?.messages || []; return all.slice(all.findLastIndex(m => m.who === 'note' && m.text === '回到原计划') + 1).findLast(m => m.card?.changed); };
+  function paintTalk() {
+    const all = D.coach?.messages || [], changed = all.filter(m => m.card?.changed), cut = all.findLastIndex(m => m.who === 'note' && m.text === '回到原计划'), now = newest(), sore = injury().sore.map(p => p.zh), known = new Set(D.coach?.memory.map(x => x.id));
+    const want = all.map((m, i) => ({ m, folded: m !== now, n: changed.indexOf(m) + 1, mem: (m.card?.remembered || []).map(x => x.id).filter(x => known.has(x)), sore: i === cut && sore.length ? sore : null }));
+    if (T.pending) want.push({ m: { who: 'me', text: T.pending.text } });
+    const had = new Map([...ui.talk.children].map(e => [e.sig, e]));
+    const nodes = want.map(o => {
+      const sig = JSON.stringify([o.m.who === 'me' ? o.m.text : o, o.m.card?.later?.length ? N().week.days : 0]), e = had.get(sig) || message(o); // 自己那句：等的时候和存好后是同一个节点
+      had.delete(sig);
+      e.sig = sig;
+      return e;
     });
-    box.append(q, ...chips);
-    return box;
+    const more = nodes.length > ui.talk.children.length, focus = ui.talk.contains(document.activeElement);
+    for (const e of [...ui.talk.children]) if (!nodes.includes(e)) e.remove(); // 只动变了的：整批重放会让读屏把旧话再念一遍
+    nodes.forEach((e, i) => { if (ui.talk.children[i] !== e) ui.talk.insertBefore(e, ui.talk.children[i] || null); });
+    if (focus && !ui.talk.contains(document.activeElement)) ui.talk.focus();
+    ui.talk.hidden = !nodes.length;
+    const mine = nodes.findLast(e => e.className === 'me');
+    if (more) ui.talk.scrollTop = mine ? mine.offsetTop - ui.talk.offsetTop - 8 : ui.talk.scrollHeight; // 从自己最近那句看起：直接到底会把教练的话切掉
   }
-  // 矮手机上平时只露这颗圆钮（CSS 切换），不占高度
-  function roundBtn() {
-    const now = mood(), on = now ? now !== 'busy' : !!d.coach?.edited;
-    const says = now === 'busy' ? '教练在想今天怎么改…' : now === 'down' ? DOWN_ROW[down()] : now === 'later' ? '后面几天改过了' : now === 'note' ? d.coach.note : now === 'ask' ? '教练在等你回一句' : now === 'tired' ? rowSays()[0] : !on ? '跟教练说一句' : isToday(d.day) ? '教练改过今天的计划，点开看' : '教练改过下一次的计划';
-    const b = btn('gy-cbtn' + (on ? ' on' : '') + (now === 'down' ? ' down' : ''), null, () => open(), { ariaLabel: says });
-    b.append(icon('whistle'));
-    return b;
-  }
-  // 休息 / 轻松有氧 / 急性伤：占动作列表的位置。急性伤只能由他自己说好了，「回到原计划」恢复不了
-  const onceBtn = (cls, text, fn) => { const b = btn(cls, text, async () => { b.disabled = true; await fn(); b.disabled = false; }); return b; }; // 等的时候再点不算
-  const healBtn = (cls, region, text) => onceBtn(cls, text, () => heal(region));
-  const resetBtn = cls => onceBtn(cls, '回到原计划', reset);
-  const restBlock = () => {
-    const c = d.coach;
-    return node('div', 'gy-rest' + (c.acute ? ' acute' : ''), node('b', '', restTitle(c, isToday(d.day))), c.why ? node('p', '', raw(c.why)) : null,
-      c.acute ? healBtn('gy-lbtn', 'acute', '好了，恢复') : c.edited ? resetBtn('gy-lbtn') : null);
-  };
-  // 因为疼停着的部位（急性伤在上面那块里）：「先不练：肩」+ 恢复
-  const pains = () => (d.pains || []).filter(p => p.region !== 'acute');
-  const painRows = () => pains().map(p => node('div', 'gy-stop', node('span', '', el('span', '先不练：'), el('span', p.zh)), healBtn('gy-lbtn', p.region, '已好了，恢复')));
-
-  // 「哪里疼？点一下就先停」：认字总有漏的说法，点的不会漏。教练用不了、急性伤停着、今天没说清哪里疼、今天有话教练没看过（unheard，后端定），才出现。
-  function paintPlaces() {
-    const off = new Set((d.pains || []).map(p => p.region)), box = ui.places, on = off.has('acute') || d.pain_unclear || down() || data?.unheard;
-    box.hidden = !(on && data?.regions);
-    if (box.hidden) return;
-    if (!box.firstChild) {
-      const h = el('h4', '哪里疼？点一下就先停', { id: 'gyc-where' });
-      box.setAttribute('aria-labelledby', h.id);
-      box.append(h, node('div', 'gyc-w', ...data.regions.map(r => {
-        const b = btn('gyc-chip', r.zh, () => hurt(b));
-        b.dataset.region = r.region;
-        return b;
-      })), el('p', null, { className: 'gyc-note', role: 'status' }));
-    }
-    for (const b of box.querySelectorAll('.gyc-chip')) { // 只改样子不重画，焦点留在点的那颗上
-      const no = off.has(b.dataset.region);
-      if (no === b.classList.contains('off')) continue;
-      b.classList.toggle('off', no);
-      b.ariaDisabled = no ? 'true' : null;
-      if (no) b.append(' ', el('span', '已停')); else b.replaceChildren(b.firstChild);
-    }
-    const names = pains().map(p => p.zh), sig = ui.noStop ? '没停成' : names.join(), note = box.lastChild;
-    if (note.sig === sig) return; // 没变就别让读屏再念一遍
-    note.sig = sig;
-    note.classList.toggle('gyc-err', !!ui.noStop);
-    note.replaceChildren(...(ui.noStop ? [el('span', '没停成，再点一次')] : names.length ? stillOff(names) : []));
-  }
-  async function hurt(b) {
-    if (b.ariaDisabled || b.ariaBusy) return;
-    b.ariaBusy = 'true';
-    if (ui.noStop) { ui.noStop = false; paintPlaces(); }
-    const ok = !!await post('pain', { region: b.dataset.region });
-    if (ok) await ctx.reload();
-    b.ariaBusy = null;
-    if (ok) return;
-    if (!ui) return ctx.toast('没停成，再点一次'); // 等的时候抽屉关了
-    ui.noStop = true;
-    paintPlaces();
-  }
-
-  // ---- 抽屉 ----
-  function open() {
-    view = 'talk';
-    const root = el('div', null, { className: 'gy-coach', tabIndex: -1 }), fine = !matchMedia('(pointer:coarse)').matches;
-    const log = el('div', null, { className: 'gyc-log' }), msgs = el('div', null, { className: 'gyc-msgs', ariaLive: 'polite' }), aux = el('div', null, { className: 'gyc-aux' });
-    log.dataset.scrollOk = '';
-    const places = node('div', 'gyc-places');
-    places.role = 'group';
-    log.append(msgs, aux, places);
-    const input = el('textarea', null, { rows: 1, maxLength: 500, className: 'gyc-in', ariaLabel: '跟教练说一句' });
-    const go = btn('gyc-go', null, () => say(input.value), { ariaLabel: '发送' });
-    go.append(icon('up'));
-    const grow = () => { input.style.height = 'auto'; const h = input.scrollHeight + 2; input.style.height = Math.min(h, 116) + 'px'; input.style.overflowY = h > 116 ? 'auto' : 'hidden'; }; // 4 行封顶；2 = 上下边框
-    input.oninput = () => { S.draft = input.value; go.disabled = busy() || !input.value.trim(); grow(); };
-    // 电脑回车发送、Shift+回车换行；选字时的回车不算；手机上回车就是换行
-    input.onkeydown = e => { if (fine && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); say(input.value); } };
-    const talk = node('div', 'gyc-talk', log, node('div', 'gyc-form', input, go)), about = el('div', null, { className: 'gyc-about', hidden: true });
-    about.dataset.scrollOk = '';
-    const more = btn('gyc-more', null, () => { view = 'about'; paint(); about.querySelector('.gyc-back').focus(); });
-    root.append(el('h3', '教练'), more, talk, about);
-    ui = { root, log, msgs, aux, places, input, go, grow, talk, about, more };
-    openModal([shut(), root]);
-    afterModal(() => {
-      if (!S.pending && !S.down?.kept) S.about = null;
-      dropKey(); // 关抽屉就清空，key 不留在页面里
-      keyMsg = '';
-      ui = null;
-      if (document.activeElement === document.body || document.activeElement.closest('#scrim')) [...ctx.box.querySelectorAll('button.gy-cr,.gy-cq,.gy-cbtn')].find(b => b.offsetParent)?.focus(); // 后面的页面重画过，浏览器还不了焦点
-    });
-    paint();
-    const mine = [...msgs.querySelectorAll('.gyc-me')].at(-1);
-    log.scrollTop = mine ? mine.offsetTop - 8 : log.scrollHeight; // 从他最近那句看起：直接到底会把教练的话切掉
-    if (fine) (keyForm?.el.isConnected ? keyForm : input).focus(); // 手机上不自动弹键盘
-  }
-
-  // 改动块；old = 收起来的旧块（没有按钮），marks = 第二次改以后标「刚改」
-  function changeCard(c, { old = false, marks = false } = {}) {
-    const today = isToday(c.day), box = node('div', 'gyc-card' + (c.acute ? ' acute' : ''));
-    if (c.mode !== 'train') box.append(node('h4', '', restTitle(c, today)));
-    else if (c.changes.length) {
-      const tot = [], [[i0, i1], [s0, s1], [m0, m1]] = c.totals ? [c.totals.items, c.totals.sets, c.totals.minutes.map(Math.round)] : [[], [], []];
-      if (i0 !== i1) tot.push(`${i0} → ${i1} 个动作`);
-      if (s0 !== s1) tot.push(`${s0} → ${s1} 组`);
-      if (m0 !== m1) tot.push(`约 ${m0} → ${m1} 分钟`);
-      box.append(el('h4', today ? '今天改成这样' : '下一次改成这样'), ...(tot.length ? [node('p', 'gyc-tot', ...tot.flatMap((x, i) => (i ? [' · ', x] : [x])))] : []));
-      box.append(node('ul', 'gyc-ch', ...c.changes.map(x => node('li', x.type, el('img', null, { src: `/img/ex/${x.id}.svg`, alt: '', loading: 'lazy' }),
-        node('span', 'n', node(x.type === 'drop' ? 'del' : 'b', '', raw(x.zh)),
-          x.type === 'swap' ? node('small', '', el('span', '原来是'), ' ', raw(x.from_zh)) : x.type === 'add' ? el('small', '新加的') : null,
-          x.why ? node('small', '', raw(x.why)) : null),
-        node('span', 'r', ...what(x), marks && x.fresh ? el('span', '刚改', { className: 'new' }) : null)))));
-      const moved = new Set(c.changes.map(x => x.id)), kept = c.kept - c.done.filter(i => !moved.has(i)).length; // kept 把练过的也算在内，那些另写一行
-      if (kept > 0) box.append(node('p', 'gyc-note', `另外 ${kept} 个没变`));
-    }
-    const done = d.pairs.flatMap(p => [p.a, p.b]).filter(x => x && c.done.includes(x.id));
-    if (done.length) box.append(node('p', 'gyc-note', raw(done.map(x => x.zh).join('、') + '：'), el('span', '已经练了，没动')));
-    for (const x of c.later) {
-      const on = laterDay(d.week.days, x, ymd(new Date()), old);
-      if (!on) continue;
-      const line = node('p', 'gyc-later', el('span', isToday(on.day) ? '今天' : on.day ? `周${'日一二三四五六'[new Date(on.day + 'T12:00').getDay()]}` : '下次'), ' ', el('b', `J${x.kind[1]}`), ' · ');
-      if (x.mode !== 'train') line.append(el('span', x.mode === 'cardio' ? '轻松有氧' : '休息'));
-      else if (!x.changes.length) line.append(el('span', '照原计划'));
-      x.changes.forEach((y, i) => line.append(...(i ? ['、'] : []), ...(y.type === 'drop' || y.type === 'pause' ? [el('span', '不排'), raw(y.zh)]
-        : y.type === 'swap' ? [raw(y.from_zh), ' → ', raw(y.zh)] : y.type === 'add' ? [el('span', '加上'), raw(y.zh)] : [raw(y.zh), ' ', ...what(y).flatMap(w => [w, ' '])])));
-      box.append(line);
-    }
-    if (!old) box.append(node('div', 'gyc-acts', btn('gyc-ok', '就这样', closeModal),
-      c.acute ? (d.coach?.acute ? healBtn('gyc-txt', 'acute', '好了，恢复') : null) : data?.edited ? resetBtn('gyc-txt') : null));
-    return box;
-  }
-  const stillOff = names => [...names.flatMap((z, i) => [...(i ? ['、'] : []), el('span', z)]), el('span', '还停着，不疼了在训练卡点「恢复」')];
-  function msgNode({ m, folded, n, mem, sore }) {
-    if (m.who === 'me') { const p = raw(m.text, 'gyc-me', 'p'); p.ariaLive = 'off'; return p; } // 自己刚说的不用再念一遍
-    if (m.who === 'note') return node('div', 'gyc-sys', node('p', '', m.at.slice(11, 16) + ' ', el('span', m.text)),
-      sore ? node('p', '', ...stillOff(sore)) : null);
-    const c = m.card, box = node('div', 'gyc-co', m.text ? node('p', 'say', c?.changed ? el('span', '改好了。', { className: 'sr' }) : null, raw(m.text)) : null);
-    if (!c) return box;
-    if (c.changed && folded) {
-      box.append(node('details', 'gyc-old', node('summary', '', `第 ${n} 次改：`, c.mode !== 'train' ? restTitle(c, isToday(c.day)) : delta(c)), changeCard(c, { old: true })));
-    } else if (c.changed) box.append(changeCard(c, { marks: n > 1 }));
-    if (c.status === 'none') box.append(el('p', '今天的计划没变', { className: 'gyc-note' }));
-    for (const b of c.blocked || []) box.append(node('p', 'gyc-note', el('span', '这条没照做：'), raw(b)));
-    for (const x of c.remembered || []) {
-      const on = mem.includes(x.id);
-      box.append(node('p', 'gyc-note mem', node('span', '', el('span', on ? '记住了：' : '忘掉了：'), raw(x.text)), on ? btn('gyc-txt', '别记', () => forget(x)) : null));
-    }
-    return box;
-  }
-  // 要画的每一条，连同它的样子由什么决定（写进签名，没变的块不重画）
-  function wanted() {
-    const all = data?.messages || [], changed = all.filter(m => m.card?.changed), cut = all.findLastIndex(m => m.who === 'note' && m.text === '回到原计划');
-    const newest = all.slice(cut + 1).findLast(m => m.card?.changed), sore = pains().map(p => p.zh), known = new Set(data?.memory.map(x => x.id));
-    const out = all.map((m, i) => ({ m, folded: m !== newest, n: changed.indexOf(m) + 1, mem: (m.card?.remembered || []).map(x => x.id).filter(x => known.has(x)), sore: i === cut && sore.length ? sore : null }));
-    // 改动是前几天说的、或者只是疼停掉的：今天的对话里没有那一块，「看改动」点开也要看得到
-    if (!newest && d.coach && (d.coach.changes?.length || resting(d))) {
-      const c = { changes: [], done: [], ...d.coach }, ids = new Set(c.changes.map(x => x.id));
-      const now = { n: 1, mem: [], m: { who: 'coach', text: resting(d) ? c.why : '', card: { ...c, changed: true, later: [], day: d.day, kept: d.pairs.flatMap(p => [p.a, p.b]).filter(x => x && !ids.has(x.id)).length } } };
-      out.splice(cut < 0 ? 0 : out.length, 0, now);
-    }
-    if (S.pending) out.push({ m: { who: 'me', text: S.pending.text } });
-    return out;
-  }
-  function paintMsgs() {
-    const had = new Map([...ui.msgs.children].map(n => [n.sig, n]));
-    const nodes = wanted().map(o => {
-      const sig = JSON.stringify([o.m.who === 'me' ? o.m.text : o, o.m.card?.changed && !o.folded ? [data?.edited, d.coach?.acute] : 0, o.m.card?.later?.length ? d.week.days : 0]); // 自己那句：等的时候和存好后是同一个节点
-      const n = had.get(sig) || msgNode(o);
-      had.delete(sig); // 同一句话说了两遍：第二遍另画一个
-      n.sig = sig;
-      return n;
-    });
-    if (nodes.length === ui.msgs.children.length && nodes.every((n, i) => n === ui.msgs.children[i])) return;
-    const more = ui.shown && nodes.length > ui.shown, mine = nodes.findLast(n => n.className === 'gyc-me');
-    // 只动变了的：整批重放会让读屏把旧话再念一遍，展开着的也会收起来
-    for (const n of [...ui.msgs.children]) if (!nodes.includes(n)) n.remove();
-    nodes.forEach((n, i) => { if (ui.msgs.children[i] !== n) ui.msgs.insertBefore(n, ui.msgs.children[i] || null); });
-    if (more && mine) requestAnimationFrame(() => { if (ui) ui.log.scrollTop = mine.offsetTop - 8; }); // 新回话从他那句开始看，不直接跳到底
-    ui.shown = nodes.length;
-  }
-  // 对话下面那块：在想 / 用不了 / 起头的四个词
-  function paintAux() {
-    const dn = down(), kept = !!S.down?.kept, slow = S.pending && Date.now() - S.pending.at >= 14900, empty = !ui.msgs.children.length;
-    const sig = JSON.stringify([busy(), slow, dn, kept, empty, keyMsg, here(), S.about, d.feedback_due, d.tired, mood() === 'tired']); // 只看这一种：别的设备改了计划时别重画，正在粘 key 的框会丢焦点
-    if (ui.auxSig === sig) return; // 正在粘 key、读屏正在念的别重画
-    ui.auxSig = sig;
-    const out = [];
-    let form = false;
-    if (busy()) out.push(node('p', 'gyc-wait', el('i'), el('span', slow ? '还在想。可以先关掉，改好了会写在训练卡上' : '在看你最近几次训练…', { role: 'status' })));
-    else {
-      if (keyMsg) out.push(el('p', keyMsg, { className: 'gyc-note', role: 'status' }));
-      if (dn) {
-        const usd = data && fmtNum(data.spend.usd, 0);
-        out.push(node('div', 'gyc-down', dn === 'cap' ? node('p', '', `这个月约用了 $${usd}，到上限了，下月 1 号恢复`) : el('p', DOWN_SAY[dn]),
-          kept ? el('p', '你刚才那句还在') : null, KEYED.has(dn) ? (here() ? null : el('p', '请在电脑上填 key')) : dn !== 'cap' ? btn('gyc-ok', '再试一次', retry) : null));
-        form = KEYED.has(dn) && here();
-        if (form) out.push((keyForm ||= makeKeyForm()).el);
-      } else if (empty || S.about) {
-        out.push(el('p', S.about && d.feedback_due ? question(d.feedback_due) : '今天怎么样？', { className: 'gyc-q' }), ...tired(d));
-        if (!S.about) out.push(node('div', 'gyc-w', ...['很累', '有点疼', '只有 30 分钟', '不想碰绳索'].map(w => btn('gyc-chip', w, () => { // 只填进输入框，不替他发
-          S.draft = [S.draft.trim(), w].filter(Boolean).join('，');
-          paint();
-          ui.input.focus();
-          ui.input.setSelectionRange(S.draft.length, S.draft.length);
-        }))));
-      } else if (mood() === 'tired') out.push(...tired(d)); // 今天聊过、计划没变：圆点亮着，原因也要在这里看得到
-    }
-    if (!form) dropKey();
-    ui.aux.replaceChildren(...out);
-    if (busy() || dn) ui.log.scrollTop = ui.log.scrollHeight;
-  }
-
   function paint() {
-    if (!ui?.root.isConnected || !d) return; // 没开，或别的弹层换掉了内容
-    const s = data?.spend, n = data?.memory.length, had = ui.root.contains(document.activeElement);
-    if (!data) view = 'talk';
-    const about = view === 'about';
-    ui.more.hidden = about || !data;
-    ui.root.firstChild.hidden = ui.talk.hidden = about;
-    ui.about.hidden = !about;
-    if (s) ui.more.replaceChildren(node('span', '', s.cap != null && s.usd > s.cap * .8 ? `这个月用了 $${fmtNum(s.usd, 0)} / $${fmtNum(s.cap)}`
-      : n ? `记得你 ${n} 件事` : '关于教练'), icon('next'));
-    if (about) paintAbout();
-    else {
-      paintMsgs();
-      paintPlaces(); // 在 paintAux 前面：它要滚到底
-      paintAux();
-      if (ui.input.value !== S.draft) ui.input.value = S.draft;
-      ui.go.disabled = busy() || !S.draft.trim();
-      ui.input.placeholder = (KEYED.has(down()) || down() === 'cap' ? '哪里疼可以直接说，会先停掉那块' : lastCard()?.status === 'ask' ? '回一句' : data?.messages.some(m => m.card?.changed) ? '哪里不合适？接着说' : '累、疼、赶时间，直接说');
-      ui.grow();
-    }
-    if (had && !ui.root.contains(document.activeElement)) ui.root.focus(); // 点的那个按钮重画没了：焦点留在抽屉里
-  }
-
-  // ---- 第二层「关于教练」 ----
-  function paintAbout() {
-    const s = data.spend, typing = keyForm?.el.contains(document.activeElement), back = btn('gyc-back', null, () => { view = 'talk'; dropKey(); keyMsg = ''; ui.auxSig = null; paint(); ui.more.focus(); }); // auxSig：填 key 的框刚清掉，对话页要重画
-    back.append(icon('back'), el('span', '返回'));
-    const mem = data.memory.map(m => {
-      const t = raw(m.text, '', 'b'), [, mo, da] = m.day.split('-').map(Number), x = btn('gyc-x', null, () => forget(m));
-      t.id = `gyc-m${m.id}`;
-      x.setAttribute('aria-labelledby', `gyc-forget ${t.id}`);
-      x.append(icon('close'));
-      return node('li', '', node('span', '', t, node('small', '', `${mo}月${da}日你说的`)), x);
-    });
-    const usd = fmtNum(s.usd, 2, 2), capped = s.cap != null, cap = capped && fmtNum(s.cap), bar = node('i', 'gyc-bar', el('b')), usable = data.key.saved && !KEYED.has(down());
-    bar.firstChild.style.width = Math.min(100, s.usd / s.cap * 100) + '%';
-    ui.about.replaceChildren(back, el('h3', '关于教练'), el('span', '忘掉：', { className: 'sr', id: 'gyc-forget' }),
-      mem.length ? node('ul', 'gyc-mem', ...mem) : el('p', '还没记住什么。你说过的喜好会写在这里', { className: 'gyc-note' }),
-      node('p', 'gyc-spend', node('span', '', `${+s.month.slice(5)} 月约 $${usd}${capped ? `，上限 $${cap}` : ''}`), el('small', '估算')), ...(capped ? [bar] : []),
-      ...(usable ? [node('div', 'gyc-ks', node('p', '', el('b', 'Claude 的 key'), ' ', el('span', keyMsg || (data.key.ok ? '已存好、能用' : '已存好'), { role: 'status' })),
-        here() && !keyForm ? btn('gyc-txt', '换 key', () => { keyMsg = ''; keyForm = makeKeyForm(); paint(); keyForm.focus(); }) : null)] : []),
-      ...(keyForm ? [keyForm.el] : []));
-    if (typing) keyForm.focus(); // 重放一遍会丢焦点
+    if (!ui) return;
+    const v = D.coach, now = coached(), ch = now.changes || [], dn = down(), due = N().feedback_due, tired = !c.restToday() && N().tired, wait = busy(), slow = T.pending && Date.now() - T.pending.at >= 14900, keyed = KEYED.includes(dn), here = v?.key?.here;
+    part('down', [dn, wait, v?.text, !!T.down?.kept, here, c.halted(), D.coach === undefined], () => (D.coach === undefined ? h('p', { class: 'k-note', role: 'status' }, '正在读教练的话') : dn && !wait && h('div', { class: 'gy-line' }, h('p', { role: 'status' }, c.calmer(`${(!T.down && v?.text) || DOWN[dn] || DOWN.error}`.replace(/。?$/, '。')), T.down?.kept && '你刚才那句还在。', keyed && !here && '要在电脑上填 key。'), !keyed && dn !== 'cap' && button({ label: '再试一次', small: true, onClick: retry }))));
+    if (keyed && here && !wait) keyForm ||= makeKey(); else if (keyed || !here) dropKey();
+    if (keyForm ? ui.at.key.firstChild !== keyForm : ui.at.key.firstChild) ui.at.key.replaceChildren(...(keyForm ? [keyForm] : []));
+    part('due', [due], () => due && h('div', { class: 'gy-line' }, h('p', null, `${{ 0: '今天', 1: '昨天' }[days(due.day, today())] || md(due.day)}练${short(c.dayOf(due.kind))}，感觉怎么样？`), h('div', { class: 'gy-chips' }, c.FEEL.map(([s, t]) => plain(t, () => feel(due, s))), plain('直接说', () => { T.about = due.day; paint(); ui.input.focus(); }))));
+    part('says', [tired, now.note, !!guessed(), injury().unclear], () => [injury().unclear ? h('div', { class: 'gy-line' }, h('p', null, '还没说哪里疼，点一下先停那一块。')) : guessed() && h('div', { class: 'gy-line' }, h('p', null, '这句是程序认的，可能漏了哪里疼，点一下部位更稳。'), button({ label: '点部位', small: true, onClick: c.painSheet })), tired && h('p', null, tired.reason.replace(/。?$/, '。')), now.note && h('p', null, now.note)]);
+    const last = newest(), fresh = (v?.messages || []).filter(m => m.card?.changed).length > 1 ? (last?.card.changes || []).filter(o => o.fresh).map(o => o.id) : [];
+    const all = N().pairs.flatMap(p => [p.a, p.b]).filter(Boolean), did = all.filter(x => now.done?.includes(x.id)), same = all.filter(x => !ch.some(o => o.id === x.id) && !now.done?.includes(x.id)).length;
+    part('changes', [ch, now.mode, now.why, now.totals, now.acute, fresh, did.map(x => x.id), same, c.when()], () => (ch.length || c.halted()) && [
+      h('h3', null, c.halted() ? (now.acute ? '今天先别练' : `${c.when()}${restName(now)}`) : `${c.when()}改了 ${ch.length} 处`), c.halted() ? now.why && h('p', null, now.why.replace(/。?$/, '。')) : totals(now.totals) && h('p', { class: 'k-note' }, totals(now.totals)),
+      ch.length > 0 && h('ul', { class: 'gy-changes' }, ch.map(o => row(o, fresh.includes(o.id)))),
+      !c.halted() && (did.length > 0 || same > 0) && h('p', { class: 'k-note' }, [did.length && `${did.map(x => x.zh).join('、')}已经练了，没动`, same && `另外 ${same} 个没变`].filter(Boolean).join('。') + '。')]);
+    part('back', [undoable()], () => undoable() && h('div', { class: 'gy-row' }, button({ label: '回到原计划', small: true, onClick: back })));
+    part('memory', [v?.memory], () => v?.memory.length > 0 && [h('h3', null, '它记住的'), h('ul', { class: 'gy-memory' }, v.memory.map(m => h('li', null, h('span', null, m.text, h('small', null, m.day ? `${md(m.day)}你说的` : '你说的')), plain('忘掉', () => forget(m), { name: `忘掉：${m.text}` }))))]);
+    paintTalk();
+    part('wait', [wait, slow], () => wait && h('p', { class: 'k-note', role: 'status' }, slow ? '还在想。可以先关掉，改好了会写在主卡上' : '教练在想今天怎么改'));
+    if (ui.input.value !== T.draft) ui.input.value = T.draft;
+    ui.go.disabled = wait || !T.draft.trim();
+    ui.input.placeholder = T.about ? '说说那次练得怎么样' : keyed || dn === 'cap' ? '哪里疼可以直接说，会先停掉那块' : v?.messages.at(-1)?.card?.status === 'ask' ? '回一句' : '累、疼、赶时间，直接说';
+    part('foot', [v?.spend, v?.key, keyMsg, !!keyForm, dn], () => [h('p', { class: 'k-note' }, `${v?.spend ? `这个月约用了 $${num(v.spend.usd, 2)}${v.spend.cap != null ? `，上限 $${num(v.spend.cap)}` : ''}。` : ''}${c.MEDICAL}`),
+      v?.key?.saved && !keyed && h('div', { class: 'gy-line' }, h('p', { class: 'k-note', role: 'status' }, `Claude 的 key ${keyMsg || (v.key.ok ? '已存好、能用' : '已存好')}`), here && !keyForm && plain('换 key', () => { keyMsg = ''; keyForm = makeKey(); paint(); keyForm.querySelector('input').focus(); }))]);
   }
 
   // 填 key：密码框，存完立刻清空；失败时选中，直接再粘就覆盖
-  const dropKey = () => { keyForm?.clear(); keyForm = null; };
-  function makeKeyForm() {
-    const inp = el('input', null, { type: 'password', id: 'gyc-key', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, className: 'field' });
-    const err = el('p', '', { className: 'gyc-err', role: 'alert' });
-    const go = btn('gyc-ok', '接上', async () => {
-      const key = inp.value.trim(), old = data?.key?.saved && data.state === 'ok', t = go.firstChild;
-      if (!key || go.disabled) return inp.focus();
-      go.disabled = inp.disabled = true;
-      go.replaceChildren(el('span', '正在试…'));
+  const dropKey = () => { if (keyForm) keyForm.querySelector('input').value = ''; keyForm = null; };
+  function makeKey() {
+    const input = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': '把 Claude 的 key 粘在这里' }), err = h('p', { role: 'alert' }), go = h('button', { class: 'k-btn', type: 'submit' }, h('span', null, '存好并试一下'));
+    return h('form', { class: 'k-form gy-key', novalidate: true, onsubmit: async e => {
+      e.preventDefault();
+      const key = input.value.trim(), old = D.coach?.key?.saved && D.coach.state === 'ok', d = c.box();
+      if (!key || go.disabled) return input.focus();
+      d.busy = go.disabled = input.disabled = true;
+      go.firstChild.textContent = '正在试';
       err.textContent = '';
-      lockModal(true);
       let r;
       try { const res = await postJson('/api/gym/coach/key', { key }, 'POST', 40000), j = await res.json(); r = res.ok ? j : { text: j.detail }; } catch { r = {}; }
-      lockModal(false);
-      go.disabled = inp.disabled = false;
-      go.replaceChildren(t);
+      d.busy = go.disabled = input.disabled = false;
+      go.firstChild.textContent = '存好并试一下';
       if (r.ok) {
         dropKey();
         keyMsg = r.shadowed ? r.text : '已存好、能用';
-        S.down = null;
-        await ctx.reload();
+        T.down = null;
+        await c.reload();
+        dropKey(); // 重读时先到的那份还写着没有 key，会又画出一个空框
         paint();
-        if (ui) (view === 'about' ? ui.about.querySelector('.gyc-back') : ui.input).focus(); // 没说成的那句还在输入框里，不替他发
+        ui?.input.focus(); // 没说成的那句还在输入框里，不自动发出去
         return;
       }
-      if (!ui) return; // 试的时候抽屉被关了，框已经清空
-      err.append(el('span', typeof r.text === 'string' ? r.text : '没连上，没法试，所以还没存'), ...(old ? ['。', el('span', '原来那个还在用')] : []));
-      inp.focus();
-      inp.select();
-    });
-    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } };
-    return { el: node('div', 'gyc-key', el('label', '把 Claude 的 key 粘在这里', { htmlFor: 'gyc-key' }), node('div', 'r', inp, go), el('small', '只存在你这台电脑上，存完就不再显示'), err),
-      clear: () => { inp.value = ''; }, focus: () => inp.focus() };
+      if (!ui) return; // 试的时候离开了，框已经清空
+      err.textContent = `${typeof r.text === 'string' ? r.text : '没连上，没法试，所以还没存'}${old ? '。原来那个还在用' : ''}`;
+      input.focus();
+      input.select();
+    } }, h('label', { class: 'gy-hole' }, h('span', null, '把 Claude 的 key 粘在这里'), h('span', { class: 'k-input' }, input)), h('p', { class: 'k-note' }, '只存在你这台电脑上，存完就不再显示。'), err, go);
+  }
+
+  function open() {
+    const fine = !matchMedia('(pointer: coarse)').matches, at = Object.fromEntries(['down', 'key', 'due', 'says', 'changes', 'back', 'memory', 'wait', 'foot'].map(k => [k, h('div', { class: 'gy-part' })]));
+    const talk = h('ul', { class: 'gy-talk', tabindex: 0, 'aria-label': '今天的对话', 'aria-live': 'polite', hidden: true });
+    const input = h('textarea', { 'aria-label': '想说什么', rows: 2, maxlength: 500, oninput: () => { T.draft = input.value; go.disabled = busy() || !T.draft.trim(); },
+      // 电脑回车发送、Shift+回车换行；选字时的回车不算；手机上回车就是换行
+      onkeydown: e => { if (fine && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); say(input.value); } } });
+    const go = button({ label: '发送', kind: 'primary', onClick: () => say(input.value) });
+    const words = ['很累', '有点疼', '只有 30 分钟', '不想碰绳索'].map(t => plain(t, () => { T.draft = [T.draft.trim(), t].filter(Boolean).join('，'); paint(); input.focus(); input.setSelectionRange(T.draft.length, T.draft.length); })); // 只填进输入框，不自动发
+    c.pop('教练', [at.down, at.key, at.due, at.says, at.changes, at.back, at.memory, talk, at.wait, h('div', { class: 'gy-say' }, h('div', { class: 'gy-chips' }, words), input, h('div', { class: 'gy-row' }, go, button({ label: '哪里疼', onClick: c.painSheet }))), at.foot], { wide: 480, keepText: true, onClose: () => {
+      if (ui?.input !== input) return;
+      if (!T.pending && !T.down?.kept) T.about = null;
+      dropKey(); // 关掉就清空，key 不留在页面里
+      keyMsg = '';
+      ui = null;
+    } });
+    ui = { at, sig: {}, talk, input, go };
+    paint();
+    if (fine) (keyForm?.querySelector('input') || input).focus({ preventScroll: true }); // 手机上不自动弹键盘
   }
 
   return {
-    // 每次重读后：换上新数据，抽屉开着就地更新
-    set(next, talk) {
-      d = next; data = talk;
-      if (data && received(S.down, data.messages)) { // 断在半路，其实收到了：输入框里那句拿掉，不能再发一遍
-        S.draft = unsay(S.draft, S.down.text);
-        S.down = S.about = null;
+    // 每次读到新的：弹层开着就地更新
+    set() {
+      const v = D.coach;
+      if (v && received(T.down, v.messages)) { // 断在半路，其实收到了：输入框里那句拿掉，不能再发一遍
+        T.draft = unsay(T.draft, T.down.text);
+        T.down = T.about = null;
       }
-      if (data && S.down?.state === 'offline' && !S.down.kept) S.down = null; // 又连上了
+      if (v && !c.stale.has('coach') && T.down?.state === 'offline' && !T.down.kept) T.down = null; // 又连上了
       clearTimeout(poll);
-      if (data?.busy && !S.pending) poll = setTimeout(ctx.reload, 8000); // 别的设备在说：事件漏了也能等到它说完
+      if (v?.busy && !T.pending) poll = setTimeout(() => c.alive() && c.reload(), 8000); // 别的设备在说：事件漏了也能等到它说完
       paint();
     },
-    isOpen: () => !!ui?.root.isConnected,
-    row, roundBtn, restBlock, painRows, open,
+    busy, open, down, guessed, placed: place,
+    leave() { clearTimeout(poll); dropKey(); if (T.ui === me) T.ui = { reload: async () => {}, paint() {} }; },
   };
 }

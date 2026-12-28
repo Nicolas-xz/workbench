@@ -36,16 +36,15 @@ const ev = async e => {
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
   return r.result.value;
 };
-// 打开健身页，点开表单，读每个框的值；sex 是选中的那个，没选是 null
+// 打开健身页，点开表单，读每个框的值；没选性别是空的
 const openForm = async (g, btn) => {
   goal = g; puts = [];
   await br.cdp.send('Page.navigate', { url: 'about:blank' });
   await br.cdp.send('Page.navigate', { url: `${base}/?#/gym` });
   return ev(`(async()=>{const until=async f=>{for(let i=0;i<200;i++){const x=f();if(x)return x;await new Promise(r=>setTimeout(r,50))}throw new Error('没等到 '+f)};
-    (await until(()=>document.querySelector('${btn}'))).click();
-    const f=await until(()=>document.querySelector('.gy-gform'));
-    const o=Object.fromEntries([...f.querySelectorAll('input:not([type=radio])')].map(i=>[i.name,i.value]));
-    o.sex=f.querySelector('[name=sex]:checked')?.value??null; o.required=[...f.querySelectorAll('input')].every(i=>i.required); return o})()`);
+    (await until(()=>[...document.querySelectorAll('.gy-weight button')].find(b=>b.innerText.trim()==='${btn}'))).click();
+    const f=await until(()=>document.querySelector('dialog.k-sheet[open] form.k-form'));
+    return Object.fromEntries([...f.querySelectorAll('input,select')].map(i=>[i.name,i.value]))})()`);
 };
 
 // 收尾规矩同 gym_narrow.test.mjs：每条浏览器命令限时，只杀自己起的浏览器，吊着不退就报红
@@ -82,28 +81,31 @@ test.after(async () => {
 }, { timeout: 15_000 });
 
 test('没存过目标：身体数据全空、性别没预选，起点日期是今天，一瓶水 500', LIMIT, async () => {
-  const f = await openForm(null, '.gy-wtl .gy-tool');
+  const f = await openForm(null, '设目标');
   // 只报字段名，不打印值
   assert.deepEqual(Object.keys(NEW).filter(k => f[k] !== ''), [], '这些框不是空的');
-  assert.ok(f.sex === null, '性别被预选了');
-  assert.deepEqual([f.start_day, f.bottle_ml, f.required], [today, '500', true]);
+  assert.ok(f.sex === '', '性别被预选了');
+  assert.deepEqual([f.start_day, f.bottle_ml], [today, '500']);
+  await ev(`document.querySelector('.k-form [type=submit]').click()`);
+  assert.equal(await ev(`document.querySelector('.k-form [role=alert]').innerText`), '还没填：现在体重、目标下限、目标上限、到哪天、身高、年龄、性别');
+  assert.equal(puts.length, 0, '空着也发出去了');
 });
 
 test('没选性别存不了，选了才发出去', LIMIT, async () => {
-  await openForm(null, '.gy-wtl .gy-tool');
-  const save = `document.querySelector('.gy-gform .gy-save').click()`;
-  await ev(`for(const [k,v] of Object.entries(${JSON.stringify(NEW)}))document.querySelector('.gy-gform [name='+k+']').value=v`);
+  await openForm(null, '设目标');
+  const save = `document.querySelector('.k-form [type=submit]').click()`;
+  await ev(`for(const [k,v] of Object.entries(${JSON.stringify(NEW)}))document.querySelector('.k-form [name='+k+']').value=v`);
   await ev(save);
   await new Promise(r => setTimeout(r, 300)); // 要证明「没发」，只能等一会儿再看
   assert.equal(puts.length, 0, '没选性别也发出去了');
-  assert.equal(await ev(`document.activeElement.name`), 'sex', '焦点没落到性别上');
-  await ev(`document.querySelector('.gy-gform [name=sex][value=female]').click()`);
+  assert.equal(await ev(`document.querySelector('.k-form [role=alert]').innerText`), '还没填：性别', '没说缺的是性别');
+  await ev(`document.querySelector('.k-form [name=sex]').value='female'`);
   await ev(save);
   for (let i = 0; i < 200 && !puts.length; i++) await new Promise(r => setTimeout(r, 50)); // 等到收到为止
   assert.deepEqual(puts, [{ ...NEW, sex: 'female', start_day: today, bottle_ml: 500 }]);
 });
 
 test('存过目标：改目标里原样显示存的数', LIMIT, async () => {
-  const { required, ...f } = await openForm(SAVED, '.gy-wtl .gy-hb');
+  const f = await openForm(SAVED, '目标');
   assert.deepEqual(f, Object.fromEntries(Object.entries(SAVED).map(([k, v]) => [k, String(v)])));
 });

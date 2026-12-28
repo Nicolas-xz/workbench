@@ -7,6 +7,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AUDIT } from './gym_rig.mjs';
 import { buildSettleExpr, getAllowedFontOrigins, installReadOnlyFetchGuard, launchHeadlessBrowser, parseTestUrl } from '../tools/browser_helper.mjs';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -50,43 +51,12 @@ const server = http.createServer((q, r) => {
   r.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' }).end(fs.readFileSync(f));
 });
 
-// 在页面里量：返回问题列表和动作单的情况
+// 五种标准尺寸在 gym_page.test.mjs 里量；这里量夹在中间的窄窗：同一把尺，另加按钮不伸出主卡、动作一个不少
 const measure = () => {
-  const bad = [], seen = e => e.getClientRects().length > 0, R = e => e.getBoundingClientRect();
-  const wo = document.querySelector('.gy-wo'), box = R(wo), pad = parseFloat(getComputedStyle(wo).paddingRight);
-  for (const b of wo.querySelectorAll('button,a')) {
-    if (!seen(b) || b.matches('.gy-xt')) continue;
-    const over = R(b).right - (box.right - pad), low = R(b).bottom - box.bottom;
-    if (over > 0.5) bad.push(`按钮「${b.innerText.trim()}」超出卡片内边 ${over.toFixed(1)}px`);
-    if (low > 0) bad.push(`按钮「${b.innerText.trim()}」超出卡片底边 ${low.toFixed(1)}px`);
-  }
-  const foot = [...wo.querySelector('.gy-lb').children].filter(seen);
-  foot.slice(1).forEach((b, i) => { if (R(b).left < R(foot[i]).right - 0.5) bad.push('训练卡底下一排互相压住'); });
-  const now = document.querySelector('.gy-body .gy-wk>.now'), c = R(now), range = document.createRange();
-  range.selectNodeContents(now);
-  const t = range.getBoundingClientRect(); // 两头各留 4px：格子是圆角的，贴边的字会被弧线切掉
-  if (t.left < c.left + 4 || t.right > c.right - 4 || t.top < c.top || t.bottom > c.bottom) bad.push(`「今天」那格的字被切：字宽 ${t.width.toFixed(1)}，格宽 ${c.width.toFixed(1)}`);
-  for (const s of now.querySelectorAll('span')) if (seen(s) && s.scrollWidth > s.clientWidth + 1 && getComputedStyle(s).display !== 'inline') bad.push(`「今天」那格的字被省略：${s.textContent}`);
-  const xl = wo.querySelector('.gy-xl'), xb = R(xl), tiles = [...xl.children];
-  const full = tiles.filter(e => seen(e) && R(e).bottom <= xb.bottom + 1 && R(e).height >= 30 && e.lastChild.offsetHeight <= e.offsetHeight).length;
-  const more = wo.querySelector('.gy-more'), said = more && seen(more) ? +(more.textContent.match(/\d+/)?.[0] ?? -1) : 0;
-  // 手机上动作列表换成一排缩略图：一个不少就算显示全
-  const shown = seen(xl) ? full : [...wo.querySelectorAll('.gy-strip>img')].filter(seen).length;
-  if (said !== tiles.length - shown) bad.push(`${tiles.length} 个动作显示了 ${shown} 个，却${said ? `写还有 ${said} 个` : '没写还有几个'}`);
-  // 藏了动作：把下一个也算进来，每行还装得下格子里的字，就是放得下还藏。行会自己撑满列表，少露一行也看不见空位，所以按字高算，不按行现在的高度算
-  let room = '';
-  if (seen(xl) && shown < tiles.length) {
-    const foot = wo.querySelector('.gy-lb'), px = (e, k) => parseFloat(getComputedStyle(e)[k]) || 0, gap = px(xl, 'rowGap');
-    const cols = getComputedStyle(xl).gridTemplateColumns.split(' ').length, next = tiles[shown], was = next.style.cssText;
-    next.style.setProperty('display', 'flex', 'important'); // 收起的格子量不到字高：露一下，量完马上收回
-    const need = Math.max(30, ...tiles.slice(0, shown + 1).map(e => e.lastChild.offsetHeight));
-    next.style.cssText = was;
-    // 列表能用到底下那排按钮为止；下一个就是最后一个时，「还有 N 个」那行也不用留
-    const more1 = shown + 1 < tiles.length && more && seen(more) ? R(more).height + px(more, 'marginTop') : 0;
-    const high = R(foot).top - px(foot, 'marginTop') - more1 - xb.top, rows = Math.ceil((shown + 1) / cols), row = (high + gap) / rows - gap;
-    if (row >= need + 1) room = `${tiles.length} 个动作只露了 ${shown} 个，再露一个是 ${rows} 行，每行能有 ${row.toFixed(1)}px，字只要 ${need}px`;
-  }
-  return { bad, total: tiles.length, shown, said, room };
+  const bad = [], seen = e => e.checkVisibility({ visibilityProperty: true }), R = e => e.getBoundingClientRect(), hero = document.querySelector('.gy-hero'), box = R(hero);
+  for (const b of hero.querySelectorAll('button,a')) if (seen(b) && (R(b).right > box.right + 0.5 || R(b).bottom > box.bottom + 0.5 || R(b).left < box.left - 0.5)) bad.push(`按钮「${b.getAttribute('aria-label') || b.innerText.trim()}」伸出主卡`);
+  if (innerWidth > 1000 && [...document.querySelectorAll('.gp>*')].some(e => R(e).bottom > innerHeight + 1)) bad.push('一屏放不下');
+  return { bad, shown: [...hero.querySelectorAll('.gy-reel [data-f]')].filter(seen).length };
 };
 
 const LIMIT = 60_000; // 浏览器崩了 CDP 不会再回话：到点报红，不一直挂着
@@ -100,7 +70,7 @@ const go = async (opts, limit = LIMIT - 10_000) => {
   data = opts ? fake(opts) : {};
   await br.cdp.send('Page.navigate', { url: `${base}/?${++nth}#/gym` });
   const t = Date.now();
-  while (!await ev(`!!document.querySelector('.gy-wo .gy-lb')`)) {
+  while (!await ev(`!!document.querySelector('.gy-hero.idle [data-f=go]')`)) {
     if (Date.now() - began > limit) {
       const at = secs(t), page = await ev(`location.href+' 页面开头：'+((document.querySelector('#app')?.innerText.trim()||document.body?.innerText.trim()||'（空白）').replace(/\\s+/g,' ').slice(0,120))`);
       throw new Error(`页面 ${at} 秒没画出来（这条测试已跑 ${secs(began)} 秒）：${page}`);
@@ -164,37 +134,34 @@ test.after(async () => {
 }, { timeout: 30_000 }); // 删目录最多自己等 11 秒，再加结束浏览器
 
 const CASES = own
-  ? [['9 个动作', { n: 9 }], ['9 个动作、反馈没填', { n: 9, fb: true }], ['9 个动作、反馈没记上', { n: 9, fb: true, miss: true }], ['9 个动作、反馈没填、睡得少', { n: 9, fb: true, tired: true }], ['9 个动作、反馈没记上、睡得少', { n: 9, fb: true, tired: true, miss: true }], ['9 个动作、反馈没填、有停练', { n: 9, fb: true, stop: true }], ['9 个动作、反馈没填、有停练、睡得少', { n: 9, fb: true, stop: true, tired: true }], ['9 个动作、反馈没记上、有停练、睡得少', { n: 9, fb: true, stop: true, tired: true, miss: true }], ['9 个动作、练到一半', { n: 9, open: true }], ['4 个动作', { n: 4 }]]
+  ? [['9 个动作', { n: 9 }], ['9 个动作、反馈没填', { n: 9, fb: true }], ['9 个动作、反馈没填、有停练、睡得少', { n: 9, fb: true, stop: true, tired: true }], ['9 个动作、练到一半', { n: 9, open: true }], ['4 个动作', { n: 4 }]]
   : [['测试服的数据', {}]];
 for (const [name, opts] of CASES) test(`窄电脑窗口：${name}`, { timeout: LIMIT }, async () => {
   const bad = [];
   await go(opts);
-  // 自带的服务不收 POST：点了是「没记上，再点一次」，那一行字变长
-  if (opts.miss) await ev(`(async()=>{const t=document.querySelector('.gy-fb .t');if(t.role!=='alert')document.querySelector('.gy-fb-c').click();for(let i=0;i<200&&t.role!=='alert';i++)await new Promise(r=>setTimeout(r,25));if(t.role!=='alert')throw new Error('没等到「没记上」')})()`);
   for (const w of opts.fb ? [1366, ...WIDTHS] : WIDTHS) for (const h of HEIGHTS) {
     await size(w, h);
     await ev(buildSettleExpr(1500, 60));
-    // 等 ResizeObserver 跑完一帧；机器忙时无头浏览器偶尔不出帧，截张图逼它画
+    // 等版面排完一帧；机器忙时无头浏览器偶尔不出帧，截张图逼它画
     if (!await frame()) { await br.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 1 }); await frame(); }
     const r = await ev(`(${measure})()`);
-    bad.push(...r.bad.map(b => `${w}×${h}：${b}`));
-    if (r.room) bad.push(`${w}×${h}：放得下还把动作藏了：${r.room}`);
-    if (opts.n === 4 && r.said) bad.push(`${w}×${h}：全显示了还写「还有」`);
+    bad.push(...[...r.bad, ...await ev(AUDIT)].map(b => `${w}×${h}：${b}`));
+    if (opts.n && r.shown !== opts.n) bad.push(`${w}×${h}：${opts.n} 个动作只画了 ${r.shown} 个`);
   }
   assert.deepEqual(bad, []);
 });
 
-test('「还有 N 个动作」：键盘选得中，回车打开完整动作单', { skip: !own && '只用自带数据', timeout: LIMIT }, async () => {
+test('动作条：键盘走得到最后一个，回车就换成它', { skip: !own && '只用自带数据', timeout: LIMIT }, async () => {
   await go({ n: 9 });
   await size(1024, 768);
   await ev(buildSettleExpr(1500, 60));
   const press = async (key, code) => { for (const type of ['keyDown', 'keyUp']) await br.cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, text: type === 'keyDown' && key === 'Enter' ? '\r' : undefined }); };
-  await ev(`document.querySelector('.gy-log').focus()`);
+  await ev(`document.querySelector('.gy-hero [data-f=go]').focus()`);
   let on = false;
-  for (let i = 0; i < 10 && !on; i++) { await press('Tab', 9); on = await ev(`document.activeElement.matches('.gy-more')`); }
-  assert.ok(on, 'Tab 走不到「还有 N 个动作」');
+  for (let i = 0; i < 16 && !on; i++) { await press('Tab', 9); on = await ev(`document.activeElement.dataset.f==='x8'`); }
+  assert.ok(on, 'Tab 走不到最后一个动作');
   await press('Enter', 13);
-  assert.equal(await ev(`document.querySelector('#scrim').open && document.querySelectorAll('#modal .gy-ex').length`), 9);
+  assert.equal(await ev(`document.querySelector('.gy-reel [aria-current]').dataset.f`), 'x8');
 });
 
 test('页面一直不出来：报「没画出来」，带上地址', { skip: !own && '只用自带数据', timeout: LIMIT }, async () => {

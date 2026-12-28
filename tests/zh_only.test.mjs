@@ -69,6 +69,11 @@ for (const saved of ['fr', null]) test(`每一页都是中文界面（以前存�
     if (!/工作台$/.test(m.title)) bad.push(`${hash}：标签页标题是「${m.title}」`);
     if (!m.text.replace(/[\u00a0\u202f]/g, ' ').includes(fr)) bad.push(`${hash}：法语内容「${fr}」不见了`);
     if (m.foreign.length) bad.push(`${hash}：不是中文的界面字 ${m.foreign.slice(0, 8).join('｜')}`);
+    if (hash === '#/gym/train') { // 动作的法语名在「做法」里
+      const how = await ev(`(async()=>{[...document.querySelectorAll('.gy-hero button')].find(b=>b.innerText==='做法')?.click();await new Promise(r=>setTimeout(r,300));return document.querySelector('dialog.k-sheet')?.innerText??'没打开'})()`);
+      if (!how.includes('Tirage')) bad.push(`#/gym/train：做法里的法语名「Tirage」不见了，里面是「${how.slice(0, 80)}」`);
+      bad.push(...(await ev(`(${foreign})('${OLD}')`)).map(x => `#/gym/train 做法：${x}`));
+    }
     if (hash === '#/week') { // 快速输入认得中文写法
       const chips = await ev(`(async()=>{document.querySelector('.wks-planbtn').click();const i=document.querySelector('#wksNlpIn,#wksMaIn');i.value='周四 下午3点半 复习算法 1.5 小时';i.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,50));return document.querySelector('#wksNlpChips').textContent})()`);
       if (!/周四/.test(chips) || !/15:30/.test(chips) || !/1\.5 h/.test(chips)) bad.push(`#/week：快速输入认成了「${chips.trim()}」`);

@@ -7,7 +7,7 @@ import { rig } from './home_rig.mjs';
 
 const HASHES = ['#/', '#/week', '#/review', '#/gym', '#/learn', '#/french', '#/radar', ...local.PAGES.map(p => p[0])]; // 后面是本机可选页，公开版没有
 // 二级页：页头多一个「返回」，标题是这一层自己的；左栏亮着它所属的那一格
-const SUBS = [['#/gym/train', '今天的训练', '#/gym', '高位下拉'], ['#/lesson?id=w1', '上课', '#/learn', '编的讲给十岁的你'], ['#/project?id=pj01-1', '项目', '#/learn', '编的实验'], [`#/note?n=${encodeURIComponent('编的笔记')}`, '复习笔记', '#/review', '编的第一节']];
+const SUBS = [['#/gym/train', '健身', '#/gym', '高位下拉'], ['#/lesson?id=w1', '上课', '#/learn', '编的讲给十岁的你'], ['#/project?id=pj01-1', '项目', '#/learn', '编的实验'], [`#/note?n=${encodeURIComponent('编的笔记')}`, '复习笔记', '#/review', '编的第一节']];
 const OWN = { ...Object.fromEntries(PAGES.map(([h, zh]) => [h, zh])), '#/': '做完' }; // 每页自己才有的字：画出来了才量
 let me, gym = {};
 before(async () => {
@@ -133,7 +133,7 @@ test('键盘走到收放按钮和「返回」：焦点框看得见，主页上�
   for (const h of ['#/', ...HASHES.slice(1), ...SUBS.map(x => x[0])]) {
     await go(h); await tab();
     const got = [['收放按钮', await ring(FOLD)]];
-    if (SUBS.some(x => x[0] === h)) got.push(['返回', await ring("[...document.querySelectorAll('.top .back')].find(e=>e.checkVisibility())")]);
+    if (h !== '#/gym/train' && SUBS.some(x => x[0] === h)) got.push(['返回', await ring("[...document.querySelectorAll('.top .back')].find(e=>e.checkVisibility())")]); // 训练页没有「返回」：和健身页是同一屏，从左栏走
     for (const [who, r] of got) if (r !== 'solid 2px 2px') bad.push(`${h} ${who}：${r}`);
   }
   assert.deepEqual(bad, []);
