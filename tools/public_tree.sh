@@ -7,22 +7,31 @@ cd "$(git rev-parse --show-toplevel)"
 export GIT_LITERAL_PATHSPECS=1
 tmpd=$(mktemp -d); trap 'rm -rf "$tmpd"' EXIT
 read_list() {
-  local ref="$1" dest="$2" raw="$tmpd/list_raw" clean="$tmpd/list_clean" err="$tmpd/list_err" rc=0
+  local ref="$1" dest="$2" entry="$tmpd/list_entry" raw="$tmpd/list_raw" clean="$tmpd/list_clean" err="$tmpd/list_err" rc=0
   : > "$dest"
-  if ! git cat-file -e "$ref:tools/publish-exclude.txt" 2>/dev/null; then
+  if ! git ls-tree "$ref" -- tools/publish-exclude.txt > "$entry" 2>"$err"; then
+    echo "查清单 $ref:tools/publish-exclude.txt 出错：" >&2
+    cat "$err" >&2
+    return 1
+  fi
+  if [ ! -s "$entry" ]; then
     return 10
   fi
   if ! git show "$ref:tools/publish-exclude.txt" > "$raw" 2>"$err"; then
     echo "读清单 $ref:tools/publish-exclude.txt 出错：" >&2
     cat "$err" >&2
-    exit 1
+    return 1
   fi
-  tr -d '\r' < "$raw" > "$clean"
+  if ! tr -d '\r' < "$raw" > "$clean" 2>"$err"; then
+    echo "处理清单 $ref:tools/publish-exclude.txt 出错（tr 失败）：" >&2
+    cat "$err" >&2
+    return 1
+  fi
   grep -v -e '^[[:space:]]*$' -e '^#' "$clean" > "$dest" 2>"$err" || rc=$?
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
     echo "处理清单 $ref:tools/publish-exclude.txt 出错（grep 退出 $rc）：" >&2
     cat "$err" >&2
-    exit "$rc"
+    return "$rc"
   fi
   return 0
 }
@@ -66,10 +75,24 @@ $extra_list"
   done
   bad=$(sort -u "$bad_out")
   [ -z "$bad" ] || { echo "这些只在本机用，不能公开（用 tools/publish.sh 推，它会去掉）："; echo "$bad"; exit 1; }
-  if git cat-file -e "HEAD:tools/publish-words.txt" 2>/dev/null; then
+  words_entry="$tmpd/words_entry"
+  if ! git ls-tree HEAD -- tools/publish-words.txt > "$words_entry" 2>"$err"; then
+    echo "查词表 HEAD:tools/publish-words.txt 出错：" >&2
+    cat "$err" >&2
+    exit 1
+  fi
+  if [ -s "$words_entry" ]; then
     raw="$tmpd/raw"; clean="$tmpd/clean"; pat="$tmpd/pat"; out="$tmpd/out"
-    git show "HEAD:tools/publish-words.txt" > "$raw"
-    tr -d '\r' < "$raw" > "$clean"
+    if ! git show "HEAD:tools/publish-words.txt" > "$raw" 2>"$err"; then
+      echo "读词表 HEAD:tools/publish-words.txt 出错：" >&2
+      cat "$err" >&2
+      exit 1
+    fi
+    if ! tr -d '\r' < "$raw" > "$clean" 2>"$err"; then
+      echo "处理词表出错（tr 失败）：" >&2
+      cat "$err" >&2
+      exit 1
+    fi
     rc=0
     grep -v -e '^[[:space:]]*$' -e '^#' "$clean" > "$pat" 2>"$err" || rc=$?
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then

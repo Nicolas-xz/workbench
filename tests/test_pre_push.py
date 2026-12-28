@@ -481,3 +481,98 @@ def test_public_tree_check_ls_tree_error_fails(listed, tmp_path):
     out = r.stdout + r.stderr
     assert r.returncode != 0, out
     assert "ls-tree" in out or "simulated" in out
+
+
+# ---- 单 3：ls-tree 判断词表与清单存在、blob 读不出、read_list 中 tr 半途失败 ----
+def _unlink_blob(repo: Path, spec: str):
+    oid = git(repo, "rev-parse", spec).stdout.strip()
+    obj = repo / ".git" / "objects" / oid[:2] / oid[2:]
+    assert obj.exists(), f"找不到对象 {obj}"
+    os.chmod(obj, 0o644)
+    obj.unlink()
+
+
+def test_word_list_blob_unreadable_fails(listed):
+    _add_words(listed)
+    commit(listed, "docs/leak.md", f"{BAD_WORD}\n")
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    _unlink_blob(listed, f"HEAD:{WORDS}")
+    r = public_tree(listed, "--check", tree)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "没查这类词" not in out
+
+
+def test_word_list_ls_tree_error_fails(listed, tmp_path):
+    _add_words(listed)
+    commit(listed, "docs/clean.md", "ok\n")
+    tree = public_tree(listed, "HEAD").stdout.strip()
+    envp = _fake_git(
+        tmp_path, "git_words_lstree_fail",
+        'if [ "$1" = "ls-tree" ] && [[ "$*" == *"tools/publish-words.txt"* ]]; then '
+        'echo "fatal: simulated words ls-tree failure" >&2; exit 128; fi',
+    )
+    r = _run_with_bash_path(listed, envp["path"], f"bash tools/public_tree.sh --check '{tree}'")
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "没查这类词" not in out
+
+
+def test_exclude_list_blob_unreadable_fails(listed):
+    # 把一个只在清单里出现的文件放进待查树，删掉 HEAD 清单对象后 --check 不能跳过清单放行
+    write(listed, "web/secret.js", "private\n")
+    git(listed, "add", "web/secret.js")
+    git(listed, "commit", "-q", "-m", "加未公开文件")
+    bad_tree = git(listed, "rev-parse", "HEAD^{tree}").stdout.strip()
+    # 先把 bad_tree 里会撞固定名单的两个文件去掉，只留下 web/secret.js
+    tmp_idx = listed / ".git" / "tmp_test_idx"
+    env_idx = {**ENV, "GIT_INDEX_FILE": str(tmp_idx)}
+    subprocess.run(["git", "read-tree", bad_tree], cwd=listed, env=env_idx, check=True)
+    subprocess.run(["git", "rm", "-q", "-r", "--cached", "--ignore-unmatch",
+                    LIST, "local", "docs/本机.md", "x[1].txt"], cwd=listed, env=env_idx, check=True)
+    only_secret_tree = subprocess.check_output(["git", "write-tree"], cwd=listed, env=env_idx, text=True).strip()
+    tmp_idx.unlink(missing_ok=True)
+    old = (listed / LIST).read_text(encoding="utf-8")
+    write(listed, LIST, old.rstrip("\n") + "\nweb/secret.js\n")
+    git(listed, "add", LIST)
+    git(listed, "commit", "-q", "-m", "把 web/secret.js 加进清单")
+    _unlink_blob(listed, f"HEAD:{LIST}")
+    r = public_tree(listed, "--check", only_secret_tree)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "清单" in out or "publish-exclude.txt" in out
+
+
+def test_read_list_tr_fails_midway_stops_tree_build(listed, tmp_path):
+    write(listed, "web/secret.js", "private\n")
+    old = (listed / LIST).read_text(encoding="utf-8")
+    write(listed, LIST, f"{LIST}\nweb/secret.js\n" + "\n".join(
+        x for x in old.splitlines() if x.strip() and x.strip() != LIST
+    ) + "\n")
+    git(listed, "add", "web/secret.js", LIST)
+    git(listed, "commit", "-q", "-m", "清单里放 web/secret.js")
+    real_tr = subprocess.check_output([BASH, "-c", "command -v tr"], text=True).strip()
+    fake_bin = tmp_path / "faketr"
+    fake_bin.mkdir()
+    wrapper = fake_bin / "tr"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        # 只吐第一行（清单自己）就报错退出，模拟写一半失败
+        "if [ \"${1:-}\" = \"-d\" ]; then\n"
+        "  IFS= read -r first || true\n"
+        "  printf '%s\\n' \"$first\"\n"
+        "  echo 'tr: simulated write failure' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        f"exec '{real_tr}' \"$@\"\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    os.chmod(wrapper, 0o755)
+    fake_bash_path = subprocess.check_output(
+        [BASH, "-c", f"printf '%s:%s' \"$(cygpath -u '{fake_bin.as_posix()}')\" \"$PATH\""], text=True
+    ).strip()
+    r = _run_with_bash_path(listed, fake_bash_path, "bash tools/public_tree.sh HEAD")
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "tr" in out or "清单" in out

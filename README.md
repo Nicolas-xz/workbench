@@ -27,7 +27,7 @@ Clone it, point it at your own files, and make it yours. One person per install;
 - **AI Radar (`#/radar`)**: daily GitHub Trending (daily/weekly), X following feed (defaults to local RSSHub, optional X API v2), and 7 domain recommendations fetched offline by CLI (`tools/radar_fetch.py`), plus daily Markdown note export (`tools/radar_note.py`).
 - **Daily Memory Digest & Weekly Proposals**: `python -m workbench.memory_digest` summarizes the previous day's logs and chat history into a compact digest (no LLM call). Weekly habit proposals (`judgment.py`) use structured output and keep only items whose cited dates actually exist in the log history; nothing is saved without approval.
 - **Chat Assistant**: tool-calling assistant that can check and update your schedule, revision list, gym log, and done records, or search your vault notes (read-only). Defaults to a local Ollama model; can switch to Claude via `ANTHROPIC_API_KEY`.
-- **MCP Server**: `workbench.mcp_server` (stdio) exposes 24 tools so other MCP clients share the same schedule, revision, gym, French, learning, and log data.
+- **MCP Server**: `workbench.mcp_server` (stdio) exposes 25 tools so other MCP clients share the same schedule, revision, gym, French, learning, and log data.
 - **Live Updates & Backups**: Server-Sent Events push changes straight to open pages. Running the server also backs up `data/` once a day to `~/备份/workbench` (skipping `.env` and logs, keeping 14 days).
 
 ## What works without an API key
@@ -159,6 +159,8 @@ Secrets are read from the process environment first, then `data/.env` (gitignore
 - **Optional local-only pages**: add `src/workbench/local_extra.py` (see `src/workbench/extras.py`) and register frontend routes in `web/extra.js` without modifying shared files.
 
 ## Checks & hooks
+
+Running the full check suite also requires Node.js and Microsoft Edge or Google Chrome (used by headless browser tests via `tools/browser_helper.mjs`).
 
 - Fast check (syntax, `node --test`, non-browser `pytest`): `python tools/check_quick.py`
 - Full check (adds browser, one-screen, and feature-inventory checks): `python tools/check.py`

@@ -16,7 +16,7 @@
 - **法语（`#/french`）**：口语纠错本（间隔复习）、日常场景包、接话练习、情景对话、表达岛和可选 AI 点评。
 - **前沿雷达（`#/radar`）**：GitHub Trending（今日 / 本周）、X 关注名单热帖和 7 个领域推荐（命令行离线抓取，不在 Web 请求里联网），并可导出每日知识库笔记。
 - **每日整理（`memory_digest`）**：把前一天的日志和对话压成一份摘要（不调模型），供后续定时任务复盘；每周建议（`judgment.py`）只保留历史里真有记录的日期，须人工确认才保存。
-- **对话框与 MCP**：对话框默认走本机 Ollama（`WORKBENCH_CHAT_BACKEND=anthropic` 时改用 Claude），带只读笔记检索和防注入护栏（读过笔记的那一轮禁止写记忆）；`workbench.mcp_server` 通过 stdio 暴露 24 个工具。
+- **对话框与 MCP**：对话框默认走本机 Ollama（`WORKBENCH_CHAT_BACKEND=anthropic` 时改用 Claude），带只读笔记检索和防注入护栏（读过笔记的那一轮禁止写记忆）；`workbench.mcp_server` 通过 stdio 暴露 25 个工具。
 - **实时刷新与每日备份**：SSE 实时推到页面；服务开着时每天备份 `data/` 到 `~/备份/workbench`（不备 `.env` 和日志，保留 14 天）。
 
 ## 没有 API key 时哪些能用
@@ -183,6 +183,10 @@ Invoke-RestMethod http://127.0.0.1:8790/api/version
 ### 恢复 `data/`
 
 若启用了计划任务 `Workbench-Watchdog`，拷数据前需先 `Disable-ScheduledTask` / `Stop-ScheduledTask` 并停服务、关掉占用 `.venv` 的 MCP 窗口、避开雷达抓取时段，拷完再 `uv sync`、启动服务并 `Enable-ScheduledTask`。每日备份位于 `~/备份/workbench/<日期>`（不含 `.env`、日志和图片）。
+
+## 检查
+
+跑整套检查（`python tools/check.py`）除了 Python 依赖，还要装 Node.js 和 Microsoft Edge 或 Google Chrome（浏览器测试通过 `tools/browser_helper.mjs` 调用）。快速检查用 `python tools/check_quick.py`。
 
 ## 许可
 
