@@ -465,7 +465,8 @@ export async function render(host,alive,query=new URLSearchParams()){
  // 清单以本机存的为准，每次先重读：另一个页面可能刚加了一条，或者刚补完一条
  const recall=()=>stored?loose=readLoose():loose
  function keep(list){loose=list;try{localStorage.setItem(LOOSE,JSON.stringify(list))}catch{stored=false}}
- const settle=o=>keep(recall().filter(y=>y.id!==o.id))
+ // 只销手上这一版：补的途中又挪了一次、记了新位置的，留着接着补
+ const settle=o=>keep(recall().filter(y=>y.id!==o.id||y.at!==o.at))
  const noted=(o,note)=>keep(recall().map(y=>y.id===o.id?{...y,note}:y))
  // 同一件事只记一条：还没补完又动了，就在那一条上添一个新位置
  function owe(s,spot,drop){

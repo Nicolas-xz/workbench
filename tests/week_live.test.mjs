@@ -1174,6 +1174,8 @@ test('周计划接真数据',async t=>{
  });
 
  // ---- 上线后小修：别把勾和备注弄丢 ----
+ // 假后端把写接口改成了 GET：上一条测试挂住没回的同一个网址，会让后来一样的请求在浏览器缓存里排队
+ await cdp.send('Network.enable');await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
  const write=v=>ev('document.querySelector("dialog.pg-week textarea").value='+J(v));
  const later=()=>ev('__at+=12e4'); // 刚写的也许还在路上，过一分钟才丢开；拨快两分钟
 
@@ -1225,5 +1227,24 @@ test('周计划接真数据',async t=>{
    await tap('写周报');await write('改成三页');await click('#wksEdDone');
    await until(find('写周报 10:00')+'?.classList.contains("done")');await paid();
    assert.deepEqual(ticks(),[[today,'10:00','写周报','改成三页']]);
+ });
+
+ await t.test('补勾的途中又挪了一次、这次的勾没写上：待补的那条还在，之后补到最后的位置',async()=>{
+   for(const reopen of [false,true]){
+     await owing();
+     r.broken.clear();await fault(DONE,'hold','ok','drop');
+     await sync();
+     await until('window.__free');
+     const m=await perMin();
+     await pull('写周报',p=>[p.x,p.y+60*m]);
+     for(let i=0;i<200&&!rowsOf().includes('11:00 12:00 写周报');i++)await rest(25);
+     await ev('__free()');
+     await failed();await idle();
+     assert.equal(await kept(),1,'待补的那条没了');
+     await ev('document.querySelector("dialog.pg-week").close()');await rest();
+     if(reopen)await go(PC,{keep:true});
+     await until(find('写周报 11:00')+'?.classList.contains("done")');await paid();await rest();
+     assert.deepEqual(ticks(),[[today,'11:00','写周报','写了两页']]);
+   }
  });
 });
