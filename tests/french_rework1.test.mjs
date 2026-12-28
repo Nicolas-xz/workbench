@@ -393,3 +393,187 @@ test('没装法语声音：用系统默认声音念，语言是 fr-FR', async ()
   await until('window.__spoken.length > 0', '念了');
   assert.equal(await ev('window.__spoken.at(-1).lang'), 'fr-FR');
 });
+
+// ===== 上线后小修 =====
+const settled = async () => { await setFault(cdp, {}); await until(`window.__calls.filter(c => c.k === 'getPacks').length >= 2`, '记上后重取'); await sleep(300); };
+test('单3-1 交出去后回「听」又回对照再点「下一句」：同一句同样的话只交一次', async () => {
+  await openPage(cdp, 'empty'); await start(); await write('une');
+  await setFault(cdp, { postReactionDone: 'hold' });
+  await click('下一句'); await click('听', '.fr-stepper'); await settled();
+  await click('对照', '.fr-stepper'); await isStep('compare'); await click('下一句'); await isStep('listen');
+  assert.match(await ctr(), /第 2 句/);
+  assert.deepEqual(await done(), [['gym-r1', 'une']]);
+  s.assertNoErrors();
+});
+
+test('单3-2 语岛等回应时：主题点不动、字改不了，看得出来', async () => {
+  await openPage(cdp, ''); await click('=今日语岛').catch(async () => click('今日语岛')); await click('讲今日故事');
+  const ISL = '[data-stage="island"]', T = `${ISL} textarea`;
+  await until(`!!document.querySelector('${T}')`, '语岛台');
+  await typeInto(cdp, T, 'mon histoire');
+  await setFault(cdp, { postIsland: 'hold' }); await click('生成朋友回应');
+  await until(`document.querySelector('${ISL}').getAttribute('aria-busy') === 'true'`, '等回应');
+  const look = () => ev(`(() => { const st = document.querySelector('${ISL}'), pills = [...st.querySelectorAll('.fr-st-packs button')]; return { pills: pills.length, off: pills.filter(b => b.disabled).length, more: st.querySelector('[data-focus-id="isl-more"]').disabled, readOnly: st.querySelector('textarea').readOnly, dim: Number(getComputedStyle(pills.at(-1)).opacity) < 1 }; })()`);
+  const b = await look();
+  assert.ok(b.pills > 1);
+  assert.deepEqual(b, { pills: b.pills, off: b.pills, more: true, readOnly: true, dim: true });
+  await setFault(cdp, {});
+  await until(`document.querySelector('${ISL}').dataset.phase === 'result'`, '回应到了');
+  assert.equal(await ev(`[...document.querySelectorAll('${ISL} .fr-st-packs button')].filter(b => b.disabled).length`), 0, '回应到了能换主题');
+  s.assertNoErrors();
+});
+
+test('单3-3 「再刷一遍」里没存上的那句：圈和圆点不算接过', async () => {
+  await openPage(cdp, 'empty'); await start();
+  const total = Number((await ctr()).match(/共 (\d+) 句/)[1]);
+  const finish = async write1 => {
+    for (let i = 1; i <= total; i++) {
+      await write1(i);
+      const n = (await done()).length;
+      await click(i < total ? '下一句' : '完成本组');
+      if (i < total) await isStep('listen'); else await isStep('done');
+      await until(`window.__calls.filter(c => c.k === 'postReactionDone').length >= ${n}`, '交了'); await sleep(200);
+    }
+  };
+  await finish(i => write(`premier ${i}`));
+  await click('再刷一遍'); await isStep('listen');
+  await write('encore'); await setFault(cdp, { postReactionDone: '500' }); await click('下一句');
+  await until(`${REACT}.textContent.includes('这句没记上')`, '没记上');
+  await setFault(cdp, {});
+  await click('换一张');
+  for (let i = 2; i <= total; i++) { await click('直接看对照'); await isStep('compare'); await click(i < total ? '下一句' : '完成本组'); await isStep(i < total ? 'listen' : 'done'); }
+  const fin = () => ev(`({ num: document.querySelector('.fr-fin-side').textContent.match(/\\d+/)[0] * 1, title: document.querySelector('.fr-fin-main h3').textContent, head: document.querySelector('.fr-st-head h2').textContent, text: document.querySelector('[data-stage]').textContent })`);
+  const a = await fin();
+  assert.equal(a.num, total - 1, '没存上的不进圈');
+  assert.equal(a.title, '这一组过完了'); assert.equal(a.head, '5 秒接话');
+  assert.ok(a.text.includes('没存上 1 句'), a.text);
+  await click('再试一次');
+  await until(`document.querySelector('.fr-fin-main h3').textContent === '本组接话已完成'`, '补上后算数');
+  assert.equal((await fin()).num, total);
+});
+
+test('单3-4a 接话记上了但回音丢了：重取发现记上了，不报失败、照常往下走', async () => {
+  await openPage(cdp, 'empty'); await start(); await write('une');
+  await setFault(cdp, { postReactionDone: 'lost' });
+  await click('下一句'); await isStep('listen');
+  assert.match(await ctr(), /第 2 句/);
+  assert.equal(await failText(cdp), '');
+  assert.deepEqual(await done(), [['gym-r1', 'une']]);
+});
+
+test('单3-4b 打分记上了但回音丢了：重取发现记上了，不报失败、不重交', async () => {
+  await openPage(cdp, ''); await click('开口卡片');
+  await until(`!!document.querySelector('[data-stage="cards"] .fr-st-bigfr')`, '卡片台');
+  await click('翻面看答案');
+  await setFault(cdp, { postCardGrade: 'lost' });
+  const seen = (await callsOf(cdp, 'getPacks')).length;
+  await pressKey(cdp, '3');
+  await until(`window.__calls.filter(c => c.k === 'getPacks').length > ${seen}`, '重取'); await sleep(500);
+  assert.equal(await failText(cdp), '');
+  assert.equal((await callsOf(cdp, 'postCardGrade')).length, 1);
+});
+
+test('单3-5 鼠标点过空白后后台刷新：焦点不跳到「开始接话」', async () => {
+  await openPage(cdp, ''); await click('健身房');
+  await until(`document.activeElement?.dataset.focusId?.startsWith('pack-')`, '焦点在场景包上');
+  const [x, y] = await ev(`(() => { const r = document.querySelector('.pg-french h1, #app h1').getBoundingClientRect(); return [r.right + 4, r.top + r.height / 2]; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  assert.equal(await ev(`document.activeElement === document.body`), true, '点空白后焦点在 body');
+  const seen = (await callsOf(cdp, 'getPacks')).length;
+  await ev(`void (window.__shift = 400000, document.dispatchEvent(new Event('visibilitychange')))`);
+  await until(`window.__calls.filter(c => c.k === 'getPacks').length > ${seen}`, '后台重取'); await sleep(500);
+  assert.equal(await ev(`document.activeElement === document.body`), true, await ev(`document.activeElement.outerHTML.slice(0, 120)`));
+});
+
+test('单3-6 点过「听」以后按 V 还是开口说', async () => {
+  await openPage(cdp, ''); await click('开口卡片');
+  await until(`!!document.querySelector('[data-stage="cards"] .fr-st-bigfr')`, '卡片台');
+  await set('__mic', 'manual');
+  await click('翻面看答案');
+  await click('=听', '[data-stage="cards"]').catch(() => click('听', '[data-stage="cards"]'));
+  assert.equal(await ev(`document.activeElement.tagName`), 'BUTTON');
+  await pressKey(cdp, 'v');
+  await until(`!!document.querySelector('[data-focus-id="shadow-mic"]')`, '跟读打开');
+});
+
+// openPage 会清掉改过的回包：先开页，再改，再重新载入
+const reloadPatched = async (w, h) => {
+  const patch = { ...srv.patch };
+  await openPage(cdp, '', w, h); Object.assign(srv.patch, patch);
+  await ev(`void (window.__stale = 1)`); await cdp.send('Page.reload'); await until(`!window.__stale && ${HOME}`, '重新载入');
+};
+test('单3-7 主卡第一行：出题规则和场景各占一行', async () => {
+  srv.patch.getPacks = p => ({ ...p, packs: p.packs.map(k => (k.id === p.start_pack ? { ...k, desc: '按 1/3/7/14/30 天回来' } : k)), reactions: p.reactions.map(r => ({ ...r, ctx: '实验室里同学走过来' })) });
+  await reloadPatched(1440, 900);
+  assert.deepEqual(await ev(`[...document.querySelectorAll('.fr-hero .fr-hero-ctx')].map(e => e.textContent.replace(/\\d+ 句/, 'N 句'))`), ['按 1/3/7/14/30 天回来（N 句）', '实验室里同学走过来']);
+});
+
+test('单3-8 1280 宽：「每百词错几个」标题一行，让位的是右边的说明', async () => {
+  srv.patch.getToday = t => ({ ...t, progress: { ...t.progress, rate: t.progress.rate.map((r, i) => ({ ...r, taux: [null, 14.2, null, 13.8, null, 12.6][i] })) } });
+  await reloadPatched(1280, 800);
+  const m = await ev(`(() => { const t = document.querySelector('.fr-rate-card h2'), n = t.nextElementSibling; return { h: t.getBoundingClientRect().height, cut: t.scrollWidth - t.clientWidth, noteCut: n.scrollWidth - n.clientWidth, note: n.textContent }; })()`);
+  assert.match(m.note, /3 周没数据/);
+  assert.deepEqual([m.h, m.cut, m.noteCut], [20, 0, 0], JSON.stringify(m));
+});
+
+// ===== 请求号：没记上再交同一件事，沿用原号 =====
+const ids = async name => (await callsOf(cdp, name)).map(a => a.request_id);
+const sameId = async name => {
+  const [a, b, ...more] = await ids(name);
+  assert.equal(more.length, 0); assert.ok(typeof a === 'string' && a.length >= 8 && a.length <= 64, `请求号：${a}`); assert.equal(b, a);
+};
+const failed = () => until(`[...document.querySelectorAll('[role="alert"]')].some(e => e.checkVisibility() && e.textContent.includes('再试一次'))`, '写没记上');
+const sent = (name, n) => until(`window.__calls.filter(c => c.k === '${name}').length === ${n}`, `发出第 ${n} 次`);
+const reactLost = async () => {
+  await openPage(cdp, 'empty'); await start(); await write('une');
+  await setFault(cdp, { postReactionDone: 'lost', getPacks: '500' });
+  await click('下一句'); await failed(); await setFault(cdp, {});
+};
+const gradeLost = async () => {
+  await openPage(cdp, ''); await click('开口卡片');
+  await until(`!!document.querySelector('[data-stage="cards"] .fr-st-bigfr')`, '卡片台');
+  await click('翻面看答案');
+  await setFault(cdp, { postCardGrade: 'lost', getPacks: '500' });
+  await pressKey(cdp, '3'); await failed(); await setFault(cdp, {});
+};
+
+test('单5-1 接话没记上，直接再点「下一句」：同一个号', async () => {
+  await reactLost(); await click('下一句'); await sent('postReactionDone', 2); await sameId('postReactionDone');
+});
+test('单5-2 接话没记上，台上点「再试一次」：同一个号', async () => {
+  await reactLost(); await click('再试一次'); await sent('postReactionDone', 2); await sameId('postReactionDone');
+});
+test('单5-3 打分没记上，再打一次分：同一个号', async () => {
+  await gradeLost(); await pressKey(cdp, '3'); await sent('postCardGrade', 2); await sameId('postCardGrade');
+});
+test('单5-4 打分没记上，台上点「再试一次」：同一个号', async () => {
+  await gradeLost(); await click('再试一次'); await sent('postCardGrade', 2); await sameId('postCardGrade');
+});
+test('单5-5 退回首页点「再试一次」：接话和打分都沿用原号', async () => {
+  await reactLost(); await exit(); await click('再试一次'); await sent('postReactionDone', 2); await sameId('postReactionDone');
+  await gradeLost(); await exit(); await click('再试一次'); await sent('postCardGrade', 2); await sameId('postCardGrade');
+});
+test('单5-6 内容改了就是新号', async () => {
+  await reactLost(); await click('听', '.fr-stepper'); await write('deux'); await click('下一句'); await sent('postReactionDone', 2);
+  const [a, b] = await ids('postReactionDone'); assert.ok(a && b); assert.notEqual(b, a);
+  await gradeLost(); await pressKey(cdp, '2'); await sent('postCardGrade', 2);
+  const [c, d] = await ids('postCardGrade'); assert.ok(c && d); assert.notEqual(d, c);
+});
+
+const overnight = () => set('__shift', 86400000);
+const newId = async name => {
+  const [a, b, ...more] = await ids(name);
+  assert.equal(more.length, 0); assert.ok(typeof a === 'string' && typeof b === 'string', `请求号：${a} ${b}`); assert.notEqual(b, a);
+};
+test('单5-7 过了夜再练同一句、说同样的话：新号', async () => {
+  await reactLost(); await overnight(); await click('下一句'); await sent('postReactionDone', 2); await newId('postReactionDone');
+});
+test('单5-8 过了夜同一张打同样的分：新号', async () => {
+  await gradeLost(); await overnight(); await pressKey(cdp, '3'); await sent('postCardGrade', 2); await newId('postCardGrade');
+});
+test('单5-9 过了夜点「再试一次」：还是原号（两个台上和首页）', async () => {
+  await reactLost(); await overnight(); await click('再试一次'); await sent('postReactionDone', 2); await sameId('postReactionDone');
+  await gradeLost(); await overnight(); await click('再试一次'); await sent('postCardGrade', 2); await sameId('postCardGrade');
+  await reactLost(); await overnight(); await exit(); await click('再试一次'); await sent('postReactionDone', 2); await sameId('postReactionDone');
+  await gradeLost(); await overnight(); await exit(); await click('再试一次'); await sent('postCardGrade', 2); await sameId('postCardGrade');
+});

@@ -651,12 +651,13 @@ def api_french_today():
 class FrGrade(BaseModel):
     id: str = Field(min_length=1, max_length=400)
     grade: Literal["again", "hard", "good"]
+    request_id: str | None = Field(default=None, min_length=8, max_length=64)  # 同一个号只记一次
 
 
 @app.post("/api/french/grade")
 def api_french_grade(b: FrGrade):
     try:
-        return french_daily.grade(load_config(), b.id, b.grade, date.today())
+        return french_daily.grade(load_config(), b.id, b.grade, date.today(), b.request_id)
     except KeyError:
         raise HTTPException(404, "这张卡的句子在笔记里找不到了")
     except sqlite3.Error:
@@ -719,11 +720,15 @@ class FrReactionDone(BaseModel):
     said: str = Field(default="", max_length=2000)
 
 
+class FrReactionSubmit(FrReactionDone):
+    request_id: str | None = Field(default=None, min_length=8, max_length=64)
+
+
 @app.post("/api/french/reaction/done")
-def api_french_reaction_done(b: FrReactionDone):
+def api_french_reaction_done(b: FrReactionSubmit):
     from workbench import french_life
     try:
-        return french_life.record_reaction(load_config(), date.today(), b.id, b.said)
+        return french_life.record_reaction(load_config(), date.today(), b.id, b.said, b.request_id)
     except KeyError:
         raise HTTPException(404, "没找到这条接话练习")
     except sqlite3.Error:

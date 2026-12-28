@@ -533,9 +533,13 @@ def _find_scenario(cfg, scenario_id: str) -> dict | None:
     return {**json.loads(row[1]), "id": scenario_id, "pack": row[0], "custom": True} if row else None
 
 
+def _add_life(db, today: date, kind: str, ref: str, words: int) -> None:
+    db.execute("INSERT INTO life_log(day, kind, ref, words) VALUES(?,?,?,?)", (today.isoformat(), kind, ref, max(0, words)))
+
+
 def _log_life(cfg, today: date, kind: str, ref: str, words: int) -> None:
     with closing(_db(cfg)) as db, db:
-        db.execute("INSERT INTO life_log(day, kind, ref, words) VALUES(?,?,?,?)", (today.isoformat(), kind, ref, max(0, words)))
+        _add_life(db, today, kind, ref, words)
     if words > 0:
         french_coach._record(cfg, today, words)
 
@@ -581,20 +585,27 @@ def overview(cfg, today: date, auto: bool = True) -> dict:
     }
 
 
-def record_reaction(cfg, today: date, reaction_id: str, said: str = "") -> dict:
+def record_reaction(cfg, today: date, reaction_id: str, said: str = "", request_id: str | None = None) -> dict:
     item = _find_reaction(cfg, reaction_id)
     if not item:
         raise KeyError(reaction_id)
     words = len(" ".join(said.split()).split()) if said.strip() else 0
-    _log_life(cfg, today, "reaction", reaction_id, words)
-    out = {"ok": True, "id": reaction_id, "words": words}
-    card = french_daily._sources(cfg).get(item.get("card") or "")
-    if card:  # 「我的句子」：真用上了那句才算会（升一档），没用上明天再来（检索练习：只看一遍不算记住）
-        # shortcut: 只比文字里有没有那句的实词，不看用得对不对；要更准再拿 reaction_coach 的 fautes 判「又错了」
-        g = "good" if french_daily.used(said, card["back"]) else "hard"
-        due = date.fromisoformat(french_daily.grade(cfg, item["card"], g, today)["due"])
-        out.update(grade=g, days=(due - today).days, target=card["back"])
-    return out
+
+    def write():
+        _add_life(db, today, "reaction", reaction_id, words)
+        out = {"ok": True, "id": reaction_id, "words": words}
+        card = french_daily._sources(cfg).get(item.get("card") or "")
+        if card:  # 「我的句子」：真用上了那句才算会（升一档），没用上明天再来（检索练习：只看一遍不算记住）
+            # shortcut: 只比文字里有没有那句的实词，不看用得对不对；要更准再拿 reaction_coach 的 fautes 判「又错了」
+            g = "good" if french_daily.used(said, card["back"]) else "hard"
+            due = date.fromisoformat(french_daily.record_grade(cfg, db, item["card"], g, today)["due"])
+            out.update(grade=g, days=(due - today).days, target=card["back"])
+        if words > 0:  # 词数记在文件里，回不了滚：放在最后一步
+            french_coach._record(cfg, today, words)
+        return out
+
+    with closing(_db(cfg)) as db:
+        return french_daily.once(db, request_id and "reaction:" + request_id, write)[0]
 
 
 def _practicing(cfg, today: date) -> list[dict]:

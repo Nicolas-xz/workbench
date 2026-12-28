@@ -566,6 +566,7 @@ export async function render(host, alive) {
     document.removeEventListener('visibilitychange', onHide);
     window.speechSynthesis?.removeEventListener?.('voiceschanged', onVoices);
     document.removeEventListener('focusin', onFocusIn);
+    document.removeEventListener('pointerdown', onBlankDown);
     commitDrop();
     memos.forEach(url => URL.revokeObjectURL(url));
   });
@@ -574,6 +575,9 @@ export async function render(host, alive) {
   let held = false;
   const onFocusIn = e => { if (!e.target.closest('dialog, .k-toast')) held = root.contains(e.target); };
   document.addEventListener('focusin', onFocusIn);
+  // 鼠标点在空白处是自己放下焦点，重画时别替他拿起来（点空白不触发 focusin）
+  const onBlankDown = e => { if (!e.target.closest('dialog, .k-toast, button, a[href], input, textarea, select, summary, label, [tabindex]')) held = false; };
+  document.addEventListener('pointerdown', onBlankDown);
   // 焦点恢复：重绘后把焦点落到指定元素；原来在本页、被重绘弄丢了，就落到当前主操作（页头的导航按钮不算）
   function restoreFocus(selector) {
     queueMicrotask(() => {
@@ -696,7 +700,7 @@ export async function render(host, alive) {
   }
   const repaintHome = (fallback = null) => {
     const id = document.activeElement?.dataset?.focusId;
-    renderApp(id ? `[data-focus-id="${id}"]` : fallback);
+    renderApp(id ? `[data-focus-id="${id}"]` : held ? fallback : null);
   };
 
   // ===== 失败提示：每个取数和提交失败时，就地一句人话加「再试一次」 =====
@@ -753,10 +757,14 @@ export async function render(host, alive) {
   }
   const canSwap = id => (today?.picks || []).some(p => p.id === id && !p.done);
   const isDue = id => (today?.cards || []).some(c => c.id === id);
+  // 一次提交一个请求号，后端同号只记一次。randomUUID 在局域网 http 下没有，用 getRandomValues
+  const newRid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+  // 当天没记上的同一张、同样内容再交一次，还是那个号（上次也许其实记上了）；隔了夜是又练了一次
+  const ridFor = (kind, id, same) => lost.find(d => d.kind === kind && d.card.id === id && d.day === isoToday() && same(d))?.rid || newRid();
   // 交一张。没收到回音，或后端说换不了，先重取一次：其实已经成了就按成了算，不再交第二遍
   async function deliver(d) {
     const { card: c, kind, gid } = d;
-    const got = await ask(() => (kind === 'react' ? api.postReactionDone({ id: c.id, said: d.said }) : kind === 'grade' ? api.postCardGrade({ id: c.id, grade: gid }) : api.postCardSwap({ id: c.id })));
+    const got = await ask(() => (kind === 'react' ? api.postReactionDone({ id: c.id, said: d.said, request_id: d.rid }) : kind === 'grade' ? api.postCardGrade({ id: c.id, grade: gid, request_id: d.rid }) : api.postCardSwap({ id: c.id })));
     if (kind === 'react') {
       if (!got.res && !got.status && !d.wasDone && await refreshData() && packs.reactions.some(r => r.id === c.id && r.done)) return { res: {}, landed: true };
       return got;
@@ -1351,7 +1359,8 @@ export async function render(host, alive) {
     );
 
     const promptCol = h('div', { class: 'fr-hero-copy' },
-      h('p', { class: 'fr-hero-ctx' }, `${pack.desc}（${items.length} 句）  ${item.ctx}`),
+      h('p', { class: 'fr-hero-ctx' }, `${pack.desc}（${items.length} 句）`),
+      h('p', { class: 'fr-hero-ctx' }, item.ctx),
       frEl('p', `« ${item.prompt_fr} »`, { class: `fr-hero-fr ${isLongFr ? 'is-long' : ''}` }),
       h('p', { class: 'fr-hero-zh', 'data-role': 'hero-zh' }, item.prompt_zh),
     );
@@ -1720,6 +1729,7 @@ export async function render(host, alive) {
     }
     const nextOne = focusSelector => { goTo((idx + 1) % pool.length, focusSelector); showNotice('已换下一张'); };
 
+    let inBook = null; // 眼前这句记上的那一次
     const coachKey = () => `${pool[idx].id}\n${saidText.trim()}`;
     const coachNow = () => coached.get(coachKey());
     // 同一句、同样的话只问一次；没成的可以再问
@@ -1741,6 +1751,7 @@ export async function render(host, alive) {
         here,
         async gone(landed, res) {
           results.set(d.card.id, res);
+          if (pool[idx].id === d.card.id) inBook = { visit, said: d.said, flash: res.grade ? res : null };
           pool = pool.map(p => (p.id === d.card.id ? { ...p, done: true } : p)); // 队伍顺序不动
           if (d.seat === visit && step === 'compare' && saidText.trim() === d.said) nextUp(res.grade ? res : null);
           else repaint();
@@ -1778,7 +1789,9 @@ export async function render(host, alive) {
       if (reactWait(item.id) && said) return;
       stopSound();
       if (!said) { nextUp(); return; } // 没说没写就是跳过，不交
-      send(ride({ kind: 'react', card: { id: item.id, front: item.prompt_fr }, said, wasDone: item.done }, visit));
+      // 这些话在眼前这句上已经记上了（回音到时人回到了「听」）：直接往下走，不再交
+      if (inBook?.visit === visit && inBook.said === said) { nextUp(inBook.flash); return; }
+      send(ride({ kind: 'react', rid: ridFor('react', item.id, d => d.said === said), day: isoToday(), card: { id: item.id, front: item.prompt_fr }, said, wasDone: item.done }, visit));
       clearFault();
       repaint();
     }
@@ -1895,13 +1908,15 @@ export async function render(host, alive) {
       wrap.setAttribute('data-audio-state', audioState);
       const stepIdx = STEPS.findIndex(x => x.id === step);
 
+      // 「再刷一遍」时句子早就接过了：这一遍还没记上、没存上的不算
+      const kept = r => r.done && !reactWait(r.id) && !lostHere(r.id);
       const header = h('header', { class: 'fr-st-head' },
         h('button', { type: 'button', class: 'k-btn secondary small', 'data-role': 'stage-back', onclick: leave }, fIcon('back'), h('span', null, '退出')),
         step !== 'done' ? h('ol', { class: 'fr-stepper', 'aria-label': '练习步骤' },
           ...STEPS.map((st, si) => h('li', { class: si < stepIdx ? 'done' : si === stepIdx ? 'now' : '' },
             h('button', { type: 'button', 'aria-current': si === stepIdx ? 'step' : null, onclick: () => toStep(st.id) }, h('i', null, st.num), h('span', null, st.label)),
           )),
-        ) : h('h2', null, pool.every(r => r.done) ? '5 秒接话完成' : '5 秒接话'),
+        ) : h('h2', null, pool.every(kept) ? '5 秒接话完成' : '5 秒接话'),
         h('div', { class: 'fr-st-packs' }, ...packs.packs.map(pk =>
           h('button', { type: 'button', 'data-focus-id': `st-pack-${pk.id}`, class: `fr-spill ${pk.id === packId ? 'on' : ''}`, onclick: () => switchPack(pk.id, `[data-focus-id="st-pack-${pk.id}"]`) }, pk.zh),
         )),
@@ -1910,14 +1925,14 @@ export async function render(host, alive) {
       );
 
       // 每句照实写：接过、正在记、没存上、跳过
-      const markOf = r => (r.done ? results.get(r.id)?.grade || 'good' : 'left');
+      const markOf = r => (kept(r) ? results.get(r.id)?.grade || 'good' : 'left');
       if (step === 'done') {
         const count = f => pool.filter(f).length;
         const used = count(r => results.get(r.id)?.grade === 'good');
         const miss = count(r => results.get(r.id)?.grade === 'hard');
-        const got = count(r => r.done);
-        const waiting = count(r => !r.done && reactWait(r.id));
-        const unsaved = count(r => !r.done && lostHere(r.id));
+        const got = count(kept);
+        const waiting = count(r => reactWait(r.id));
+        const unsaved = count(r => !reactWait(r.id) && lostHere(r.id));
         const tagOf = r => {
           const g = results.get(r.id);
           if (reactWait(r.id)) return '正在记';
@@ -2827,6 +2842,7 @@ export async function render(host, alive) {
       paint(focusSelector);
     }
     function pickIsland(item, focusSelector) {
+      if (busy) return; // 等回应时换主题，回应会挂错标题
       isl = item;
       islandId = item.id;
       reset(focusSelector);
@@ -2912,9 +2928,9 @@ export async function render(host, alive) {
         h('button', { type: 'button', class: 'k-btn secondary small', 'data-role': 'stage-back', onclick: leave }, fIcon('back'), h('span', null, '退出')),
         h('h2', null, '今日语岛'),
         h('div', { class: 'fr-st-packs' }, ...packs.islands.map(item =>
-          h('button', { type: 'button', 'data-focus-id': `isl-${item.id}`, class: `fr-spill ${item.id === isl.id ? 'on' : ''}`, onclick: () => pickIsland(item, `[data-focus-id="isl-${item.id}"]`) }, item.zh),
+          h('button', { type: 'button', 'data-focus-id': `isl-${item.id}`, class: `fr-spill ${item.id === isl.id ? 'on' : ''}`, disabled: busy, onclick: () => pickIsland(item, `[data-focus-id="isl-${item.id}"]`) }, item.zh),
         )),
-        h('button', { type: 'button', class: 'k-btn secondary small fr-mob-only fr-ml-auto', 'data-focus-id': 'isl-more', onclick: openIslandMoreSheet }, fIcon('more'), h('span', null, '更多')),
+        h('button', { type: 'button', class: 'k-btn secondary small fr-mob-only fr-ml-auto', 'data-focus-id': 'isl-more', disabled: busy, onclick: openIslandMoreSheet }, fIcon('more'), h('span', null, '更多')),
       );
 
       const topHero = card({
@@ -2938,6 +2954,7 @@ export async function render(host, alive) {
           oninput: e => { storyText = e.target.value; if (recording) stopMic(); if (emptyWarn && storyText.trim()) { emptyWarn = ''; warnEl.hidden = true; } },
         });
         ta.value = storyText;
+        ta.readOnly = busy; // 发出去以后改的字不会算数，回应到了还会冒充「你讲的」
         dial = stageDial({ total: 30, left: 30 - usedSec, num: 30, unit: '秒故事', active: recording, onMic: toggleRec, micLabel: recording ? '停止讲述' : '开始讲故事', focusId: 'isl-mic' });
         body = sayPad({
           dial,
@@ -3027,13 +3044,14 @@ export async function render(host, alive) {
     };
     function stopListen() { listening = false; stopMic(); }
 
-    function gradeCard(gid, lbl) {
+    function gradeCard(gid, lbl, retry) { // retry：点「再试一次」时没记上的那条，号和日期照旧
       const c = queue[0];
       if (!c || busy) return;
       busy = true;
       stopMic();
+      const rid = retry?.rid || ridFor('grade', c.id, d => d.gid === gid), day = retry?.day || isoToday();
       const job = send({
-        kind: 'grade', gid, card: c, here,
+        kind: 'grade', rid, day, gid, card: c, here,
         async gone() {
           busy = false;
           queue.splice(queue.indexOf(c), 1);
@@ -3048,7 +3066,7 @@ export async function render(host, alive) {
         },
         back(why) {
           busy = false;
-          lost.push({ kind: 'grade', gid, card: c, why });
+          lost.push({ kind: 'grade', rid, day, gid, card: c, why });
           at.owe();
         },
       });
@@ -3079,7 +3097,7 @@ export async function render(host, alive) {
           nextCard();
           repaint();
         }
-        await gradeCard(d.gid, GRADE_ZH[d.gid]);
+        await gradeCard(d.gid, GRADE_ZH[d.gid], d);
       }
       if (here()) clearFault();
     }
@@ -3381,7 +3399,7 @@ export async function render(host, alive) {
       if (e.target.closest?.('textarea, input')) return;
       if (e.key === 'Escape') { e.preventDefault(); leave(); return; }
       if (!queue.length || e.ctrlKey || e.metaKey || e.altKey) return; // 浏览器自己的快捷键不抢
-      if (e.key.toLowerCase() === 'v' && (!onControl(e) || e.target.closest('[data-focus-id="card-mic"], [data-focus-id="shadow-mic"]'))) { e.preventDefault(); if (!e.repeat) speak(); return; } // 焦点在话筒上时 V 照样是开始和停
+      if (e.key.toLowerCase() === 'v') { e.preventDefault(); if (!e.repeat) speak(); return; } // V 在按钮上本来没有别的用处：点过「听」以后照样能开口
       if (flipped && ['1', '2', '3'].includes(e.key)) {
         e.preventDefault();
         const gid = ['again', 'hard', 'good'][e.key - 1];

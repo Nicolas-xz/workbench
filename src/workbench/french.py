@@ -265,6 +265,22 @@ def due(cfg, today: date, limit: int = 5) -> list[dict]:
     return out
 
 
+def review_rule(cfg, db, regle: str, ok: bool, today: date) -> None:
+    """错句卡自评顺带的规则复习，写进调用方的事务：又错了回到 1 天；会了而且今天到期才升档。"""
+    r = next((r for r in stats(cfg, today)["rules"] if r["regle"] == regle), None)
+    if r and (not ok or r["next"] <= today.isoformat()):
+        _set_rule(db, r, ok, today)
+        _mark(cfg).unlink(missing_ok=True)
+
+
+def _set_rule(db, r: dict, ok, today: date, extra: bool = False) -> None:
+    if not ok:
+        db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)", (r["regle"], 0, today.isoformat()))
+    elif not extra:
+        db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)",
+                   (r["regle"], min(r["_idx"] + 1, len(LEVELS) - 1), today.isoformat()))
+
+
 def record(cfg, results: list[dict], today: date, extra: bool = False) -> list[dict]:
     """复习结果：做对升一档，做错回到 1 天；加练（extra）做对什么都不改。删掉复习标记。"""
     known = {r["regle"]: r for r in stats(cfg, today)["rules"]}
@@ -273,12 +289,7 @@ def record(cfg, results: list[dict], today: date, extra: bool = False) -> list[d
         raise ValueError(f"不认得的规则：{bad}")
     with closing(_db(cfg)) as db, db:
         for x in results:
-            r = known[x["regle"]]
-            if not x.get("ok"):
-                db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)", (r["regle"], 0, today.isoformat()))
-            elif not extra:
-                db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)",
-                           (r["regle"], min(r["_idx"] + 1, len(LEVELS) - 1), today.isoformat()))
+            _set_rule(db, known[x["regle"]], x.get("ok"), today, extra)
     _mark(cfg).unlink(missing_ok=True)
     now = {r["regle"]: r["next"] for r in stats(cfg, today)["rules"]}
     return [{"regle": x["regle"], "next": now[x["regle"]]} for x in results]

@@ -4,6 +4,7 @@
 每天新进卡组：表达本 5 句 + 本周重点规则的错句 2 句；到期的积压超过 MAX_DUE 张就不再加新的（Anki 的做法）。
 排期沿用规则复习的阶梯 1/3/7/14/30 天。卡片和每次自评记在 data/french.db（正本），笔记不动。"""
 import hashlib
+import json
 import math
 import re
 import unicodedata
@@ -53,7 +54,22 @@ def _db(cfg):
     db.execute("CREATE TABLE IF NOT EXISTS cards(id TEXT PRIMARY KEY, kind TEXT NOT NULL, added TEXT NOT NULL, level INTEGER NOT NULL, due TEXT NOT NULL, last TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS reviews(id TEXT NOT NULL, day TEXT NOT NULL, grade TEXT NOT NULL, was_new INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, fr TEXT NOT NULL, zh TEXT NOT NULL, ctx TEXT NOT NULL, day TEXT NOT NULL)")
+    # 页面带请求号的提交：号和当时的回答，同一个号再来原样答回去
+    db.execute("CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, result TEXT NOT NULL)")
     return db
+
+
+def once(db, key: str | None, write):
+    """一次提交的查号、写入、记号放在同一个写事务里：同号同时到也只写一次，中途失败整个不算。
+    返回 (回答, 是不是照抄上一次的)。"""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if key and (row := db.execute("SELECT result FROM requests WHERE id = ?", (key,)).fetchone()):
+            return json.loads(row[0]), True
+        out = write()
+        if key:
+            db.execute("INSERT INTO requests VALUES(?,?)", (key, json.dumps(out, ensure_ascii=False)))
+    return out, False
 
 
 def _sources(cfg) -> dict[str, dict]:
@@ -213,31 +229,36 @@ def _good_in(lv: int, last: str | None, t: str) -> int:
     return LEVELS[min(lv + 1, len(LEVELS) - 1) if last and last < t else lv if last else 0]
 
 
-def grade(cfg, id: str, g: str, today: date) -> dict:
+def grade(cfg, id: str, g: str, today: date, request_id: str | None = None) -> dict:
     """自评：会了 → 升一档（新卡第一次会了是 1 天后）；差一点 → 档不变，明天再来；又错了 → 回到 1 天。
-    错句卡还连着规则复习：又错了，这条规则回到 1 天；会了而且这条规则今天到期，就算这条规则复习过、升一档。"""
+    错句卡还连着规则复习：又错了，这条规则回到 1 天；会了而且这条规则今天到期，就算这条规则复习过、升一档。
+    带请求号的：同一个号只记一次。"""
     if g not in GRADES:
         raise ValueError(f"不认得的自评：{g}")
+    with closing(_db(cfg)) as db:
+        out, _ = once(db, request_id and "grade:" + request_id, lambda: record_grade(cfg, db, id, g, today))
+    return out
+
+
+def record_grade(cfg, db, id: str, g: str, today: date) -> dict:
+    """自评写进 db 当前的事务，提交归调用的人。"""
     src = _sources(cfg)
     if id not in src:
         raise KeyError(id)
     t = today.isoformat()
-    with closing(_db(cfg)) as db, db:
-        row = db.execute("SELECT level, last FROM cards WHERE id = ?", (id,)).fetchone()
-        if row is None:  # 没进卡组的也能评（比如前端缓存了旧的卡）：当成新卡
-            row = (0, None)
-            db.execute("INSERT INTO cards VALUES(?,?,?,?,?,NULL)", (id, src[id]["kind"], t, 0, t))
-        lv, last = row
-        # 同一天又错又对（「又错了」那轮末尾再来一次）不升档：明天还得再见一次
-        nl = (min(lv + 1, len(LEVELS) - 1) if last and last < t else lv if last else 0) if g == "good" else lv if g == "hard" else 0
-        nd = (today + timedelta(days=LEVELS[nl] if g == "good" else 1)).isoformat()
-        db.execute("UPDATE cards SET level = ?, due = ?, last = ? WHERE id = ?", (nl, nd, t, id))
-        db.execute("INSERT INTO reviews VALUES(?,?,?,?)", (id, t, g, int(last is None)))
+    row = db.execute("SELECT level, last FROM cards WHERE id = ?", (id,)).fetchone()
+    if row is None:  # 没进卡组的也能评（比如前端缓存了旧的卡）：当成新卡
+        row = (0, None)
+        db.execute("INSERT INTO cards VALUES(?,?,?,?,?,NULL)", (id, src[id]["kind"], t, 0, t))
+    lv, last = row
+    # 同一天又错又对（「又错了」那轮末尾再来一次）不升档：明天还得再见一次
+    nl = (min(lv + 1, len(LEVELS) - 1) if last and last < t else lv if last else 0) if g == "good" else lv if g == "hard" else 0
+    nd = (today + timedelta(days=LEVELS[nl] if g == "good" else 1)).isoformat()
+    db.execute("UPDATE cards SET level = ?, due = ?, last = ? WHERE id = ?", (nl, nd, t, id))
+    db.execute("INSERT INTO reviews VALUES(?,?,?,?)", (id, t, g, int(last is None)))
     rule = (src[id].get("rule") or {}).get("regle")
     if rule and g != "hard":
-        st = {r["regle"]: r for r in french.stats(cfg, today)["rules"]}
-        if rule in st and (g == "again" or st[rule]["next"] <= t):
-            french.record(cfg, [{"regle": rule, "ok": g == "good"}], today)
+        french.review_rule(cfg, db, rule, g == "good", today)
     return {"id": id, "due": nd}
 
 

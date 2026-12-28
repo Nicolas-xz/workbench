@@ -262,15 +262,16 @@ test('字段和后端一致，kind c 的卡带情境能练', async () => {
   s.assertNoErrors();
 });
 
-test('8 焦点在按钮上时空格和字母都归按钮，不抢', async () => {
+test('8 焦点在按钮上时空格归按钮，不抢；V 照样开口', async () => {
   await open.cards();
   const id = await cardFront();
   await ev(`[...document.querySelectorAll('[data-stage] button')].find(b => b.textContent.includes('换一张')).focus()`);
-  await pressKey(cdp, 'v');
-  assert.equal(await phase(), 'idle', '焦点在按钮上按 v 不开始说');
   await pressKey(cdp, ' ');
   await until(`document.querySelector('[data-stage="cards"] .fr-st-bigfr')?.textContent !== ${JSON.stringify(id)}`, '空格按下「换一张」');
   assert.notEqual(await phase(), 'result', '空格不许翻面');
+  await ev(`[...document.querySelectorAll('[data-stage] button')].find(b => b.textContent.includes('换一张')).focus()`);
+  await pressKey(cdp, 'v');
+  await until(`document.querySelector('[data-stage="cards"]').dataset.phase === 'active'`, '按钮上按 v 开始说');
 
   await open.chat();
   await click('真实连麦');
