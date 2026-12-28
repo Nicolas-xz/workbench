@@ -32,7 +32,7 @@ try {
   const plan = date => ev(`import('/plan.js').then(async m => (await m.kit({getWeek:()=>({days:[]})}).actions().more({date:'${date}'},['','','健身'])).map(e=>e.textContent).join(''))`);
   const coachBtns = async () => (await flat(BOX + ' button')).split('|').filter(t => /就这样|回到原计划/.test(t)).join('|');
   const openCoach = async () => { await tap('跟教练说'); await until(`document.querySelector('${BOX} textarea')`); };
-  const shut = async () => { await ev(`document.querySelector('${BOX}').close()`); await until(`!document.querySelector('${BOX}')`); };
+  const shut = async () => { await ev(`document.querySelector('${BOX}').close()`); await until(`!document.querySelector('${BOX}') && !history.state?.gy`); }; // 关上后页面自己后退一步，没退完就跳走会被它顶掉
   // 今天那格在新健身页上怎么念（周几，练什么或停练，记了几组，教练改没改过）
   const STRIP = {
     planned: '周一，背和二头，还没练', cardio: '周一，有氧 25 分钟，还没练，教练改过', rest: '周一，停练，教练改过', reset: '周一，背和二头，还没练', away: '周一，背和二头，还没练', back: '周一，背和二头，还没练',
@@ -202,14 +202,14 @@ try {
     }
   }
   r.api['/api/route'] = data.part;
-  // 答一张费曼卡：揭晓 → 稳过
-  const answer = async () => {
+  // 答一张费曼卡：揭晓 → 稳过，或者 卡壳了
+  const answer = async (say = '稳过，拉长间隔') => {
     await tap('开始回测', CARD + 'due');
     await until(`document.querySelector('${SHEET} .quiz')`);
     check('费曼卡', (await flat(SHEET + ' .quiz')).includes('讲给别人听'), true);
     await tap('先在脑中想 10 秒，再揭晓答案', SHEET);
-    await until(`[...document.querySelectorAll('${SHEET} button')].some(b => b.innerText.trim() === '稳过，拉长间隔')`);
-    await tap('稳过，拉长间隔', SHEET);
+    await until(`[...document.querySelectorAll('${SHEET} button')].some(b => b.innerText.trim() === '${say}')`);
+    await tap(say, SHEET);
   };
   r.api[due] = data.due;
   await learn();
@@ -230,6 +230,18 @@ try {
   check('全记上才说完成', await flat(SHEET + ' .quiz > .q'), '这一轮做完了，1 张里稳过 1 张');
   check('全记上小结', await flat(SHEET + ' .quiz > .k-note'), '稳过的隔更久再问，卡壳的明天再来。');
   check('做完后的按钮', await btns(SHEET + ' .quiz'), '回到学习页');
+  // 卡壳了：发的是没答上，回话说明天再问，小结不算稳过
+  r.api[due] = data.due;
+  await learn();
+  await ev(`{ const f = window.fetch; window.fetch = (url, opt) => String(url).startsWith('${due}/grade') ? (window.__grade = JSON.parse(opt.body), Promise.resolve(Response.json(${JSON.stringify(data.stuck)}))) : f(url,opt); }`);
+  await answer('卡壳了，明天再问');
+  r.api[due] = data.empty;
+  await until(`document.querySelector('${SHEET} .verdict')`);
+  check('卡壳发出去的', await ev('__grade.ok'), false);
+  check('卡壳的回话', await flat(SHEET + ' .verdict'), '记下了，明天（12 月 1 日）再问一次');
+  await tap('完成这一轮', SHEET);
+  await until(`document.querySelector('${SHEET} .quiz > .q')?.innerText.includes('做完了')`);
+  check('卡壳不算稳过', await flat(SHEET + ' .quiz > .q'), '这一轮做完了，1 张里稳过 0 张');
   r.api[due] = data.many;
   await learn();
   check('超过六题', (await flat(CARD + 'due')).startsWith('要回头看 今天 6 张，后面还有 2 张'), true);

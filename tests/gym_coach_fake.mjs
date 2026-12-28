@@ -72,9 +72,9 @@ export function scene(name) {
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.jpg': 'image/jpeg' };
-// 返回 { base, posts（收到的 POST、PUT）, asked（读过的接口）, broken（读这几个接口回 500）, slow（{ 接口: 毫秒 }）, mine（身体数据：{ water, weights, goal }）, skew（后台的今天比真日期晚几天，过零点用；只管退改动和选哪天）, alts（练到一半改成休息时留下的动作带什么替代：{ 动作 id: [动作] }）, use(场景), reply（下一句教练怎么回：函数，可以返回 promise；返回 'cut' = 收到了但连接断在半路）, hold（promise：别的 POST 等它）, body（'nogoal' 没设目标 / 'new' 没设目标、手表也没数据 / 'gone' 体重读不到）, gone0（回到原计划时没有可撤的）, close }
+// 返回 { base, posts（收到的 POST、PUT）, asked（读过的接口）, broken（读这几个接口回 500）, slow（{ 接口: 毫秒 }）, mine（身体数据：{ water, weights, goal }）, skew（后台的今天比真日期晚几天，过零点用；只管退改动和选哪天）, alts（练到一半改成休息时留下的动作带什么替代：{ 动作 id: [动作] }）, use(场景), reply（下一句教练怎么回：函数，可以返回 promise；返回 'cut' = 收到了但连接断在半路）, hold（promise：别的 POST 等它）, body（'nogoal' 没设目标 / 'new' 没设目标、手表也没数据 / 'gone' 体重读不到）, gone0（回到原计划时没有可撤的）, mute（[接口, 存不存]：这个 POST 一直不回话，存或不存）, close }
 export async function start(port = 0) {
-  const s = { posts: [], asked: [], use(name) { Object.assign(s, scene(name), { was: null, log: {}, past: {}, undos: {}, no: 4, skew: 0, odd: null, broken: new Set(), slow: {}, mine: { water: 0, weights: [] }, none: new Map() }); s.posts.length = s.asked.length = 0; s.reply = s.lost = s.fail = s.hold = s.gone0 = s.alts = s.body = null; }, close() { server.close(); server.closeAllConnections(); } };
+  const s = { posts: [], asked: [], use(name) { Object.assign(s, scene(name), { was: null, log: {}, past: {}, undos: {}, no: 4, skew: 0, odd: null, broken: new Set(), slow: {}, mine: { water: 0, weights: [] }, none: new Map() }); s.posts.length = s.asked.length = 0; s.reply = s.lost = s.fail = s.hold = s.gone0 = s.alts = s.body = s.mute = null; }, close() { server.close(); server.closeAllConnections(); } };
   // 和 store.save_session 一样：同一天同一计划只有一份，按动作整项替换，没交的动作不动
   // s.log = 今天的，s.past = { 日期: 那天的 }
   const book = day => (!day || day === plus(0) ? s.log : s.past[day] ??= {});
@@ -184,7 +184,7 @@ export async function start(port = 0) {
     '/api/gym/exercises': Object.fromEntries(EX.map(({ id, zh, fr, equipment }) => [id, { zh, fr, equipment }])), '/api/gym/next': next(q.get('kind')), '/api/gym/coach': { ...s.talk, unheard: s.talk.messages.some(m => m.card?.unheard), regions: PLACES.map(({ region, zh }) => ({ region, zh })) }, '/api/gym/volume': { back: 40, chest: 32, quads: 24, biceps: 20, triceps: 16, abs: 12, calves: 8 },
     ...(s.body === 'gone' ? {} : { '/api/body': {
       goal: { height_cm: 170, age: 30, sex: 'male', start_day: plus(-30), start_kg: 80, target_lo: 70, target_hi: 70, end_day: plus(90), bottle_ml: 500, ...s.mine.goal },
-      weights: s.mine.weights, last_weight_date: s.mine.last ?? s.mine.weights.at(-1)?.day ?? null, plan: { rate: 0.5, mid: 70, expected_today: 78, points: [] }, status: { state: 'nodata' }, trend: null, adjusts: [], lost: 0, progress: 0,
+      weights: s.mine.weights, last_weight_date: s.mine.last ?? s.mine.weights.at(-1)?.day ?? null, plan: { rate: 0.5, mid: s.mine.goal ? (s.mine.goal.target_lo + s.mine.goal.target_hi) / 2 : 70, expected_today: 78, points: [] }, status: { state: 'nodata' }, trend: null, adjusts: [], lost: 0, progress: 0,
       targets: { kcal: 2000, protein_g: 100, water_ml: 2000, tdee: 2400, basis: '', adjust_total: 0, reasons: [] },
       rings: Object.fromEntries(['training', 'activity', 'sleep', 'water'].map(k => [k, { value: 100, target: 400, done: false, state: '' }]).concat([['water', { value: s.mine.water, target: 2000, done: false, state: '' }], ['sleep', { value: 400, target: 450, done: false, state: '' }]])),
       week: Array.from({ length: 7 }, (_, i) => ({ day: plus(i - 6), sleep_min: 400, steps: 5000, active_kcal: 300 })),
@@ -202,6 +202,7 @@ export async function start(port = 0) {
       const body = JSON.parse(t || '{}');
       s.posts.push([p, body]);
       if (p !== '/api/gym/coach') await s.hold;
+      if (s.mute?.[0] === p) return void (s.mute[1] && await POST[p](body));
       if (!POST[p] || s.fail === p) return json(500, {});
       const o = await POST[p](body);
       if (o !== 'cut') return json(o.code || (o.detail ? 400 : 200), o);

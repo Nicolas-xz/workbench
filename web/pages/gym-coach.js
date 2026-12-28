@@ -11,7 +11,7 @@ const T = { draft: '', about: null, pending: null, down: null, ui: null };
 // 一处改动写成一句：组数、重量、次数哪样变了写哪样
 const span = r => (r[0] === r[1] ? `${r[0]}` : `${r[0]}–${r[1]}`);
 const what = o => ({ drop: '不练了', pause: '先不练', add: o.sets ? `新加 ${o.sets[1]} 组` : '新加的' })[o.type] || [o.type === 'swap' && `换掉${o.from_zh}`, o.sets && o.sets[0] !== o.sets[1] && `${o.sets[0]} → ${o.sets[1]} 组`, o.weight && `${o.weight[0]} → ${o.weight[1]} kg`, o.reps && `${span(o.reps[0])} → ${span(o.reps[1])} 次`].filter(Boolean).join('，') || (o.sets ? `${o.sets[1]} 组` : '');
-const totals = t => (t ? [['items', '个动作'], ['sets', '组'], ['minutes', '分钟']].map(([k, u]) => [...(t[k] || []).map(Math.round), u]).filter(([a, b]) => a !== b).map(([a, b, u]) => `${a} → ${b} ${u}`).join('，') : '');
+const totals = t => (t ? [['items', '个动作'], ['sets', '组'], ['minutes', '分钟']].filter(([k]) => t[k]).map(([k, u]) => [...t[k].map(Math.round), u]).filter(([a, b]) => a !== b).map(([a, b, u]) => `${a} → ${b} ${u}`).join('，') : '');
 
 // c：gym-view.js 给的今天这份数据和弹层、存取那几个函数
 export function mountCoach(c) {
@@ -57,14 +57,19 @@ export function mountCoach(c) {
   const retry = () => { if (T.down?.kept && T.draft.trim()) return say(T.draft); T.down = null; c.reload(); };
 
   const forget = m => c.post('忘掉', '/api/gym/coach/forget', { id: m.id }, `忘掉了：${m.text}`, { undo: () => () => c.post('撤销', '/api/gym/coach/forget', { id: m.id, undo: true }, '又记住了') });
-  // 今天和后面几天一起退；今天叫停时不给：要练从主卡的「还想练」走
+  // 今天和后面几天一起退。教练让歇的那天只在后面几天也改过时给，按钮写明连那天一起退（后端没有「只退后面几天」）；只想今天练，从主卡的「还想练」走
   // 最近一句没经过 Claude、只由程序认的话：可能漏了哪里疼。急性的（胸闷、头晕）和没有动作可避开的，点部位没用，不叫点；这句以后点过部位也不再提
   const HEARD = 'workbench-heard', tagOf = m => `${today()}:${m.id}`;
   let placed = '';
   try { placed = localStorage.getItem(HEARD) || ''; } catch { /* 读不了就再提一次 */ }
   const guessed = () => { const m = D.coach?.unheard && D.coach.messages.findLast(x => x.card?.unheard); return m && !m.card.acute && !injury().acute && !(m.card.sore.length && m.card.sore.every(z => z === '别处')) && placed !== tagOf(m) ? m : null; };
   const place = () => { const m = guessed(); if (!m) return; placed = tagOf(m); try { localStorage.setItem(HEARD, placed); } catch { /* 存不下就只在这次打开时管用 */ } };
-  const undoable = () => !c.restToday() && !injury().acute && (D.coach?.edited || coached().edited);
+  const undoable = () => {
+    if (injury().acute || !(D.coach?.edited || coached().edited)) return '';
+    if (!c.halted()) return '回到原计划';
+    const { day } = N().late || N();
+    return N().week.days.some(d => d.coached && d.day > day) ? `${c.when()}和后面几天都回到原计划` : '';
+  };
   const back = () => c.post('回到原计划', '/api/gym/coach/reset', {}, r => (r.n ? '今天和后面几天都回到原计划了' : '没有要退的改动'), { undo: c.putBack });
   async function feel(due, v) {
     if (await c.write('记感觉', () => c.call('/api/gym/feedback', { day: due.day, state: v }), '记下了，下次照这个调', { key: '记感觉' + v }) === true && v === 'tired') ui?.input.focus(); // 说累：教练那句「哪块累」已经在对话里了
@@ -85,21 +90,21 @@ export function mountCoach(c) {
     const on = laterDay(N().week.days, l, today(), old);
     return on && `${!on.day ? '下次' : on.day === today() ? '今天' : `周${weekday(on.day)}`}${short(c.dayOf(l.kind))}：${l.mode !== 'train' ? restName(l) : l.changes.map(o => `${o.zh}${what(o)}`).join('，') || '照原计划'}`;
   }
-  // 一条消息。folded = 已经不是现在这份计划的旧改动，折起来
-  function message({ m, folded, n, mem, sore }) {
+  // 一条消息。folded = 已经不是现在这份计划的旧改动，折起来；old = 它说的后面几天也不算数了
+  function message({ m, folded, old, n, mem, sore }) {
     if (m.who === 'me') return h('li', { class: 'me', 'aria-live': 'off' }, m.text);
     if (m.who === 'note') return h('li', { class: 'note' }, `${m.at.slice(11, 16)} ${m.text}`.trim(), sore && h('p', null, `${sore.join('、')}还停着，不疼了点「好了」`));
     const k = m.card;
     return h('li', { class: 'coach' }, m.text || (k?.changed ? '改好了。' : ''), k && [
       k.changed && folded && h('details', null, h('summary', null, `第 ${n} 次改：${k.mode !== 'train' ? restName(k) : totals(k.totals) || `改了 ${k.changes.length} 处`}`), k.changes.map(o => h('p', null, `${o.zh}，${what(o)}`))),
       k.status === 'none' && h('p', null, '今天的计划没变'), k.blocked?.length > 0 && h('p', null, `这条没照做：${k.blocked.join('；')}`),
-      k.later?.map(l => laterText(l, folded)).filter(Boolean).map(t => h('p', null, t)),
+      k.later?.map(l => laterText(l, old)).filter(Boolean).map(t => h('p', null, t)),
       k.remembered?.map(o => { const on = mem.includes(o.id); return h('p', null, `${on ? '记住了' : '忘掉了'}：${o.text}`, on && plain('别记', () => forget(o), { name: `别记：${o.text}` })); })]);
   }
   const newest = () => { const all = D.coach?.messages || []; return all.slice(all.findLastIndex(m => m.who === 'note' && m.text === '回到原计划') + 1).findLast(m => m.card?.changed); };
   function paintTalk() {
     const all = D.coach?.messages || [], changed = all.filter(m => m.card?.changed), cut = all.findLastIndex(m => m.who === 'note' && m.text === '回到原计划'), now = newest(), sore = injury().sore.map(p => p.zh), known = new Set(D.coach?.memory.map(x => x.id));
-    const want = all.map((m, i) => ({ m, folded: m !== now, n: changed.indexOf(m) + 1, mem: (m.card?.remembered || []).map(x => x.id).filter(x => known.has(x)), sore: i === cut && sore.length ? sore : null }));
+    const want = all.map((m, i) => ({ m, folded: m !== now || all.some((x, j) => j > i && x.who === 'note' && x.text === '今天回到原计划' && x.at.slice(0, 10) === m.card?.day), old: m !== now, n: changed.indexOf(m) + 1, mem: (m.card?.remembered || []).map(x => x.id).filter(x => known.has(x)), sore: i === cut && sore.length ? sore : null }));
     if (T.pending) want.push({ m: { who: 'me', text: T.pending.text } });
     const had = new Map([...ui.talk.children].map(e => [e.sig, e]));
     const nodes = want.map(o => {
@@ -130,7 +135,7 @@ export function mountCoach(c) {
       h('h3', null, c.halted() ? (now.acute ? '今天先别练' : `${c.when()}${restName(now)}`) : `${c.when()}改了 ${ch.length} 处`), c.halted() ? now.why && h('p', null, now.why.replace(/。?$/, '。')) : totals(now.totals) && h('p', { class: 'k-note' }, totals(now.totals)),
       ch.length > 0 && h('ul', { class: 'gy-changes' }, ch.map(o => row(o, fresh.includes(o.id)))),
       !c.halted() && (did.length > 0 || same > 0) && h('p', { class: 'k-note' }, [did.length && `${did.map(x => x.zh).join('、')}已经练了，没动`, same && `另外 ${same} 个没变`].filter(Boolean).join('。') + '。')]);
-    part('back', [undoable()], () => undoable() && h('div', { class: 'gy-row' }, button({ label: '回到原计划', small: true, onClick: back })));
+    part('back', [undoable()], () => undoable() && h('div', { class: 'gy-row' }, button({ label: undoable(), small: true, onClick: back })));
     part('memory', [v?.memory], () => v?.memory.length > 0 && [h('h3', null, '它记住的'), h('ul', { class: 'gy-memory' }, v.memory.map(m => h('li', null, h('span', null, m.text, h('small', null, m.day ? `${md(m.day)}你说的` : '你说的')), plain('忘掉', () => forget(m), { name: `忘掉：${m.text}` }))))]);
     paintTalk();
     part('wait', [wait, slow], () => wait && h('p', { class: 'k-note', role: 'status' }, slow ? '还在想。可以先关掉，改好了会写在主卡上' : '教练在想今天怎么改'));

@@ -94,15 +94,15 @@ it('慢回来的旧数据不盖新的；重读还没回来时点的那一下不�
   await has('0.5 / 2 L', '.gy-water');
   await wait(1000); // 晚回来的那份已经到了
   assert.match(await text('.gy-water'), /0\.5 \/ 2 L/, '晚回来的旧数据盖掉了新的');
-  s.slow['/api/body'] = 700;
+  s.slow['/api/body'] = 1600;
   await tap('喝一瓶', '.gy-water');
   await settled(() => sent('/api/body/water').length === 2, '存第二瓶');
-  await wait(100); // 存好了、正在重读
+  await wait(650); // 存好了、正在重读；隔得够开，不算手抖
   await tap('喝一瓶', '.gy-water');
   await settled(() => sent('/api/body/water').length === 3, '第三瓶没丢');
   s.slow = {};
   await has('1.5 / 2 L', '.gy-water');
-  await wait(900);
+  await wait(1700);
   await has('1.5 / 2 L', '.gy-water');
 });
 
@@ -137,6 +137,166 @@ it('后台来了新数据就重画：键盘焦点还在原来那个按钮上', a
   }
 });
 
+const cup = '.gy-water', WATER = '/api/body/water';
+it('喝水存得慢：隔开点两下记两瓶，手抖连点只记一瓶，被挡的那下说出来；减一瓶也一样', async () => {
+  let open;
+  const hold = () => { s.hold = new Promise(ok => { open = () => { s.hold = null; ok(); }; }); };
+  await page('A');
+  hold();
+  await tap('喝一瓶', cup);
+  await wait(1200);
+  await tap('喝一瓶', cup);
+  await has('第 2 瓶也记着，正在存', TOAST);
+  open();
+  await has('1 / 2 L', cup);
+  await has('喝了两瓶，1 L', TOAST);
+  assert.equal(s.mine.water, 1000);
+  await tap('撤销', TOAST);
+  await has('撤销了两瓶', TOAST);
+  assert.equal(s.mine.water, 0);
+  await wait(650);
+  await tap('喝一瓶', cup);
+  await wait(700);
+  await tap('喝一瓶', cup);
+  await has('1 / 2 L', cup);
+  // 减：隔开两下减两瓶
+  await wait(650);
+  hold();
+  await tap('撤销一瓶', cup);
+  await wait(700);
+  await tap('撤销一瓶', cup);
+  open();
+  await has('0 / 2 L', cup);
+  assert.deepEqual([s.mine.water, sent(WATER + '/undo').length], [0, 4]);
+  // 已经存完了才手抖：也只记一瓶，照说，撤销还在
+  await wait(650);
+  await tap('喝一瓶', cup);
+  await wait(250);
+  await tap('喝一瓶', cup);
+  await has('点得太快，多点的那下没算', TOAST);
+  await wait(500);
+  assert.equal(s.mine.water, 500);
+  await tap('撤销', TOAST);
+  await has('0 / 2 L', cup);
+});
+
+it('两瓶里前一瓶没存上：不能只说「喝了一瓶」，要说还有没存上的；再点一次就不提了', async () => {
+  await page('A');
+  let open, k = 0;
+  s.hold = new Promise(ok => { open = ok; });
+  Object.defineProperty(s, 'fail', { configurable: true, get: () => (k++ ? null : WATER), set() {} }); // 只有第一瓶存不上
+  try {
+    await tap('喝一瓶', cup);
+    await wait(700);
+    await tap('喝一瓶', cup);
+    s.hold = null;
+    open();
+    await has('喝了一瓶，0.5 L。记喝水还没存上，再点一次', TOAST);
+    assert.equal(s.mine.water, 500);
+  } finally { delete s.fail; s.fail = null; }
+  await wait(650);
+  await tap('喝一瓶', cup);
+  await has('1 / 2 L', cup);
+  await hasNot('没存上', TOAST);
+});
+
+// 存东西等 15 秒没回音就放弃：测试里等不了那么久，改成半秒
+const hasty = () => ev(`(()=>{const f=AbortSignal.timeout.bind(AbortSignal);AbortSignal.timeout=ms=>f(ms===15000?500:ms)})()`);
+it('喝水存了没回音：先重读一次再说；其实存上了就说存上了、不叫再点，没存上才叫再点，读不到就叫先别点', async () => {
+  await page('A', { tweak: x => { x.mine.water = 500; } });
+  await hasty();
+  s.mute = [WATER, true];
+  await tap('喝一瓶', cup);
+  await has('没有回音，正在看存上没有', TOAST);
+  await has('喝了一瓶，0.5 L', TOAST);
+  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
+  await has('1 / 2 L', cup);
+  await tap('撤销', TOAST);
+  await has('0.5 / 2 L', cup);
+  // 没存上
+  await wait(650);
+  s.mute = [WATER, false];
+  await tap('喝一瓶', cup);
+  await has('记喝水：没存上，再点一次', TOAST);
+  s.mute = null;
+  await wait(650);
+  await tap('喝一瓶', cup);
+  await has('喝了一瓶，0.5 L', TOAST);
+  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
+  assert.equal(s.mine.water, 1000);
+  // 没回音，也读不到新的；别的事存上了也不许带一句「再点一次」
+  await wait(650);
+  s.mute = [WATER, true];
+  s.broken.add('/api/body');
+  await tap('喝一瓶', cup);
+  await has('先别再点', TOAST);
+  await tap('哪里疼', '.gp-stop');
+  await tap('膝盖', BOX);
+  await has('膝盖先停着', TOAST);
+  assert.doesNotMatch(await text(TOAST), /再点/);
+  s.broken.clear();
+  await push();
+  await has('1.5 / 2 L', cup);
+});
+
+it('隔开点两瓶，一瓶没回音：按重读到的数说几瓶；撤一瓶没回音也一样', async () => {
+  await page('A');
+  await hasty();
+  s.mute = [WATER, true];
+  await tap('喝一瓶', cup);
+  await wait(700);
+  s.mute = null;
+  await tap('喝一瓶', cup);
+  await has('1 / 2 L', cup);
+  await wait(650);
+  s.mute = [WATER, true]; // 第一瓶存了没回音，等着的时候又点第二瓶，第二瓶正常回
+  await ev(`(()=>{const f=AbortSignal.timeout;AbortSignal.timeout=ms=>f(ms===15000?1500:ms)})()`);
+  await tap('喝一瓶', cup);
+  await wait(700);
+  await tap('喝一瓶', cup);
+  s.mute = null;
+  await has('喝了两瓶，1 L', TOAST);
+  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
+  assert.equal(s.mine.water, 2000);
+  await tap('撤销', TOAST);
+  await has('撤销了两瓶', TOAST);
+  await wait(650);
+  s.mute = [WATER, false]; // 没回音的那瓶没存上，另一瓶存上了：不能拿存上的那瓶顶
+  await tap('喝一瓶', cup);
+  await wait(700);
+  await tap('喝一瓶', cup);
+  s.mute = null;
+  await has('喝了一瓶，0.5 L。记喝水还没存上，再点一次', TOAST);
+  assert.equal(s.mine.water, 1500);
+  await wait(650);
+  await tap('喝一瓶', cup); // 照着再点，就不提了
+  await has('2 / 2 L', cup);
+  await hasNot('没存上', TOAST);
+  await wait(650);
+  s.mute = [WATER + '/undo', true];
+  await tap('撤销一瓶', cup);
+  await has('撤销了一瓶', TOAST);
+  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
+  assert.equal(s.mine.water, 1500);
+});
+
+it('疼、体重存了没回音：重读对得上就算存上，不叫再点', async () => {
+  const PAIN = COACH + '/pain', KG = '/api/body/weight';
+  await page('A');
+  await hasty();
+  s.mute = [PAIN, true];
+  await tap('哪里疼', '.gp-stop');
+  await tap('膝盖', BOX);
+  await has('膝盖先停着', TOAST);
+  assert.doesNotMatch(await text('body'), /再点|没存上|再试/);
+  s.mute = [KG, true];
+  await tap('称重', '.gy-weight');
+  await ev(`(i=>{i.value='77.4';i.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('${BOX} input[name=kg]'))`);
+  await tap('记下', BOX);
+  await has('77.4 kg', TOAST);
+  await until(SHUT);
+});
+
 it('连点「喝一瓶」：正在存的时候再点不算第二次', async () => {
   await page('A');
   let open;
@@ -145,6 +305,7 @@ it('连点「喝一瓶」：正在存的时候再点不算第二次', async () =
   await settled(() => sent('/api/body/water').length, '发出去了');
   open();
   await has('0.5 / 2 L', '.gy-water');
+  await has('喝了一瓶，0.5 L。点得太快，多点的那下没算', TOAST);
   assert.equal(sent('/api/body/water').length, 1);
 });
 
@@ -316,7 +477,7 @@ it('教练叫停的是明天，今天已经练完或没排：那天退不了，�
   await until(SHUT);
   await tap('还想练', HERO);
   await tap('胸', BOX); // 选别的一天：后端排到明天，页面不说「明天照原计划」，也不去退
-  await has('胸', TOAST);
+  await has('今天改练胸撤销', TOAST);
   await until(`${CARD}&&[...document.querySelectorAll('.gy-hero button')].some(b=>b.innerText.trim()==='开练')`, '能开练');
   assert.deepEqual(sent(reset), []);
 });
@@ -619,12 +780,15 @@ for (const [w, h] of SIZES) {
   });
 }
 
-it('手机上往下滑得到全部内容，电脑一屏放得下', async () => {
-  for (const [w, h] of SIZES) {
+it('手机和 1000 以内的窄窗口往下滑得到全部内容，电脑一屏放得下', async () => {
+  for (const [w, h] of [...SIZES, [901, 800], [950, 800], [1000, 800], [1001, 800]]) {
     await page('A', { w, h });
     for (const c of ['gp-body', 'gy-week', 'gy-act', 'gy-weight', 'gy-sleep', 'gy-water']) assert.ok(await ev(`(e=>e&&e.getBoundingClientRect().height>40)(document.querySelector('.${c}'))`), `${w} 少了 ${c}`);
     if (w > 1000) assert.ok(await ev(`[...document.querySelectorAll('.gp>*')].every(e=>e.getBoundingClientRect().bottom<=innerHeight+1)&&document.documentElement.scrollHeight<=innerHeight+1`), `${w}×${h} 一屏放不下`);
-    else { await ev(`document.querySelector('.gy-water').scrollIntoView({block:'end'})`); assert.ok(await ev(`(r=>r.bottom<=innerHeight+1&&r.top>=0)(document.querySelector('.gy-water').getBoundingClientRect())`), `${w} 滑不到底`); }
+    else {
+      await br.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: 9999 }); // 真滚一下：藏住溢出的页用代码也滚得动，人滚不动
+      await until(`scrollY>0&&scrollY+innerHeight>=document.documentElement.scrollHeight-2`, `${w} 滚得动`);
+      assert.ok(await ev(`(r=>r.bottom<=innerHeight+1&&r.top>=0)(document.querySelector('.gy-water').getBoundingClientRect())`), `${w} 滑不到底`); }
   }
 });
 
@@ -637,4 +801,65 @@ it('体重卡：定目标前称过的不说「还没称过」，读屏那句一�
     const cut = await ev(`(()=>{const c=document.querySelector('.gy-weight').getBoundingClientRect(),p=document.querySelector('.gy-weight .k-num + .k-note'),r=document.createRange();r.selectNodeContents(p);const t=r.getBoundingClientRect(),g=document.querySelector('.gy-weight .gy-plan').getBoundingClientRect();return{out:t.left<c.left-1||t.right>c.right+1||t.bottom>c.bottom+1||t.top<c.top,over:t.right>g.left+1,plan:Math.round(g.width),wide:document.documentElement.scrollWidth-innerWidth}})()`);
     assert.deepEqual([cut.out, cut.over, cut.wide <= 0, cut.plan >= 100], [false, false, true, true], `${w} ${line} ${JSON.stringify(cut)}`);
   }
+});
+
+it('体重图：目标写在右下角、挨着到期那天，不贴着起点；最长的数也不叠、不裁，弹层里一样', async () => {
+  const long = x => { x.mine.goal = { start_kg: 102.5, target_lo: 95.5, target_hi: 96.5 }; x.mine.weights = [[-28, 102.4], [-9, 101.9], [-1, 101.6]].map(([n, kg]) => ({ day: plus(n), kg })); };
+  for (const tweak of [undefined, long]) for (const [w, h] of [[375, 667], [390, 844], [950, 800], [1024, 768], [1280, 800], [1440, 900], [1912, 914]]) {
+    await page('A', { w, h, tweak });
+    for (const root of ['.gy-weight', BOX]) {
+      if (root === BOX) { if (!tweak) continue; await ev(`document.querySelector('.gy-weight .gy-hit, .gy-weight [aria-label="看体重"]').click()`); await until(`!!document.querySelector('${BOX} .gy-plan')`, '弹层里的图'); await wait(250); }
+      const r = await ev(`(()=>{const p=document.querySelector('${root} .gy-plan'),b=p.getBoundingClientRect(),w=document.createTreeWalker(p,4),o=[];while(w.nextNode()){const g=document.createRange();g.selectNodeContents(w.currentNode);for(const q of g.getClientRects())o.push([w.currentNode.data,q])}
+        const t=o.find(x=>x[0].includes('目标'))[1],s=o.find(x=>/kg/.test(x[0])&&!x[0].includes('目标'))[1],hit=o.flatMap(([a,x],i)=>o.slice(i+1).filter(([,y])=>Math.min(x.right,y.right)-Math.max(x.left,y.left)>1&&Math.min(x.bottom,y.bottom)-Math.max(x.top,y.top)>3).map(y=>a+'/'+y[0]));
+        return{right:Math.round(b.right-t.right),far:t.left>=s.right+4||t.top>=s.bottom-1,out:o.some(([,x])=>x.left<b.left-1||x.right>b.right+1),hit}})()`);
+      assert.deepEqual([Math.abs(r.right) <= 2, r.far, r.out, r.hit], [true, true, false, []], `${w} ${root} ${tweak ? '长' : '短'} ${JSON.stringify(r)}`);
+    }
+    if (!tweak) assert.deepEqual(await ev(AUDIT), [], `${w}`);
+  }
+});
+
+const part = x => { // 做完一个、做了一半一个；还有 2 组记在计划后来不排的动作上
+  const set = (exercise_id, n) => Array.from({ length: n }, (_, i) => ({ exercise_id, set_no: i + 1, weight: 20, reps: 10, pain: false }));
+  const logged = [...set('lat_pulldown', 4), ...set('seated_cable_row', 2), ...set('leg_press', 2)];
+  x.next.open = { n: logged.length, logged };
+};
+it('动作条：做完、做了一半、没做，形状不一样，读屏念得出几组；对不上的组写明在哪', async () => {
+  for (const at of ['gym', 'gym/train']) for (const [w, h] of [[390, 844], [950, 800], [1280, 720], [1440, 900]]) {
+    await page('A', { at, w, h, tweak: part });
+    const row = await ev(`[...document.querySelectorAll('.gy-reel [data-f]')].slice(0,3).map(b=>{const see=e=>!!e&&e.checkVisibility(),i=[...b.querySelectorAll('.k-cells i')].filter(see),solid=e=>getComputedStyle(e).backgroundColor!=='rgba(0, 0, 0, 0)'&&getComputedStyle(e).backgroundImage==='none';return[b.getAttribute('aria-label'),see(b.querySelector('.gy-tick')),i.filter(solid).length+'/'+i.length]})`);
+    const bare = at === 'gym/train' && w > 1000; // 右边「做到哪了」已经一格一格画了
+    assert.deepEqual(row, [['看 高位下拉，做完了，4 组', true, bare ? '0/0' : '4/4'], ['看 坐姿划船，做了 2 组，共 4 组', false, bare ? '0/0' : '2/4'], ['看 绳索下压，还没做，共 3 组', false, bare ? '0/0' : '0/3']], `${at} ${w}`);
+    if (at === 'gym') await has('已记 8 组，含换下来的 2 组，还剩 16 组', HERO);
+    else assert.match(await text('.gy-log'), /8 组，还剩 16 组[^]*不排了，2 组/);
+    assert.deepEqual(await ev(AUDIT), [], `${at} ${w}`);
+  }
+  await page('A'); // 一组没记：不画格子，也不念「还没做」
+  assert.equal(await ev(`document.querySelector('.gy-reel [data-f]').getAttribute('aria-label')`), '看 高位下拉');
+});
+
+it('动作条：做了几组才说疼的，做过的组还看得见，不算做完', async () => {
+  await page('A', { at: 'gym/train', w: 390, h: 844, tweak: x => { part(x); x.next.stopped_muscles = ['back']; } });
+  assert.deepEqual(await ev(`(b=>[b.getAttribute('aria-label'),!!b.querySelector('.gy-tick'),b.querySelectorAll('.k-cells i.on').length])(document.querySelectorAll('.gy-reel [data-f]')[1])`), ['看 坐姿划船，先不练，已做 2 组', false, 2]);
+});
+
+it('今天日程里没有健身、选了别的一天练：主卡不拿明天那行的时间当今天的', async () => {
+  const rows = d => ({ date: d, rows: [['18:00', '19:00', '健身', '习惯']] });
+  await page('rest:1', { tweak: x => { x.odd = { '/api/week': { days: [{ date: plus(0), rows: [] }, rows(plus(1))] } }; } });
+  await tap('还想练', HERO);
+  await tap('胸', BOX);
+  await has('今天胸', HERO);
+  assert.doesNotMatch(await text(HERO), /18:00/);
+  await page('A', { tweak: x => { x.odd = { '/api/week': { days: [rows(plus(0))] } }; } });
+  await has('今天 18:00，约', HERO);
+});
+
+it('哪里疼：人体图在那几处打叉，前后都标；好了就没了', async () => {
+  const marks = () => ev(`[...document.querySelectorAll('.gp-body .gy-hurt')].filter(e=>e.getBoundingClientRect().width>4).map(e=>e.dataset.at).sort().join()`);
+  await page('A');
+  assert.equal(await marks(), '');
+  await page('A', { tweak: x => { x.next.pains = [{ region: 'knee', zh: '膝盖', muscles: ['quads'] }, { region: 'lower_back', zh: '下背', muscles: ['back'] }]; } });
+  assert.equal(await marks(), 'knee,knee,lower_back');
+  await tap('膝盖好了', '.gp-body');
+  await until(`!document.querySelector('.gp-body .gy-hurt[data-at=knee]')`, '膝盖的叉没了');
+  assert.equal(await marks(), 'lower_back');
 });

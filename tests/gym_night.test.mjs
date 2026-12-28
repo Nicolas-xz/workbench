@@ -148,3 +148,20 @@ it('零点前就说好明天休息：过了零点不打断正在练的这一节'
   assert.equal(await there('做完这组'), false);
   await hasNot('做完这组', HERO);
 });
+
+// 周日：周历只到今天，下周一不在里面。周日练完跟教练说「明天歇一天」，后来又加练一节，练过了零点
+const lateTalk = (when, mode = 'rest') => { const { talk } = makeScene('rest'), said = talk.messages.at(-1); Object.assign(said, { at: when }); Object.assign(said.card, { day: plus(1), mode }); return talk; };
+for (const [name, said, go] of [['零点前就说好周一休息：不打断正在练的这一节', () => lateTalk(`${plus(0)}T20:10:00`), true], ['零点前说的是有氧、零点后改成休息：要停', () => lateTalk(`${plus(0)}T20:10:00`, 'cardio'), false], ['零点后才说周一休息：要停', () => lateTalk(`${plus(1)}T00:03:00`), false], ['教练的话没读到：说不准，先停', () => null, false]]) it(`周日练过零点，${name}`, async () => {
+  const talk = said();
+  await page('A', { at: 'gym/train', tweak: x => { x.next.week.days = x.next.week.days.filter(d => d.day <= plus(0)); if (talk?.messages.at(-1).at < plus(1)) x.talk = talk; if (!talk) x.broken.add('/api/gym/coach'); } });
+  await clock(0, 23, 50);
+  await doSet();
+  turn('rest', true);
+  if (talk) s.talk = talk;
+  await clock(1, 0, 5);
+  for (const k of ['第一次读到', '教练的话也到了再读一次']) {
+    await push();
+    assert.equal(await there('做完这组', HERO), go, k);
+  }
+  if (!go) await has('休息', HERO);
+});

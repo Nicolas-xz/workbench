@@ -105,6 +105,7 @@ def test_old_pages(web, ai, monkeypatch):  # noqa: F811
     cases["catalog"] = c.get("/api/lessons/catalog").raise_for_status().json()
     assert cases["due"]["cards"][0]["kind"] == "feynman"
     cases["grade"] = c.post(due.split("?")[0] + "/grade", json={"id": cases["due"]["cards"][0]["id"], "ok": True}).json()
+    cases["stuck"] = c.post(due.split("?")[0] + "/grade", json={"id": cases["due"]["cards"][0]["id"], "ok": False}).json()
     with (root / lessons.RECORD).open("a", encoding="utf-8") as f:
         for i in range(8):
             f.write(f"<!-- lesson:x{i} -->\n### 2026-11-27 · 测试 · 入门\n- 第一次答错：\n  - 问题{i} —— 我选了「甲」，对的是「乙」\n")

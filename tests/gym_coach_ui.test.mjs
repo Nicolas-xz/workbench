@@ -130,12 +130,13 @@ it('回到原计划：等的时候再点不重发；没有可撤的不给「撤�
   await settled(() => ['/api/gym/next', COACH].every(p => s.asked.slice(n).some(u => u.split('?')[0] === p)), '没退成也重读计划和对话');
 });
 
-it('今天叫停时弹层里不给「回到原计划」：要练从主卡「还想练」走', async () => {
+it('今天叫停时弹层里不给光秃秃的「回到原计划」：只想今天练，从主卡「还想练」走', async () => {
   for (const scene of ['rest', 'cardio', 'acute']) {
     await page(scene);
     await open();
     await still();
     assert.equal(await there('回到原计划', BOX), false, scene);
+    if (scene === 'acute') assert.doesNotMatch(await text(BOX + ' button'), /回到原计划/, '急性伤不给退');
   }
 });
 
@@ -489,5 +490,58 @@ it('手机上弹层：能点的够 44 高、不横滚、输入框没被盖住', 
       assert.deepEqual(small, [], `${w} ${scene} ${step}`);
       assert.ok(await ev(`[...document.querySelectorAll('html,${BOX},${BOX} .gp-in')].every(e=>e.scrollWidth<=e.clientWidth+1)`), `${w} ${scene} ${step} 横着能滚`);
     }
+  }
+});
+
+it('教练让歇的那天，后面几天也改过：能一起退，按钮先说清连休息一起退，能撤销；只改了那一天就不给', async () => {
+  for (const [scene, when] of [['rest', '今天'], ['cardio', '今天'], ['rest:1', '明天']]) {
+    const all = `${when}和后面几天都回到原计划`;
+    await page(scene);
+    await open();
+    assert.equal(await there('回到原计划', BOX), false, `${scene}：光写「回到原计划」看不出连${when}一起退`);
+    await tap(all, BOX);
+    await has('今天和后面几天都回到原计划了', TOAST);
+    assert.deepEqual(sent(COACH + '/reset'), [{}], scene);
+    await hasNot(all, BOX);
+    await tap('撤销', TOAST);
+    await until(`[...document.querySelectorAll('${BOX} button')].some(b=>b.innerText.trim()===${JSON.stringify(all)})`, '撤销以后又能退');
+    await page(scene, { tweak: x => { x.next.week.days.forEach(d => { if (d.day > x.next.day) d.coached = false; }); } });
+    await open();
+    await still();
+    assert.doesNotMatch(await text(BOX + ' button'), /回到原计划/, `${scene}：后面没改过`);
+  }
+});
+
+it('只退今天以后：今天那几轮改动折成「第几次改」，后面几天的照样写着；撤销就展开', async () => {
+  // 后面两天：一天照样算数，一天的休息已经挪走、不算数了
+  await page('E', { tweak: x => {
+    const [a, b] = x.next.week.days.filter((d, i, all) => d.day > plus(0) && d.state !== 'rest' && all.findIndex(o => o.kind === d.kind) === i);
+    b.coached = false;
+    x.talk.messages.at(-1).card.later = [{ kind: a.kind, mode: 'train', day: a.day, changes: [{ type: 'drop', id: 'face_pull', zh: '面拉' }] }, { kind: b.kind, mode: 'rest', day: b.day, changes: [] }];
+  } });
+  await open();
+  await has('第 1 次改', TALK);
+  assert.doesNotMatch(await text(TALK), /第 2 次改/);
+  const lines = async () => (await text(TALK)).split('\n').filter(t => /^(周.|今天|下次).*：/.test(t)).slice(-1), later = await lines();
+  assert.match(later[0], /^周..*：面拉不练了$/);
+  s.talk.messages.push({ id: 99, at: `${plus(0)}T13:20:00`, who: 'note', text: '今天回到原计划', card: null });
+  await ev(`dispatchEvent(new Event('online'))`);
+  await has('第 2 次改', TALK);
+  assert.deepEqual(await lines(), later, '后面几天那行不变，挪走的休息也不冒出来');
+  s.talk.messages.pop();
+  await ev(`dispatchEvent(new Event('online'))`);
+  await hasNot('第 2 次改', TALK);
+  s.talk.messages.push({ id: 99, at: `${plus(-1)}T13:20:00`, who: 'note', text: '今天回到原计划', card: null }); // 昨天退的是昨天那份
+  await ev(`dispatchEvent(new Event('online'))`);
+  await has('今天回到原计划', TALK);
+  assert.doesNotMatch(await text(TALK), /第 2 次改/);
+});
+
+it('改动合计缺一项、是 null：只写读得到的，不露出 undefined', async () => {
+  for (const [bad, want] of [[{ items: null, sets: [22, 15] }, '22 → 15 组'], [{ items: [7, null], minutes: [67, 45] }, '67 → 45 分钟'], [{}, '改了 5 处']]) {
+    await page('E', { tweak: x => { x.next.coach.totals = bad; x.talk.messages.forEach(m => { if (m.card) m.card.totals = bad; }); } });
+    await open();
+    await has('第 1 次改：' + want, TALK);
+    assert.doesNotMatch(await text(BOX), /undefined|null|NaN/, JSON.stringify(bad));
   }
 });

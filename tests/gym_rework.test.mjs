@@ -46,6 +46,47 @@ it('疼没存上：说出来，刷新以后还停着，再试一次就好；连�
   }
 });
 
+// 本机留着一条没存上的疼（day = 哪天点的），再打开页面
+const kept = async (day, o) => { await page('A', o); await ev(`localStorage.setItem('workbench-hurt',${JSON.stringify(JSON.stringify([{ region: 'neck', zh: '脖子', ...(day ? { day } : {}) }]))})`); await ev('location.reload()'); await wait(300); };
+it('疼没存上、隔了几天才连上：不自己补存，先问还疼不疼；还疼才存，好了就放开', async () => {
+  for (const [day, when] of [[plus(-9), `${+plus(-9).slice(5, 7)} 月 ${+plus(-9).slice(8)} 日`], [null, '之前']]) for (const [w, h] of [[1440, 900], [390, 844]]) { // 没有日期的是改版前留下的
+    await kept(day, { w, h });
+    await has(`${when}点的脖子疼没存上`, HERO);
+    await ev(`void dispatchEvent(new Event('online'))`);
+    await wait(400);
+    assert.deepEqual(sent(PAIN), [], '没问过就不补存');
+    assert.equal(await there('开练', HERO), false, '没说好之前还停着');
+    assert.deepEqual(await ev(AUDIT), [], `${w}`);
+    await tap('脖子好了', HERO);
+    await has('开练', HERO);
+    assert.deepEqual([sent(PAIN), s.next.pains], [[], []]);
+    await ev('location.reload()');
+    await wait(300);
+    await has('开练', HERO);
+    assert.equal(await ev(`localStorage.getItem('workbench-hurt')`), null, '刷新以后不再提');
+  }
+  await kept(plus(-9));
+  await tap('脖子还疼', HERO);
+  await has('脖子先停着', TOAST);
+  assert.deepEqual([sent(PAIN), s.next.pains.map(p => p.region)], [[{ region: 'neck' }], ['neck']]);
+  await hasNot('没存上', HERO);
+});
+
+it('疼没存上：同一台设备的另一个标签页里标了好了，这边连上网不再补存', async () => {
+  await page('A');
+  s.fail = PAIN;
+  await ouch('脖子');
+  await has('脖子疼还没存上', HERO);
+  s.fail = null;
+  // 另一个标签页清掉了那条：浏览器只给别的标签页发 storage
+  await ev(`(()=>{const k='workbench-hurt',oldValue=localStorage.getItem(k);localStorage.removeItem(k);dispatchEvent(new StorageEvent('storage',{key:k,oldValue,newValue:null}))})()`);
+  await has('开练', HERO);
+  const n = sent(PAIN).length;
+  await ev(`void dispatchEvent(new Event('online'))`);
+  await wait(400);
+  assert.equal(sent(PAIN).length, n);
+});
+
 it('疼还在存、没个结果就刷新：回来还停着，说没存上，能再试', async () => {
   await page('A');
   const go = gate();
@@ -72,6 +113,7 @@ it('正在存别的时点「好了」：也排着存，不丢；同一个按钮�
   await has('膝盖恢复了', TOAST);
   assert.deepEqual(sent(HEAL), [{ region: 'knee' }]);
   assert.deepEqual(s.next.pains, []);
+  await wait(650); // 离上一瓶隔开，不然这一瓶也算手抖
   go = gate();
   await tap('喝一瓶', '.gy-water');
   await wait(50);

@@ -93,7 +93,7 @@ export function planLine(b) {
   const pts = weights.map(w => `${X(w.day)} ${Y(w.kg)}`);
   s.innerHTML = `<rect class="band" x="0" width="100" y="${Y(g.target_hi)}" height="${Y(g.target_lo) - Y(g.target_hi)}"/><path class="plan" d="M0 ${Y(g.start_kg)}L100 ${Y(mid)}"/>${pts.length ? `<path class="real" d="M${pts.join('L')}"/>` : ''}${pts.map(p => `<path class="dot" d="M${p}h0"/>`).join('')}`;
   const at = weights.at(-1);
-  return h('div', { class: 'gy-plan', role: 'img', 'aria-label': `${at ? `从 ${g.start_kg} kg 到现在 ${at.kg} kg` : `${unweighed(b)}，起点 ${g.start_kg} kg`}，目标 ${range(g.target_lo, g.target_hi)} kg` }, h('div', null, s, h('b', { vars: { x: X(today()) + '%' } }, h('span', null, '今天')), h('em', { vars: { y: Y(mid) + '%' } }, `目标 ${range(g.target_lo, g.target_hi)}`), h('em', { class: 'p', vars: { x: '62%', y: Y(g.start_kg + (mid - g.start_kg) * .62) + '%' } }, '计划')), h('p', null, h('span', null, `${md(g.start_day)} ${g.start_kg} kg`), h('span', null, md(g.end_day))));
+  return h('div', { class: 'gy-plan', role: 'img', 'aria-label': `${at ? `从 ${g.start_kg} kg 到现在 ${at.kg} kg` : `${unweighed(b)}，起点 ${g.start_kg} kg`}，目标 ${range(g.target_lo, g.target_hi)} kg` }, h('div', null, s, h('b', { vars: { x: X(today()) + '%' } }, h('span', null, '今天')), h('em', { vars: { x: '62%', y: Y(g.start_kg + (mid - g.start_kg) * .62) + '%' } }, '计划')), h('p', null, h('span', null, `${md(g.start_day)} ${g.start_kg} kg`), h('span', null, `${md(g.end_day)} `, h('b', null, `目标 ${range(g.target_lo, g.target_hi)}`))));
 }
 // 弹层里那张：指到哪个点、或者聚焦后按左右键，下面就写那一次是哪天、多少
 export function weightChart(b, say) {

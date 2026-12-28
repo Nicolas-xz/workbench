@@ -53,6 +53,7 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-head > p { display: flex; align-items: center; gap: 8px; }
 .pg-gym .gy-hero .k-tag { color: var(--accent-ink); background: var(--on-accent); }
 .pg-gym .gy-head h2 { font-size: 26px; line-height: 34px; font-weight: 500; letter-spacing: .02em; }
+.pg-gym .gy-said span { display: inline-block; } /* 换行只断在逗号后 */
 .pg-gym .gy-coach { font-size: 12px; line-height: 20px; border-bottom: 1px solid color-mix(in srgb, var(--on-accent) 45%, transparent); white-space: normal; text-align: left; }
 .pg-gym .gy-coach span span { display: inline-block; } /* 一行放不下就在逗号后面换 */
 .pg-gym .gy-coach .k-icon { width: 14px; height: 14px; }
@@ -76,7 +77,12 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-reel .warm .k-icon { width: 28px; height: 28px; margin: 12px; stroke-width: 1.500; }
 .pg-gym .gy-reel [aria-current] { background: color-mix(in srgb, var(--accent-deep) 72%, transparent); }
 .pg-gym .gy-reel .off { opacity: .55; text-decoration: line-through; }
-.pg-gym .gy-reel .k-cells { width: 80%; height: 5px; gap: 2px; margin-top: auto; }
+.pg-gym .gy-reel .k-cells { width: 80%; height: 6px; gap: 2px; margin-top: auto; }
+.pg-gym .gy-reel b { font-weight: inherit; }
+.pg-gym .gy-reel .k-cells i { border-radius: 2px; }
+.pg-gym .gy-reel .k-cells i:not(.on) { background: none; box-shadow: inset 0 0 0 1px var(--on-accent); }
+.pg-gym .gy-tick { position: absolute; top: 2px; left: calc(50% + 10px); width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--on-accent); color: var(--accent-deep); }
+.pg-gym .gy-tick .k-icon { width: 12px; height: 12px; stroke-width: 3; }
 .pg-gym .solid .k-cells i { --hatch-c: var(--on-accent); background: var(--hatch) color-mix(in srgb, var(--on-accent) 16%, transparent); }
 .pg-gym .solid .k-cells i.on { background: var(--on-accent); }
 .pg-gym .gy-reel .tied::before { content: ""; position: absolute; left: -10px; top: 30px; width: 16px; border-top: 1.500px solid var(--on-accent); }
@@ -184,8 +190,7 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-plan .dot { stroke: var(--accent); stroke-width: 6; }
 .pg-gym .gy-plan b { position: absolute; left: var(--x); top: 0; bottom: 0; border-left: 1px solid var(--line-2); }
 .pg-gym .gy-plan b span { position: absolute; top: -2px; left: 4px; white-space: nowrap; }
-.pg-gym .gy-plan em { position: absolute; left: 6px; top: var(--y); transform: translateY(-50%); font-style: normal; color: var(--accent-ink); white-space: nowrap; }
-.pg-gym .gy-plan em.p { left: var(--x); transform: translate(4px, -110%); color: var(--ink-3); }
+.pg-gym .gy-plan em { position: absolute; left: var(--x); top: var(--y); transform: translate(4px, -110%); font-style: normal; white-space: nowrap; }
 /* 体重弹层里那张：指着哪个点，那个点放大，下面写读数 */
 .pg-gym .gy-chart { display: grid; gap: 4px; }
 .pg-gym .gy-chart .gy-plan > div { flex: none; height: 160px; touch-action: pan-y; }
@@ -193,7 +198,10 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-read { font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
 .pg-gym .gp-body .k-body-f .m { cursor: pointer; }
 .pg-gym .gp-err .gy-plain { color: inherit; text-decoration: underline; }
-.pg-gym .gy-plan > p { display: flex; justify-content: space-between; padding-top: 4px; }
+.pg-gym .gp-err .gy-plain + .gy-plain { margin-left: 12px; }
+.pg-gym .gy-plan > p { display: flex; flex-wrap: wrap; column-gap: 8px; padding-top: 4px; }
+.pg-gym .gy-plan > p > :last-child { margin-left: auto; }
+.pg-gym .gy-plan p b { position: static; border: 0; font-weight: inherit; color: var(--accent-ink); white-space: nowrap; }
 .pg-gym .gy-nights { flex: 1; min-height: 0; display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 11px; line-height: 14px; color: var(--ink-3); }
 .pg-gym .gy-nights li { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .pg-gym .gy-nights li > i { position: relative; flex: 1; width: 16px; }
@@ -293,10 +301,10 @@ body[data-m=gym] .top { display: none; }
   .pg-gym .gy-reel button:hover, .pg-gym .gy-ghost:hover { background: color-mix(in srgb, var(--on-accent) 12%, transparent); }
 }
 
-/* 宽屏右边那张卡已经画了每个动作做到第几组，胶片条不再画一遍 */
+/* 训练页宽屏右边那张卡已经画了每个动作做到第几组，胶片条不再画一遍 */
 @media (min-width: 1001px) {
   .pg-gym .gp > :not(.gy-hero) { height: 0; min-height: 100%; } /* 行高只听主卡的：名字很长时主卡长高、页面往下滑，字不叠 */
-  .pg-gym .gy-reel .k-cells { display: none; }
+  .pg-gym .gp:has(.gy-log) .gy-reel .k-cells { display: none; }
   .pg-gym .idle .gp-acts { flex-wrap: nowrap; }
 }
 
@@ -355,7 +363,8 @@ body[data-m=gym] .top { display: none; }
   .pg-gym .lift > .k-card-b { grid-template: "head" auto "pic" minmax(110px, 1fr) "now" auto "acts" auto "next" auto "reel" auto / minmax(0, 1fr); }
   .pg-gym .gy-wide { display: none; }
   .pg-gym .lift .gp-pic { margin-top: 0; }
-  .pg-gym .gy-rest .k-dial { max-width: 224px; }
+  .pg-gym .gy-rest .k-dial { max-width: clamp(132px, 47.5dvh - 177px, 224px); } /* 矮屏收一圈，「做完这组」才不被底栏盖住 */
+  .pg-gym .gy-rest .k-dial .k-num { font-size: min(44px, 5.2dvh); line-height: 1.1; }
   .pg-gym .lift .gp-acts { gap: 0; justify-content: space-between; }
   .pg-gym .lift .k-btn.gy-go { padding: 0 20px; }
   .pg-gym .gy-reel { gap: 0; margin: 0 -12px; overflow-x: auto; scrollbar-width: none; }

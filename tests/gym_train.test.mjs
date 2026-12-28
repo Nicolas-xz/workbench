@@ -1,7 +1,7 @@
 // 训练页：记组、断网、撤销、换设备、过零点、两个标签页，记过的组一组不丢、一组不多。假后台在 gym_coach_fake.mjs，全是编的数据。
 import assert from 'node:assert/strict';
 import { scene as makeScene } from './gym_coach_fake.mjs';
-import { BOX, COACH, HERO, LOG, TOAST, adj, boot, br, clock, doSet, endIt, ev, fill, go, has, hasNot, lat, late, local, mine, online, page, plus, reenter, s, saved, sent, settled, tap, text, there, until, wait } from './gym_rig.mjs';
+import { AUDIT, BOX, COACH, HERO, LOG, TOAST, adj, boot, br, clock, doSet, endIt, ev, fill, go, has, hasNot, lat, late, local, mine, online, page, plus, reenter, s, saved, sent, settled, tap, text, there, until, wait } from './gym_rig.mjs';
 
 const it = boot('gym-train-ui-');
 const LIFT = `document.querySelector('.gy-hero.lift')`, TRAIN = { at: 'gym/train' }, LOST = '.gy-lost', LATER = '还没存上，先记在这台设备，连上就补存';
@@ -107,7 +107,7 @@ it('断网记的组，动作后来被教练拿掉：结束时照样交，换动�
   await reenter(() => { const [, b] = s.next.pairs; b.a.alts = [extra('db_curl_2')]; s.next.pairs.splice(2); });
   s.fail = LOG;
   await doSet();
-  await tap('看 坐姿划船', HERO);
+  await tap('坐姿划船', HERO);
   await adj('换一个动作');
   await tap('锤式弯举', BOX);
   await has('锤式弯举', HERO + ' h2');
@@ -177,7 +177,7 @@ it('要填重量的动作填 0：当场提示，不记这一组；自重动作�
   await settled(() => s.log.d2?.sets.lat_pulldown[0].weight === 40, '记上 40');
   await saved();
   await reenter(() => { Object.assign(s.next.pairs[0].a, { id: 'pull_up', zh: '引体向上', equipment: 'bodyweight', weight: 0 }); });
-  await tap('看 引体向上', HERO);
+  await tap('引体向上', HERO);
   await doSet();
   await settled(() => s.log.d2.sets.pull_up?.[0].weight === 0, '自重记 0');
 });
@@ -219,13 +219,13 @@ it('两台设备：电脑带出 2 组，手机练到 4 组；电脑再进、再�
   await page('A', TRAIN);
   await reenter(() => s.save(sets(2)));
   await has('第 3 组，共 4 组', HERO);
-  await tap('看 高位下拉', HERO); // 点一下胶片，写进本机
+  await tap('高位下拉', HERO); // 点一下胶片，写进本机
   await reenter(() => { s.save({ ...sets(4), finish: true }); s.next.kind = 'd3'; });
   await until(LIFT);
   assert.deepEqual([reps('d2'), sent(LOG).length], [4, 0]);
   await page('A', TRAIN);
   await reenter(() => s.save(sets(2)));
-  await tap('看 高位下拉', HERO);
+  await tap('高位下拉', HERO);
   await reenter(() => s.save(sets(3)));
   await has('第 4 组，共 4 组', HERO);
   s.save(sets(4));
@@ -247,7 +247,7 @@ it('加过一组以后说疼：做过的留着，不能再记，也不会叫回�
   await doSet();
   await saved();
   await reenter(() => { Object.assign(s.next.pairs[0].a, { sets: 2, stopped: true }); s.next.pairs.splice(3); s.next.pairs[2].a.sets = 1; });
-  await tap('看 高位下拉', HERO);
+  await tap('高位下拉', HERO);
   await has('先不练', HERO);
   await has('记过的 2 组留着', HERO);
   assert.deepEqual([await there('做完这组', HERO), await there('调整', HERO)], [false, false]);
@@ -255,7 +255,7 @@ it('加过一组以后说疼：做过的留着，不能再记，也不会叫回�
   await until(`${kept}.sets.lat_pulldown.length===1`);
   await has('记过的 1 组留着', HERO);
   assert.equal(await there('做完这组', HERO), false);
-  await tap('看 绳索下压', HERO);
+  await tap('绳索下压', HERO);
   await doSet();
   await has('坐姿划船', HERO + ' h2'); // 回头找没做完的：跳过停掉的第一项
 });
@@ -660,4 +660,16 @@ it('今天没排、那一组也没再记，又过了一天：不再提它，数�
   await reenter(() => { s.next = was; });
   await until(LIFT);
   assert.deepEqual([await text(LOST), await ev(`document.querySelector('.gy-hero input').value`)], ['', '40']);
+});
+
+it('手机上歇着的时候：矮屏也整个看得见「做完这组」那一排，不被底栏盖住', async () => {
+  const pair = x => { const [a, b] = x.next.pairs; a.b = { ...b.a, last: [] }; a.a.last = [{ day: plus(-7), sets: [{ weight: 40, reps: 12 }, { weight: 40, reps: 10 }] }]; x.next.pairs.splice(1, 1); };
+  for (const [w, h] of [[375, 667], [390, 700], [390, 844]]) for (const tweak of [undefined, pair]) {
+    await page('A', { at: 'gym/train', w, h, tweak });
+    await doSet();
+    await has('跳过休息', HERO);
+    const at = await ev(`(()=>{const r=q=>document.querySelector(q).getBoundingClientRect(),nav=r('.side-nav').top,b=r('.gy-go'),d=r('.gy-rest .k-dial'),n=r('.gy-rest .k-num'),t=document.createRange();t.selectNodeContents(document.querySelector('.gy-rest .k-num'));return{under:Math.round(r('.gp-acts').bottom-nav),hit:!!document.elementFromPoint(b.left+b.width/2,b.bottom-3)?.closest('.gy-go'),dial:Math.round(d.width),num:Math.round(t.getBoundingClientRect().width)}})()`);
+    assert.ok(at.under <= 0 && at.hit && at.num < at.dial * .66, `${w}×${h}${tweak ? '，交替做' : ''}：${JSON.stringify(at)}`);
+    assert.deepEqual(await ev(AUDIT), [], `${w}×${h}`);
+  }
 });
