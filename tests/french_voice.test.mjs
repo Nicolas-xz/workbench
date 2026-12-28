@@ -87,3 +87,41 @@ test('测试模式的首页刚打开（data-test-mode 是空的，/api/version �
     assert.equal(said[1], online);
   } finally { delete globalThis.document; delete globalThis.SpeechSynthesisUtterance; delete window.speechSynthesis; }
 });
+
+// 假的朗读：speak 只记下那一句，由测试自己触发 end / error
+test('朗读出错和念完分得开：真出错先叫 onError 再叫 onEnd，各最多一次；自己点停不算出错', () => {
+  const fr = { lang: 'fr-FR', localService: true }, online = { lang: 'fr-FR', localService: false };
+  const cases = [
+    ['念完', {}, u => u.onend(), ['end']],
+    ['synthesis-failed', {}, u => u.onerror({ error: 'synthesis-failed' }), ['error:synthesis-failed', 'end']],
+    ['network', {}, u => u.onerror({ error: 'network' }), ['error:network', 'end']],
+    ['interrupted（点了另一句）', {}, u => u.onerror({ error: 'interrupted' }), ['end']],
+    ['canceled（自己点停）', {}, u => u.onerror({ error: 'canceled' }), ['end']],
+    ['浏览器没有朗读', { synth: false }, null, ['error:unsupported', 'end']],
+    ['测试模式没有本机语音', { voices: [online], testMode: true }, null, ['error:no-local-voice', 'end']],
+    ['文字是空的', { text: '' }, null, ['end']],
+    ['没有朗读、文字也是空的', { synth: false, text: '' }, null, ['end']],
+    ['先 error 再 end', {}, u => { u.onerror({ error: 'network' }); u.onend(); }, ['error:network', 'end']],
+    ['先 end 再 error', {}, u => { u.onend(); u.onerror({ error: 'network' }); }, ['end']],
+    ['error 来两次', {}, u => { u.onerror({ error: 'network' }); u.onerror({ error: 'network' }); }, ['error:network', 'end']],
+  ];
+  globalThis.SpeechSynthesisUtterance = class {};
+  try {
+    for (const [name, { synth = true, voices = [fr], testMode = false, text = 'bonjour' }, fire, want] of cases) {
+      const said = [], log = [];
+      if (synth) window.speechSynthesis = { getVoices: () => voices, cancel() {}, speak: u => said.push(u) };
+      else delete window.speechSynthesis;
+      globalThis.document = { documentElement: { dataset: testMode ? { testMode: '' } : {} } };
+      speakFrench(text, { onEnd: () => log.push('end'), onError: why => log.push('error:' + why) });
+      assert.equal(said.length, fire ? 1 : 0, name + '：念没念');
+      fire?.(said[0]);
+      assert.deepEqual(log, want, name);
+      // 没传 onError 的调用方：和以前一样，onEnd 正好一次，不报错
+      let ended = 0;
+      said.length = 0;
+      speakFrench(text, { onEnd: () => ended++ });
+      fire?.(said[0]);
+      assert.equal(ended, 1, name + '：没传 onError 时 onEnd 的次数');
+    }
+  } finally { delete globalThis.document; delete globalThis.SpeechSynthesisUtterance; delete window.speechSynthesis; }
+});

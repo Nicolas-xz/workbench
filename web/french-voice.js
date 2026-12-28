@@ -9,27 +9,31 @@ const SR_CTOR = () => window.SpeechRecognition || window.webkitSpeechRecognition
 export const hasFrenchVoice = () => !!(window.speechSynthesis?.getVoices() || []).find(v => /^fr/i.test(v.lang));
 window.speechSynthesis?.getVoices();
 
-export function speakFrench(text, { rate = 0.94, btn = null, onEnd = null } = {}) {
+// onError(原因)：没念出来才叫，随后 onEnd 照旧叫一次；两个各最多一次。原因是浏览器给的错误码，或 'unsupported'（没有朗读）、'no-local-voice'（测试模式没有本机法语语音）
+export function speakFrench(text, { rate = 0.94, btn = null, onEnd = null, onError = null } = {}) {
   const s = window.speechSynthesis;
-  if (!s || !text) { onEnd?.(); return; }
+  if (!text) { onEnd?.(); return; }
+  if (!s) { onError?.('unsupported'); onEnd?.(); return; }
   s.cancel();
   const u = new SpeechSynthesisUtterance(String(text).replace(/[«»]/g, ''));
   u.lang = 'fr-FR';
   u.rate = rate;
   const local = 'testMode' in document.documentElement.dataset; // 测试模式不连外网：Edge 的在线语音会把文字发给微软，只用装在本机的
   const v = (s.getVoices() || []).find(x => /^fr/i.test(x.lang) && (!local || x.localService));
-  if (local && !v) { onEnd?.(); return; }
+  if (local && !v) { onError?.('no-local-voice'); onEnd?.(); return; }
   if (v) u.voice = v;
   let finished = false;
-  const finish = () => {
+  const finish = why => {
     if (finished) return;
     finished = true;
     if (btn) btn.classList.remove('on');
+    if (why) onError?.(why);
     onEnd?.();
   };
   if (btn) btn.classList.add('on');
-  u.onend = finish;
-  u.onerror = finish;
+  u.onend = () => finish();
+  // interrupted、canceled 是自己点停或点了另一句，不算出错
+  u.onerror = e => finish(/^(interrupted|canceled)$/.test(e?.error) ? null : e?.error || 'unknown');
   s.speak(u);
 }
 

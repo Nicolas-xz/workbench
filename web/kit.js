@@ -289,17 +289,18 @@ export function checkRow({ time, label, note, done = false, onChange, onOpen }) 
   return name ? h('div', { class: 'k-row' }, b, name) : b;
 }
 // 放得下几行就露几行，剩下的写成「还有 N 件」，点开看全部；不滚动，也不裁半行
-export function fitList(rows, { unit = '件', onMore, foot } = {}) {
+// done(row, i)：这一行做完没有，i 是它在 rows 里的位置；不给就看勾选框。每次量都重新问，勾是会原地变的
+export function fitList(rows, { unit = '件', onMore, foot, done } = {}) {
   const more = h('button', { class: 'k-more', type: 'button', onclick: () => onMore?.() });
   const box = h('div', { class: 'k-fit' }, rows, h('div', { class: 'k-fit-f' }, more, foot));
   // 先藏做完的，再从后往前藏
-  const did = r => r.matches('[aria-checked=true]') || !!r.querySelector('[aria-checked=true]');
-  const order = [...rows].reverse().sort((a, b) => did(b) - did(a));
+  const did = (r, i) => (done ? !!done(r, i) : r.matches('[aria-checked=true]') || !!r.querySelector('[aria-checked=true]'));
   const fit = () => {
     rows.forEach(r => { r.hidden = false; });
     more.hidden = true;
     if (!box.clientHeight || box.scrollHeight <= box.clientHeight) return;
     more.hidden = false;
+    const order = rows.map((r, i) => [r, did(r, i)]).reverse().sort((a, b) => b[1] - a[1]).map(x => x[0]);
     for (let n = 0; n < rows.length && box.scrollHeight > box.clientHeight;) { order[n++].hidden = true; more.textContent = `还有 ${n} ${unit}`; }
     for (const r of [...order].reverse()) if (r.hidden) { r.hidden = false; if (box.scrollHeight > box.clientHeight) r.hidden = true; }
     more.textContent = `还有 ${rows.filter(r => r.hidden).length} ${unit}`;

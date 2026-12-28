@@ -375,13 +375,15 @@
 .k-tip li span::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 8px; border-radius: 50%; vertical-align: 1px; background: var(--accent); }
 .k-tip li:nth-child(2) span::before { opacity: .6; }
 .k-tip li:nth-child(n + 3) span::before { opacity: .3; }
-.k-toast { position: fixed; z-index: 95; left: 50%; bottom: 24px; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-2); white-space: nowrap; opacity: 0; pointer-events: none; transform: translate(-50%, 12px); transition: transform .24s var(--out), opacity .16s ease; min-height: 44px; }
+/* 宽度按内容走，最宽到屏幕左右各留 16，放不下就折行。一行时整条高 62，圆角 31 正好是胶囊；折成多行圆角不跟着变大，切不到字 */
+.k-toast { position: fixed; z-index: 95; left: 50%; bottom: 24px; width: max-content; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-radius: 31px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-2); opacity: 0; pointer-events: none; transform: translate(-50%, 12px); transition: transform .24s var(--out), opacity .16s ease; min-height: 44px; }
 .k-toast.open { opacity: 1; transform: translate(-50%, 0); }
 .k-toast.open:has(button) { pointer-events: auto; } /* 只有字的提示不挡底下的点击 */
-.k-toast > i { display: grid; color: var(--accent-ink); }
+.k-toast > i { flex: none; display: grid; color: var(--accent-ink); }
 .k-toast.bad > i { color: var(--down); }
 .k-toast > i .k-icon { width: 14px; height: 14px; }
-.k-toast > span { padding-right: 8px; }
+.k-toast > span { min-width: 0; padding-right: 8px; overflow-wrap: anywhere; }
+.k-toast > .k-btn { flex: none; }
 .k-sheet { margin: auto; width: min(400px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--shadow-2); transition: transform .22s var(--out), opacity .16s ease; }
 @starting-style { .k-sheet[open] { opacity: 0; transform: translateY(12px); } }
 .k-sheet::backdrop { background: color-mix(in srgb, var(--ink) 28%, transparent); }

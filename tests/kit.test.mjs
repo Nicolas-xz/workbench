@@ -183,3 +183,136 @@ test('前沿有 1 条头条和至少 4 条别的，每条都有图、中文一�
     assert.equal(new Set([...got.lead, ...got.rest].map(o => o.领域)).size, 5, '有领域重复');
   }
 }));
+
+// 一张只有零件样式的空页，量真浏览器里排出来的结果。size 给了就换窗口大小再开
+async function withKit(fn) {
+  const srv = http.createServer((q, r) => {
+    const f = decodeURIComponent(new URL(q.url, 'http://x').pathname);
+    if (f === '/') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/web/kit.css"><body class="k-app" style="margin:0"></body>');
+    if (!['/web/kit.css', '/web/kit.js', '/web/figure.js', '/web/body-paths.js'].includes(f)) return r.writeHead(404).end();
+    r.writeHead(200, { 'content-type': f.endsWith('css') ? 'text/css' : 'text/javascript' }).end(read(f.slice(1)));
+  });
+  await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const { cdp, close } = await launchHeadlessBrowser('wb-kit-');
+  try {
+    await installReadOnlyFetchGuard(cdp, { expectedOrigin: base, allowedFontOrigins: new Set(), onBlocked: () => {} });
+    const run = async expression => {
+      const x = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      assert.ok(!x.exceptionDetails, x.exceptionDetails?.exception?.description);
+      return x.result.value;
+    };
+    const open = async (w, h = 800) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w < 821 });
+      await cdp.send('Page.navigate', { url: 'about:blank' });
+      for (let i = 0; i < 50 && !await run("location.href==='about:blank'"); i++) await sleep(100);
+      await cdp.send('Page.navigate', { url: base + '/' });
+      for (let i = 0; i < 50 && !await run(`location.href!=='about:blank' && document.styleSheets.length > 0 && !!document.body && innerWidth === ${w}`); i++) await sleep(100);
+    };
+    await fn(run, open);
+  } finally {
+    await close();
+    srv.close();
+  }
+}
+
+test('fitList 放不下时先藏做完的：给了 done 就听它的，每次量都重新问；不给照旧看勾选框', () => withKit(async (run, open) => {
+  await open(1440, 900);
+  const got = await run(`(async () => {
+    const k = await import('/web/kit.js');
+    const wait = () => new Promise(r => setTimeout(r, 150));
+    // boxes：前几行带打了勾的勾选框（null 是没有勾选框的行）；返回 show() 读现在露着哪几行
+    const make = (boxes, opt, height) => {
+      const rows = Array.from({ length: 6 }, (_, i) => k.checkRow({ label: '第 ' + (i + 1) + ' 件', done: boxes != null && i < boxes, onChange: boxes == null ? undefined : () => {} }));
+      const wrap = document.createElement('div'), box = k.fitList(rows, opt), more = box.querySelector('.k-more');
+      // 正好放 3 行加「还有 N 件」要多高（带勾选框的行高一些，各量各的）
+      const need = () => { const was = more.hidden; more.hidden = false; const f = more.parentElement.offsetHeight; more.hidden = was; return Math.max(...rows.map(r => r.offsetHeight)) * 3 + f; }; // 藏着的行量出来是 0
+      wrap.style.cssText = 'display:flex;flex-direction:column;width:320px;height:' + (height === 'fit' ? 'auto' : height);
+      wrap.append(box);
+      document.body.append(wrap);
+      if (height === 'fit') wrap.style.height = need() + 'px';
+      return { rows, wrap, more, need, show: () => ({ 露: rows.flatMap((r, i) => (r.hidden ? [] : [i])), 藏: rows.filter(r => r.hidden).length, 字: more.hidden ? null : more.textContent }) };
+    };
+    const out = {};
+    const flags = [true, true, true, false, false, false], asked = [];
+    const a = make(null, { done: (r, i) => { asked.push(a.rows[i] === r); return flags[i]; } }, 'fit');
+    await wait(); out.给done没勾选框 = a.show();
+    out.i是rows里的位置 = asked.length > 0 && asked.every(Boolean);
+    flags.reverse(); a.wrap.style.height = a.need() + 1 + 'px';
+    await wait(); out.done变了再量 = a.show();
+    const b = make(3, {}, 'fit'); await wait(); out.不给done前三勾了 = b.show();
+    const c = make(0, {}, 'fit'); await wait(); out.不给done都没勾 = c.show();
+    c.rows[0].click();
+    await wait(); out.打勾后不重量 = c.show();
+    c.wrap.style.height = c.need() + 1 + 'px';
+    await wait(); out.打勾后再量 = c.show();
+    const d = make(3, { done: (r, i) => i >= 3 }, 'fit'); await wait(); out.done盖过勾选框 = d.show();
+    const z = make(null, { done: (r, i) => i < 3 }, '0px'); await wait(); out.高度0 = z.show();
+    z.wrap.style.height = z.need() + 'px'; await wait(); out.高度0变够 = z.show();
+    return out;
+  })()`);
+  const 后三 = { 露: [3, 4, 5], 藏: 3, 字: '还有 3 件' }, 前三 = { 露: [0, 1, 2], 藏: 3, 字: '还有 3 件' };
+  assert.deepEqual(got.给done没勾选框, 后三, '做完的（done 为真、没有勾选框）该先藏，露出没做的');
+  assert.equal(got.i是rows里的位置, true);
+  assert.deepEqual(got.done变了再量, 前三, '每次量都要重新问 done');
+  assert.deepEqual(got.不给done前三勾了, 后三, '不传 done：照旧看勾选框');
+  assert.deepEqual(got.不给done都没勾, 前三, '不传 done：都没做就从后往前藏');
+  assert.deepEqual(got.打勾后不重量, 前三, '打勾那一下行不许跳走');
+  assert.deepEqual(got.打勾后再量, { 露: [1, 2, 3], 藏: 3, 字: '还有 3 件' }, '下次重新量时，原地打的勾算数');
+  assert.deepEqual(got.done盖过勾选框, 前三, '给了 done 就以它为准');
+  assert.deepEqual(got.高度0, { 露: [0, 1, 2, 3, 4, 5], 藏: 0, 字: null }, '高度是 0 先不判');
+  assert.deepEqual(got.高度0变够, 后三);
+}));
+
+test('提示条再长也不出屏：放得下一行照旧，放不下折行，图标和「撤销」不挤不裁', () => withKit(async (run, open) => {
+  const texts = { 短句: '记上了', 六十个汉字: '提'.repeat(60), 八十个字符不带空格: 'https://example.test/' + 'a'.repeat(59) };
+  for (const w of [375, 390, 1440]) {
+    await open(w);
+    for (const [name, text] of Object.entries(texts)) for (const undo of [false, true]) {
+      const at = `${w} 宽 ${name}${undo ? ' 带撤销' : ''}：`;
+      const g = await run(`(async () => {
+        const k = await import('/web/kit.js');
+        let undone = 0;
+        k.toast(${JSON.stringify(text)}, ${undo} ? { undo: () => undone++ } : {});
+        await new Promise(r => setTimeout(r, 60));
+        const t = document.querySelector('.k-toast'), box = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(v => Math.round(v * 100) / 100); };
+        // 对照：同一条提示按改之前的写法排（不折行、不限宽）
+        const old = t.cloneNode(true);
+        old.style.cssText = 'white-space:nowrap;width:auto;max-width:none';
+        document.body.append(old);
+        const ref = { 条: box(old), 图标: box(old.querySelector('i')).slice(2), 按钮: old.querySelector('button') && box(old.querySelector('button')).slice(2) };
+        old.remove();
+        const r = t.getBoundingClientRect(), cs = getComputedStyle(t), rad = Math.min(parseFloat(cs.borderTopLeftRadius), r.width / 2, r.height / 2);
+        // 字的每一行四个角都得在圆角里面
+        const inside = (x, y) => { const cx = Math.max(r.left + rad, Math.min(r.right - rad, x)), cy = Math.max(r.top + rad, Math.min(r.bottom - rad, y)); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom && Math.hypot(x - cx, y - cy) <= rad + .5; };
+        const range = document.createRange(); range.selectNodeContents(t.querySelector('span'));
+        const lines = [...range.getClientRects()], tops = new Set(lines.map(l => Math.round(l.top)));
+        const btn = t.querySelector('button'), b = btn?.getBoundingClientRect();
+        const hit = btn && btn.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+        const 条 = box(t);
+        btn?.click(); // 点了就收起来，位置要先量
+        return { 条, 右: r.right, 屏宽: innerWidth, 条内: [t.scrollWidth, t.clientWidth], 页宽: document.documentElement.scrollWidth, 行数: tops.size, 圆角: rad, 高: r.height,
+          字在圆角里: lines.every(l => inside(l.left, l.top) && inside(l.right, l.top) && inside(l.left, l.bottom) && inside(l.right, l.bottom)),
+          图标: box(t.querySelector('i')).slice(2), 按钮: btn && box(btn).slice(2), 按钮右: b?.right, 按钮左: b?.left, 点得到: hit, undone, ref };
+      })()`);
+      assert.ok(g.条[0] >= 16 - .5 && g.右 <= g.屏宽 - 16 + .5, `${at}左右各留 16：左 ${g.条[0]} 右 ${g.右} 屏宽 ${g.屏宽}`);
+      assert.ok(g.条内[0] <= g.条内[1], `${at}条里的内容撑出去了 ${g.条内}`);
+      assert.ok(g.页宽 <= g.屏宽, `${at}页面被撑宽 ${g.页宽}`);
+      assert.equal(g.字在圆角里, true, `${at}圆角把字切了`);
+      assert.deepEqual(g.图标, g.ref.图标, `${at}图标被挤扁`);
+      if (g.ref.条[2] <= g.屏宽 - 32) {
+        assert.deepEqual(g.条, g.ref.条, `${at}放得下时位置大小要和改之前一样`);
+        assert.equal(g.行数, 1, at);
+        assert.ok(g.圆角 >= g.高 / 2 - .01, `${at}一行时还得是胶囊 ${g.圆角} ${g.高}`);
+      } else assert.ok(g.行数 > 1, `${at}放不下该折行`);
+      if (name === '短句') assert.ok(g.ref.条[2] <= g.屏宽 - 32, `${at}短句应当放得下`);
+      else if (w < 400) assert.ok(g.行数 > 1, `${at}这么长在手机上该折行`);
+      if (undo) {
+        assert.deepEqual(g.按钮, g.ref.按钮, `${at}撤销按钮被挤扁`);
+        assert.ok(g.按钮左 >= 0 && g.按钮右 <= g.屏宽, `${at}撤销按钮出屏 ${g.按钮左} ${g.按钮右}`);
+        assert.equal(g.点得到, true, `${at}撤销按钮点不到`);
+        assert.equal(g.undone, 1, `${at}点了撤销没反应`);
+      }
+    }
+  }
+}));
