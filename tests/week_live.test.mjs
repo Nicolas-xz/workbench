@@ -1057,4 +1057,119 @@ test('周计划接真数据',async t=>{
      if(size[0]>820)assert.ok(narrow.some(x=>x.cut&&x.name==='称体重记下来')&&narrow.some(x=>!x.cut),size.join()+' 两种都量到了');
    }
  });
+
+ await t.test('很长的标题：过期卡每条两行、放不下写还有几件，整页不往下滑，还有不竖排',async()=>{
+   const WIDE=[[1440,900],[1366,768],[1280,800],[1180,800],[1024,768],[900,800],[860,800]];
+   const long=i=>`【单盆单午·3-0${i%9} 阳台课】盆栽养护记录整理 浇水 第二轮前半（第 1 格：从头回想 18 种常见病虫害、打蔫和烂根，每个样子用自己的话说一句，75 分钟，进养护专聊）第 ${i} 盆`;
+   // n 件过期：摊在本周前几天和今天上午；下一件 16:05 开始，离 14:30 正好 1 小时 35 分
+   const rows=n=>{
+     const out={0:[['16:05','17:30',long(90),'flex']]};
+     for(let i=0;i<n;i++)(out[-(i%3)]??=[]).push([String(8+(i>>2)).padStart(2,'0')+':'+['00','15','30','45'][i%4],String(9+(i>>2)).padStart(2,'0')+':00',long(i),'flex']);
+     return out;
+   };
+   const SEE=`(()=>{const lines=n=>{const r=document.createRange();r.selectNodeContents(n);return new Set([...r.getClientRects()].filter(x=>x.width>1).map(x=>Math.round(x.top))).size};
+     const card=document.querySelector('.pg-week .backlog'),cb=card.getBoundingClientRect(),entries=[...card.querySelectorAll('.entry')].filter(e=>e.checkVisibility());
+     return {scroll:document.scrollingElement.scrollHeight-innerHeight,
+       over:[...document.querySelectorAll('.pg-week .side>.k-card')].map(c=>c.scrollHeight-c.clientHeight),
+       out:entries.filter(e=>{const b=e.getBoundingClientRect();return b.bottom>cb.bottom+.5||b.height<44}).length,
+       shown:entries.length,
+       tall:entries.map(e=>{const n=e.querySelector('.name');return Math.round(n.getBoundingClientRect().height/parseFloat(getComputedStyle(n).lineHeight))}).filter(k=>k>2),
+       font:[...new Set(entries.map(e=>getComputedStyle(e.querySelector('.name')).fontSize))],
+       full:entries.every(e=>e.title===e.querySelector('.name').textContent&&e.getAttribute('aria-label').includes(e.title)),
+       more:card.querySelector('.more')?.textContent??'',
+       wrapped:[...document.querySelectorAll('.pg-week .live .remaining')].filter(e=>e.checkVisibility()).flatMap(e=>[...e.childNodes].filter(n=>n.nodeType===3||n.checkVisibility()).filter(n=>lines(n)>1).map(n=>n.textContent))}})()`;
+   for(const n of [0,1,3,12]){
+     plan(rows(n));
+     for(const size of [...WIDE,[1440,1400]]){
+       await go(size);
+       const see=await ev(SEE),at=size.join()+' 过期 '+n+' '+J(see);
+       assert.match(await text('.backlog'),new RegExp('过期未勾 '+n),at);
+       assert.ok(see.scroll<=2&&see.over.every(k=>k<=1)&&!see.out,at);
+       assert.deepEqual([see.tall,see.wrapped],[[],[]],at);
+       assert.ok(await ev('[...document.querySelectorAll(".pg-week .wide .live .remaining")].some(e=>e.checkVisibility())'),'主卡的时间还在：'+at);
+       assert.ok(see.full&&(!n||see.font.join()==='14px'),at);
+       assert.equal(see.more,n>see.shown?'还有 '+(n-see.shown)+' 件':'',at);
+       assert.ok(see.shown>=Math.min(n,1),'至少放一条：'+at);
+       if(size[1]>=1400)assert.ok(see.shown>=Math.min(n,6),'高屏多放几条：'+at);
+     }
+   }
+   plan(rows(12));
+   await go([1280,800]);
+   await click('.pg-week .backlog .more');
+   assert.equal(await count('dialog.pg-week .entry'),12);
+   assert.ok((await box()).includes(long(11)),'明细里看得到全名');
+   // 窗口缩矮又放高：条数跟着变，「还有几件」跟着对
+   await key('Escape');await until('!document.querySelector("dialog.pg-week")');
+   for(const h of [1400,768,1400]){
+     await cdp.send('Emulation.setDeviceMetricsOverride',{width:1280,height:h,deviceScaleFactor:1,mobile:false});await rest(300);
+     const see=await ev(SEE);
+     assert.equal(see.shown+ +(see.more.match(/\d+/)?.[0]??0),12,h+' '+J(see));
+     assert.ok(see.scroll<=2,h+' '+J(see));
+   }
+ });
+
+ // 过期卡的焦点和条数：n 件过期摊在本周前几天和今天上午，下一件 16:05
+ const PILE=i=>`【单盆单午·3-0${i%9} 阳台课】盆栽养护记录整理 浇水 第二轮前半（第 1 格：从头回想 18 种常见病虫害和烂根）第 ${i} 盆`;
+ const pile=n=>{const out={0:[['16:05','17:30',PILE(90),'flex']]};for(let i=0;i<n;i++)(out[-(i%3)]??=[]).push([String(8+(i>>2)).padStart(2,'0')+':'+['00','15','30','45'][i%4],String(9+(i>>2)).padStart(2,'0')+':00',PILE(i),'flex']);return out};
+ const tall=async h=>{await cdp.send('Emulation.setDeviceMetricsOverride',{width:1280,height:h,deviceScaleFactor:1,mobile:false});await rest(300)};
+ const SHOWN='[...document.querySelectorAll(".pg-week .backlog .entry")].filter(e=>e.checkVisibility()).length';
+ const OVER='[...document.querySelectorAll(".pg-week .side,.pg-week .side>.k-card")].map(c=>c.scrollHeight-c.clientHeight)';
+ const AT='(()=>{const a=document.activeElement,l=[...document.querySelectorAll(".pg-week .backlog .entry")];return a.matches(".backlog .more")?"还有":l.includes(a)?"第"+(l.indexOf(a)+1)+"条":a.matches(".day")?"日头":a.tagName})()';
+ const minute=async()=>{await ev('document.querySelector(".pg-week .backlog").dataset.old=1;__at+=6e4');await until('!document.querySelector(".pg-week .backlog").dataset.old')};
+
+ await t.test('过期卡：高屏放得多、矮屏放得少，右栏和上面那张卡都不溢出；一条都放不下写「看这 N 件」',async()=>{
+   plan(pile(12));
+   await go([1280,800]);
+   const seen=[];
+   for(const h of [1400,768,1400]){
+     await tall(h);
+     seen.push(await ev(SHOWN));
+     assert.ok((await ev(OVER)).every(k=>k<=1),h+' '+await ev(OVER));
+   }
+   assert.ok(seen[0]>seen[1]&&seen[2]===seen[0],J(seen));
+   plan(pile(3));
+   await go([1280,600]);
+   assert.equal(await ev(SHOWN),0);
+   assert.equal(await text('.backlog .more'),'看这 3 件');
+ });
+
+ await t.test('焦点停在「还有」上：过一分钟、改高度、按钮收起都不掉；被收起的那条转到「还有」；别处的焦点不抢',async()=>{
+   plan(pile(3));
+   await go([1280,800]);
+   await ev('document.querySelector(".pg-week .backlog .more").focus()');
+   await minute();assert.equal(await ev(AT),'还有','过一分钟');
+   await tall(801);assert.equal(await ev(AT),'还有','改 1px');
+   await tall(1400);assert.equal(await ev(AT),'第3条','按钮收起落到最后一条');
+   await tall(800);assert.equal(await ev(AT),'还有','正停着的那条被收起');
+   await ev('document.querySelector(".pg-week .day").focus()');
+   await tall(801);await tall(1400);await minute();
+   assert.equal(await ev(AT),'日头');
+   // 按钮是在重画时收起的：别处勾掉了两件
+   await tall(800);
+   await ev('document.querySelector(".pg-week .backlog .more").focus()');
+   for(const k in days)days[k].rows=days[k].rows.filter(x=>x[2]!==PILE(1)&&x[2]!==PILE(2));
+   for(const s of r.streams)s.write('data: {"kind":"schedule"}\n\n');
+   await until(SHOWN+'===1');
+   assert.equal(await ev(AT),'第1条','重画时按钮收起');
+   // 重画后原来那条排到放不下的位置：多出几件更早的
+   plan(pile(12));
+   await go([1280,800]);
+   const n=await ev(SHOWN);
+   await ev('[...document.querySelectorAll(".pg-week .backlog .entry")]['+(n-1)+'].focus()');
+   days[2].rows.push(['07:00','07:30',PILE(50),'flex'],['07:30','08:00',PILE(51),'flex']);
+   for(const s of r.streams)s.write('data: {"kind":"schedule"}\n\n');
+   await until('/过期未勾 14/.test(document.querySelector(".pg-week .backlog").innerText)');
+   assert.equal(await ev(AT),'还有','重画后被挤出去');
+ });
+
+ await t.test('主卡：看得见的「还有」和时间在同一行',async()=>{
+   // 两件撞在同一时间，主卡只有半列宽
+   plan({0:[['16:05','18:30','写周报','flex'],['16:05','18:30','整理照片','flex']]});
+   let both=0;
+   for(const size of [[1440,900],[1366,768],[1280,800],[1180,800],[1024,768],[900,800],[860,800]])for(const hour of [14.5,8]){
+     await go(size,{hour});
+     const bad=await ev(`[...document.querySelectorAll('.pg-week .wide .live .remaining')].filter(e=>e.checkVisibility()).flatMap(e=>{const k=[...e.childNodes].filter(n=>n.nodeType===3?n.textContent.trim():n.checkVisibility()).map(n=>{const r=document.createRange();r.selectNodeContents(n);const c=[...r.getClientRects()].filter(x=>x.width>1);return {t:n.textContent,lines:new Set(c.map(x=>Math.round(x.top))).size,top:Math.min(...c.map(x=>x.top)),bottom:Math.max(...c.map(x=>x.bottom))}});window.__both=k.length>1;return k.filter((x,i)=>x.lines>1||i&&(x.top>=k[0].bottom-1)).map(x=>x.t)})`);
+     assert.deepEqual(bad,[],size.join()+' '+hour);
+   }
+ });
 });

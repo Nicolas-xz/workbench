@@ -347,8 +347,12 @@ export async function render(host,alive,query=new URLSearchParams()){
  const place0=a=>{const kind=a.classList[0];return {kind,item:a.item,label:a.getAttribute('aria-label'),nth:[...root.querySelectorAll('.'+kind)].indexOf(a)}}
  function find(p){
    if(!p?.kind)return null
-   const list=[...root.querySelectorAll('.'+p.kind)].filter(b=>!b.disabled)
-   return p.item?list.find(b=>same(b.item,p.item)):list.find(b=>b.getAttribute('aria-label')===p.label)||list[p.nth]
+   const list=[...root.querySelectorAll('.'+p.kind)].filter(b=>!b.disabled&&!b.hidden)
+   const hit=p.item?list.find(b=>same(b.item,p.item)):list.find(b=>b.getAttribute('aria-label')===p.label)||list[p.nth]
+   // 过期卡重画后条数变了：被挤出去的转到「还有」，「还有」收起了落到最后一条
+   if(!hit&&p.kind==='entry')return root.querySelector('.backlog .more:not([hidden])')
+   if(!hit&&p.kind==='more')return [...root.querySelectorAll('.backlog .entry')].at(-1)
+   return hit
  }
  const refocus=(p,ring)=>(find(p)||root.querySelectorAll('.day')[sel])?.focus({preventScroll:true,focusVisible:ring})
  function modal(title,...kids){
@@ -669,6 +673,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    const when=(x.d.date<monday(today)?'上':'')+wd(x.d.date)
    const node=btn('entry wks-'+(compact.matches?'mschip':'spill')+(late.includes(x)?' missed':''),x.title+'，'+when+' '+range(x)+(x.done?'，已完成':late.includes(x)?'，过期没勾':''),()=>edit(x),!late.includes(x)&&icon(x.done?'check':cats[x.cat][1]),el('name',x.title),el('sub',when+' '+(x.row[0]?hm(x.start):'时间待定')))
    node.item=x
+   node.title=x.title
    return node
  }
  function brief(day){
@@ -739,7 +744,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    return el('side',el('k-card energy',el('heading','这周用时',btn('usage link','明细',()=>stats(),'明细',icon('go'))),
      hourDial(items,filter,log),
      el('legend','按类别筛选',el('sub','完成 / 计划')),filters()),
-     el('k-card backlog',el('heading',btn('late',lateCount(),overdue),btn('link','查看过期安排',overdue,icon('go'))),late.length?late.slice(0,2).map(row):el('sub',noLate()),strays()))
+     el('k-card backlog',el('heading',btn('late',lateCount(),overdue),btn('link','查看过期安排',overdue,icon('go'))),late.length?[late.map(row),btn('more link','',overdue)]:el('sub',noLate()),strays()))
  }
  const from=420,to=1200
  function drag(ev,track,i,x){
@@ -802,7 +807,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    const text=el('eventText',
      main&&el('liveHead',next?'下一件':'现在 '+hm(now),el('remain',range(x))),
      el('title',x.done&&icon('check'),h('span',{},x.short)),
-     main?el('remaining',next?'还有':'还剩',el('countdown',next?span(x.start-t):countdown()),el('shortTime',span(next?x.start-t:x.end-t))):el('time',mobile?(x.row[1]?'至 '+hm(x.end):''):wide?range(x):hm(x.start),icon(cats[x.cat][1])),
+     main?el('remaining',h('span',{class:'lead'},next?'还有':'还剩'),el('countdown',next?span(x.start-t):countdown()),el('shortTime',span(next?x.start-t:x.end-t))):el('time',mobile?(x.row[1]?'至 '+hm(x.end):''):wide?range(x):hm(x.start),icon(cats[x.cat][1])),
       over&&!main&&el('until','续到 '+hm(x.end)))
    // 名字放在看不见的一句里：格子上的字会按大小删短、倒计时每秒变，都不念；短标题不是全名里的字时先念短标题
    text.setAttribute('aria-hidden','true')
@@ -903,6 +908,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    root.classList.toggle('offlineMode',!!week&&(error||logError))
    if(!ticking){const top=pageTop();topNode.replaceWith(top);topNode=top}
    bodyNode.replaceWith(body);bodyNode=body
+   fitLate() // 找回焦点以前就定好放几条
    if(keep&&!root.contains(document.activeElement))refocus(keep,ring)
    requestAnimationFrame(fit)
    document.fonts.ready.then(fit)
@@ -936,7 +942,22 @@ export async function render(host,alive,query=new URLSearchParams()){
      node.classList.toggle('slim',node.offsetHeight<24)
    }
  }
+ // 过期卡放几条看剩下的高度：从多往少收，不挤上面那张卡、自己不出框为止，剩下的写「还有 N 件」
+ function fitLate(){
+   const card=root.querySelector('.backlog'),more=card?.querySelector('.more')
+   if(!more)return
+   const rows=[...card.querySelectorAll('.entry')],was=document.activeElement,held=rows.indexOf(was),onMore=more===was
+   const ring=(onMore||held>=0)&&was.matches(':focus-visible')
+   const boxes=[card.previousElementSibling,card.parentElement]
+   const show=n=>{rows.forEach((r,i)=>r.hidden=i>=n);more.hidden=n===rows.length;more.textContent=more.hidden?'':n?'还有 '+(rows.length-n)+' 件':'看这 '+rows.length+' 件'}
+   let n=rows.length
+   show(n)
+   while(n&&boxes.some(b=>b.scrollHeight>b.clientHeight+1))show(--n)
+   // 上面试放时会把停着焦点的按钮藏一下，浏览器就把焦点摘了：放回去；收起的落到最后一条
+   if(held>=n||onMore)(more.hidden?rows.at(-1):more).focus({preventScroll:true,focusVisible:ring})
+ }
  function fit(){
+   fitLate()
    root.querySelectorAll('.weekTrack').forEach(spread)
    for(const node of root.querySelectorAll('.event')){
      const title=node.querySelector('.title'),name=title.querySelector('span'),until=node.querySelector('.until'),time=node.querySelector('.time'),head=node.querySelector('.liveHead')
@@ -951,16 +972,21 @@ export async function render(host,alive,query=new URLSearchParams()){
      node.classList.toggle('short',room<72||width<138||title.textContent.length>=32&&room<120)
      node.classList.toggle('tiny',room<25)
      if(head){
-       const small=room<72||width<138,whole=()=>fits()&&text.scrollWidth<=text.clientWidth+1
-       node.classList.remove('bare')
+       const whole=()=>fits()&&text.scrollWidth<=text.clientWidth+1
+       node.classList.remove('bare','narrow')
+       // 时间不折行：放不下先收「还有」，再放不下换成小字那份时间
+       const left=node.querySelector('.remaining'),lead=left.querySelector('.lead')
+       const spills=()=>left.checkVisibility()&&left.scrollWidth>left.clientWidth+1
+       const squeeze=()=>{lead.hidden=false;if(spills())lead.hidden=true;if(spills())node.classList.add('narrow')}
        if(node.matches('.upcoming')&&width>=150&&room>=46&&room<94){node.classList.add('short');head.hidden=false}
        else{
          head.hidden=(room<94&&node.closest('.night')===null)||width<150||node.classList.contains('short')
          if(text.scrollHeight>room-4)head.hidden=true
          if(text.scrollHeight>room-4)node.classList.add('short')
        }
+       squeeze()
        // 小块放不下就只留标题；大块先让长标题少几个字
-       if(!whole()&&(small||!trim(name,full,whole))){node.classList.add('bare');trim(name,full,whole)}
+       if(!whole()&&(width<138||room<34||!trim(name,full,whole,4))){node.classList.add('bare');trim(name,full,whole)}
        continue
      }
      time.hidden=!mobile&&(room<43||width<51)
