@@ -76,7 +76,7 @@ test('改 --accent 一个值，按钮、选中项、图表一起变', async () =
     };
     await cdp.send('Page.navigate', { url: base + '/' });
     for (let i = 0; i < 50 && !await run('document.styleSheets.length > 0 && !!document.body'); i++) await sleep(100);
-    const [a, b, chart] = await run(`(async () => {
+    const got = await run(`(async () => {
       const k = await import('/web/kit.js');
       const nav = k.sideNav({ groups: [[{ id: 'a', label: '甲', icon: 'home' }, { id: 'b', label: '乙', icon: 'plan' }]], active: 'a' });
       document.body.append(k.button({ label: '好', kind: 'primary' }), nav,
@@ -87,14 +87,17 @@ test('改 --accent 一个值，按钮、选中项、图表一起变', async () =
       const chart = { 没达标: getComputedStyle(bars[0].querySelector('.k-bar-f')).backgroundImage, 达标: getComputedStyle(bars[1].querySelector('.k-bar-f')).backgroundImage, 过去有斜纹: !!bars[0].querySelector('.k-bar-gap:not([hidden])'), 本周剩余: q('.k-bar.on .k-bar-gap:not([hidden])') && q('.k-short').textContent, 名: bars[1].getAttribute('aria-label') };
       document.body.style.setProperty('--accent', 'rgb(1, 2, 200)');
       await new Promise(r => setTimeout(r, 500));
-      return [a, all(), chart];
+      const alerts = [k.alertBar({ state: 'ok' }).textContent, k.alertBar({ state: 'unread' }).textContent, k.alertBar({ state: 'ok', text: '自定义平安' }).textContent, k.alertBar({ state: 'unread', text: '自定义未读' }).textContent];
+      return [a, all(), chart, alerts];
     })()`);
+    const [a, b, chart, alerts] = got;
     for (const k of Object.keys(a)) assert.notEqual(a[k], b[k], k + ' 没跟着变');
     assert.notEqual(chart.达标, chart.没达标, '达标和没达标的柱子分不开');
     assert.equal(chart.过去有斜纹, false);
     assert.equal(chart.本周剩余, '还差 1.1 小时');
     assert.match(chart.名, /达标/);
     assert.equal(b.按钮, 'rgb(1, 2, 200)');
+    assert.deepEqual(alerts, ['没有警报', '状态读不到', '自定义平安', '自定义未读']);
     assert.deepEqual(blocked, []);
   } finally {
     await close();

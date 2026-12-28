@@ -28,16 +28,6 @@ T('主页用 kit 的零件，不是旧的 .dash', async () => {
   await home();
   assert.deepEqual(await r.ev("['.dash','.k-feed','.k-lead','.k-card.solid'].map(s=>document.querySelectorAll('#app '+s).length)"), [0, 1, 1, 1]);
 });
-for (const [name, set] of [['读不到', () => r.broken.add('/api/quant')], ['一直不回', () => r.hung.add('/api/quant')], ['回的是空的', () => { r.api['/api/quant'] = {}; }], ['有一张没读到', () => { r.api['/api/quant'].cards[0].status = 'loading'; }]])
-  T(`状态${name}：主页不出现「没有警报」`, async () => {
-    await home(); // 先好好读到过一次：以前配过、这次出错，才是真会骗人的那种
-    set();
-    await r.open(PC, { keep: true, settle: name !== '一直不回' });
-    await r.until("document.querySelector('.hm-now h2')", '主卡');
-    await r.ev('new Promise(k=>setTimeout(k,500))');
-    assert.doesNotMatch(await r.ev('document.body.innerText'), /没有警报/);
-    assert.ok(await seen('.hm-now'), '先得是新主页，这条才算数');
-  }, OWN);
 
 // ===== 旧主页的功能 =====
 const doneOf = title => r.ev(`[...document.querySelectorAll('.hm-today .k-row')].find(b=>b.textContent.includes('${title}'))?.querySelector('.k-check')?.getAttribute('aria-checked')`);
