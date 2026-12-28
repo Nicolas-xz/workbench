@@ -902,7 +902,7 @@ export async function gymPage(host, here, train) {
   }
   const begin = async () => { if (S.lost) S.lost = null; location.hash = '#/gym/train'; };
   function idleHero() {
-    const n = N(), all = list(), o = X(S.sel) || all.find(q => !off(q)) || all[0], x = o.x, w = halt(o), k = count(), out = gone().reduce((m, g) => m + got(g.x).length, 0), at = startAt(), now = forToday();
+    const n = N(), all = list(), o = X(S.sel) || X(s?.cur) || all.find(q => !off(q)) || all[0], x = o.x, w = halt(o), k = count(), out = gone().reduce((m, g) => m + got(g.x).length, 0), at = startAt(), now = forToday();
     if (!X(S.sel) && all.every(q => injury(q.x).why)) return restHero(true);
     return hero('idle', h('div', { class: 'gp-pic' }, draws(x, x.zh)),
       h('div', { class: 'gy-head' }, h('p', null, k ? h('span', { class: 'gy-said' }, [`已记 ${k} 组，`, out > 0 && `含换下来的 ${out} 组，`, `还剩 ${left()} 组`].map(t => t && h('span', null, t))) : `${now ? '今天' : `下一次，${md(n.day)}`}${at ? ' ' + at : ''}${n.minutes ? `，约 ${n.minutes} 分钟` : ''}`, n.deload && tag({ text: '减量周' })), h('h2', null, title()), coachLine()),

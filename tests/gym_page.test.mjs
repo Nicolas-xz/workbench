@@ -863,3 +863,27 @@ it('哪里疼：人体图在那几处打叉，前后都标；好了就没了', a
   await until(`!document.querySelector('.gp-body .gy-hurt[data-at=knee]')`, '膝盖的叉没了');
   assert.equal(await marks(), 'lower_back');
 });
+
+it('主卡停在第一个没做完的动作上：和训练页一致，点别的听用户的，全做完照旧', async () => {
+  const show = () => ev(`(h=>({name:h.querySelector('.gy-now h3')?.textContent,big:h.querySelector('.gy-now .gy-big')?.textContent,pic:h.querySelector('.gp-pic img')?.getAttribute('src'),cur:h.querySelector('.gy-reel [aria-current="true"]')?.dataset.f}))(document.querySelector('.gy-hero'))`);
+  // 前面的动作做完了，停在第一个没做完的动作上
+  await page('A', { tweak: part });
+  assert.deepEqual(await show(), { name: '坐姿划船', big: '35kg', pic: '/img/ex/seated_cable_row.svg', cur: 'seated_cable_row' });
+  await has('接着练', HERO);
+  // 和训练页打开的动作一样
+  await tap('接着练', HERO);
+  await until(`document.querySelector('.gy-hero.lift')`, '进训练页');
+  assert.equal(await ev(`document.querySelector('.gy-reel [aria-current="true"]')?.dataset.f`), 'seated_cable_row');
+  // 回到健身页，自己点第一个动作就听用户的
+  await page('A', { tweak: part });
+  await ev(`document.querySelector('.gy-reel [data-f="lat_pulldown"]').click()`);
+  await until(`document.querySelector('.gy-now h3')?.textContent==='高位下拉'`, '听用户点的');
+  assert.deepEqual(await show(), { name: '高位下拉', big: '40kg', pic: '/img/ex/lat_pulldown.svg', cur: 'lat_pulldown' });
+  // 全做完：照现有的做完状态（停在第一个没停练的动作上，按钮还是接着练）
+  await page('A', { tweak: x => {
+    const logged = x.next.pairs.flatMap(p => [p.a, p.b].filter(Boolean)).flatMap(m => Array.from({ length: m.sets }, (_, i) => ({ exercise_id: m.id, set_no: i + 1, weight: m.weight || 0, reps: m.rep_high || 10, pain: false })));
+    x.next.open = { n: logged.length, logged };
+  } });
+  assert.equal((await show()).cur, 'lat_pulldown');
+  await has('还剩 0 组', HERO);
+});
