@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from workbench.config import Config
@@ -79,3 +79,21 @@ def test_bad_time_rows_are_skipped_not_500(tmp_path):
     f.write_text(json.dumps({"updated": "2026-11-23T06:00:00+01:00", "days": {"2026-11-23": {"rows": rows}}}), encoding="utf-8")
     v = today_view(make_cfg(tmp_path, schedule=f), D)
     assert [r[2] for r in v["rows"]] == ["好的"] and v["next"][2] == "好的"
+
+
+def test_week_can_give_a_few_more_days_only_when_asked(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from workbench import api
+    monkeypatch.setattr(api, "load_config", lambda: make_cfg(tmp_path))
+    c, today = TestClient(api.app), date.today()
+
+    def got(q=""):
+        return [d["date"] for d in c.get("/api/week" + q).json()["days"]]
+    span = lambda a, b: [(today + timedelta(days=i)).isoformat() for i in range(a, b)]
+    assert got() == span(0, 7)  # 主页照旧
+    assert got("?back=6") == span(-6, 7)
+    assert got("?back=6&more=1") == span(-6, 8)
+    last = c.get("/api/week?more=1").json()["days"][-1]
+    assert last["rows"] == [] and last["source"] is None  # 没排就是没排，不替主人建
+    assert c.get("/api/week?more=8").status_code == c.get("/api/week?more=-1").status_code == 422

@@ -1,6 +1,7 @@
 import { h, icon, num, cells, card, button, iconButton, tag, topBar, dial, sparkline, bodyMap, progressList, sheet, tip, emptyState } from './kit.js';
 import { every, live, onLeave, foldButton } from './app.js';
 import { getJson, postJson } from './ui.js';
+import { LATER, cups, madeUp, makeUp, owed, send, tap } from './water.js';
 import { muscleShort, muscleName } from './muscles.js';
 import { pull, swapsById, kgOk, blank, fill, allSets, unsaved } from './gym-logic.js';
 import { today, load, keep, drop, put, settled, store, setLive, claim, release, waitClaim, elsewhere, late, flush, pickedKind, started, pickDay } from './gym-store.js';
@@ -27,7 +28,7 @@ let turn = 0;
 let missed = null; // 隔天按的「做完这组」：重排以后没记上的那一组 { x, w, r, day }。画出训练页才清；又过了一天就不提了
 let pause = null; // 组间休息 { end, total }：放在外面，重画、重读都不断
 let ac = null; // 提示音
-// 点了「哪里疼」还没存上的部位 { region, zh, day：哪天点的, bad：没存上, saved：存上了还没读回来 }：先停着，换页、刷新都不丢
+// 点了「哪里疼」还没存上的部位 { region, zh, day：哪天点的, at：几时点的, bad：没存上, saved：存上了还没读回来 }：先停着，换页、刷新都不丢
 const HURT = 'workbench-hurt', hurting = new Map();
 try { for (const p of JSON.parse(localStorage.getItem(HURT)) || []) if (HURTS[p.region]) hurting.set(p.region, { ...p, bad: !p.saved }); } catch { /* 坏了就当没有 */ }
 const keepHurt = () => { try { if (hurting.size) localStorage.setItem(HURT, JSON.stringify([...hurting.values()])); else localStorage.removeItem(HURT); } catch { /* 存不下就只留在内存里 */ } };
@@ -88,8 +89,9 @@ export async function gymPage(host, here, train) {
   // late：过零点还在练，教练叫停的是新的这一天，动作还是零点前那份
   const onDay = () => N().late?.day || N().day;
   const restToday = () => injury().acute || (coached().mode !== 'train' && onDay() === today());
-  // 今天练完了又选一天，后端会把它排到下一个要练的日子；是自己选的、又没被叫停，就是今天练
-  const forToday = () => onDay() === today() || (!!pickedKind() && pickedKind() === N().kind && !halted());
+  const forToday = () => onDay() === today(); // 自己选的那天，后端也记在今天
+  // 同一天练了（要练）几节，拆成一节一格，先练完的在前
+  const each = d => [...(d.before || []).map(b => ({ ...b, day: d.day, state: 'done' })), d];
   const weekDays = () => (N().week?.days || []).map(w => {
     const { mode } = w, now = w.day === today(); // 后面几天教练叫休息的，state 还是 planned，看 mode；练完和没排的不带 mode
     const state = w.state === 'done' ? 'done' : now && injury().acute ? 'stopped' : w.state !== 'planned' ? w.state : mode === 'rest' ? (now ? 'stopped' : 'rest') : mode === 'cardio' ? 'cardio' : mode !== 'train' ? '' : w.muscles?.length === 0 ? 'none' : 'planned';
@@ -207,7 +209,8 @@ export async function gymPage(host, here, train) {
     if (brief) return ks.length > 0 && `${ks.length === Object.keys(LABEL).length ? '' : `${ks.length} 份`}暂时读不到新的，${at.length > 1 ? '最早' : ''}是 ${clockOf(ks.reduce((a, b) => (seenAt[b] < seenAt[a] ? b : a)))} 的`;
     return ks.length > 0 && `${ks.length === Object.keys(LABEL).length ? '' : ks.map(k => LABEL[k]).join('、')}暂时读不到最新的，先看上次读到的，${at.length === 1 ? at[0] : ks.map(k => `${LABEL[k]} ${clockOf(k)}`).join('、')}`;
   }
-  const paint = () => { const now = JSON.stringify([D, s, today(), [...stale], S.gate?.key, [...hurting.values()]]); if (now !== sig) draw(); };
+  const seal = () => JSON.stringify([D, s, today(), [...stale], S.gate?.key, [...hurting.values()], owed()]); // 画面照这些画：变了才重画
+  const paint = () => { if (seal() !== sig) draw(); };
 
   // ===== 写 =====
   async function call(url, body, method) {
@@ -241,7 +244,7 @@ export async function gymPage(host, here, train) {
       if (!quiet) toast(`${name}：没有回音，正在看存上没有`);
       r = await seek(look);
     }
-    done?.(!r.why);
+    done?.(!r.why, r.data);
     if (r.why) { if (!quiet && !r.unsure) failed.set(name, jobs); } else if (!(no <= failed.get(name))) failed.delete(name); // 失败以后再点的那次成了才算补上；早就排着的成了不算
     if (!alive()) return !r.why;
     if (r.why && !quiet) toast(`${name}：${r.why}`, { bad: true });
@@ -260,38 +263,39 @@ export async function gymPage(host, here, train) {
     return true;
   }
   const post = (name, url, body, text, o) => write(name, () => call(url, body), text, { key: name + JSON.stringify(body), ...o });
-  // 喝水记一次多一瓶，没回音的不能叫人瞎点：记着这一阵开头是多少、净存上几瓶，重读回来多出来的就是没回音的那几下
-  const W = { n: 0, lost: [] }, drunk = () => (dayAt('body') === today() && !stale.has('body') ? D.body?.rings?.water.value : null);
-  function tally() {
-    const now = drunk(), size = D.body?.part?.bottle_ml;
-    if (!W.lost.length || lined.size || !(seenAt.body >= W.at) || W.day !== today() || now == null || W.base == null || !size) return;
-    let more = Math.round((now - W.base) / size) - W.net;
-    for (const p of W.lost.splice(0)) if ((p.ok = more * p.dir > 0)) { more -= p.dir; p.good?.(); }
-    Object.assign(W, { base: now, net: 0 });
+  // 喝水记一次多一瓶：没回音的拿原来那个号再交，不看总数猜（别的设备也在记）。喝、撤各记一本：
+  // got 这一批点了也存上了的，几瓶合成一句；old 顺带补上的旧欠，另说一句，不算进这次的数，撤销也不动它；over 有一下点得太快；last 最后点的那瓶，存上了才有
+  const cupsOf = () => ({ at: -1e3, wait: 0, got: [], old: [], over: false, last: null }), taps = { 1: cupsOf(), '-1': cupsOf() }, OVER = '点得太快，多点的那下没算';
+  const unsip = n => `撤销了${cups(n)}`, takeBack = ps => () => ps.forEach(p => water(-1, unsip, p.day)); // 算在点的那天
+  function water(dir, text, on) {
+    const p = tap(dir, on), k = taps[dir], name = dir > 0 ? '记喝水' : '撤销喝水';
+    let mine;
+    k.last = null;
+    return write(name, async () => {
+      const old = [], why = await send(p, { slow: () => alive() && toast(`${name}：没有回音，正在看存上没有`), made: q => old.push(q) });
+      if (why !== true) return { why: [why || LATER, old.length && `之前欠的已${madeUp(old)}`].filter(Boolean).join('。'), unsure: !why };
+      k.got.push(k.last = p);
+      k.old.push(...old);
+      return {};
+    }, () => { // 这时排着的都存完了
+      mine = k.got.splice(0);
+      const t = mine.length && [text(mine.length), madeUp(k.old.splice(0)), k.over && OVER].filter(Boolean).join('。');
+      if (t) k.over = false;
+      return t;
+    }, { key: p.id, undo: () => dir > 0 && takeBack(mine) });
   }
-  function water(dir, text, { undo, good } = {}) {
-    const p = { dir, good };
-    if (!W.n++) Object.assign(W, { base: drunk(), day: today(), net: 0, lost: [] });
-    return write(dir > 0 ? '记喝水' : '撤销喝水', async () => {
-      const r = await call(`/api/body/water${dir > 0 ? '' : '/undo'}`);
-      W.at = Date.now();
-      if (r.slow) W.lost.push(p); else if (!r.why) { W.net += dir; good?.(); }
-      return r;
-    }, () => { tally(); return text(); }, { key: `喝水${jobs}`, undo, look: ['body', () => { tally(); return p.ok; }] }).finally(() => { W.n--; });
+  // 上次没有准话的接着交，交完自己会重读。没有欠着的返回 false
+  function owing() {
+    let t;
+    return owed().length > 0 && write('补记喝水', async () => ((t = await makeUp()) ? {} : { why: LATER }), () => t, { quiet: true });
   }
   // 喝一瓶、撤一瓶：隔开点的每下都算，前一下还在存就排着；600 毫秒内再点当手抖，不算，但说出来
-  const taps = {}, cups = n => (n > 2 ? ` ${n} 瓶` : `${n > 1 ? '两' : '一'}瓶`);
-  function pour(dir, text, undo) {
-    const k = taps[dir] ||= { at: -1e3, wait: 0, good: 0 }, now = performance.now(), fast = now - k.at < 600, over = '点得太快，多点的那下没算';
+  function pour(dir, text) {
+    const k = taps[dir], now = performance.now(), fast = now - k.at < 600;
     k.at = now;
-    if (fast) { if (k.wait) k.over = true; return toast(over, { undo: k.wait ? undefined : undo?.(1) }); }
-    if (++k.wait > 1) toast(`第 ${k.wait} 瓶也${undo ? '记' : '撤'}着，正在存`);
-    let n;
-    water(dir, () => { // 这时排着的都存完了，几瓶合成一句
-      const t = k.good && [text(n = k.good), k.over && over].filter(Boolean).join('。');
-      if (k.good) k.good = k.over = 0;
-      return t;
-    }, { good: () => { k.good++; }, undo: () => undo?.(n) }).then(() => { k.wait--; });
+    if (fast) { if (k.wait) k.over = true; return toast(OVER, { undo: !k.wait && dir > 0 && k.last ? takeBack([k.last]) : undefined }); }
+    if (++k.wait > 1) toast(`第 ${k.wait} 瓶也${dir > 0 ? '记' : '撤'}着，正在存`);
+    water(dir, text).then(() => { if (!--k.wait) k.over = false; }); // 一瓶都没存上，也别留到下一次说
   }
   // 存组。why = 没存上的原因
   const saveSets = (c, o) => async () => ({ why: await store(c, o) });
@@ -597,7 +601,7 @@ export async function gymPage(host, here, train) {
     if (!S.fin && !halted() && (count() || started())) return pop('换一天练', [h('p', null, '已经记了组：先保存这次，再换别的一天。'), h('div', { class: 'gy-row' }, button({ label: '去保存', kind: 'primary', onClick: endSheet }))]);
     const c = coached(), far = c.mode !== 'train' && c.edited && onDay() !== today(); // 叫停的是后面哪天：那天退不了，照实写，不给点了没用的
     pop('今天练哪一天', [far && h('div', { class: 'gy-line' }, h('p', null, `${stopText()}。`), button({ label: '问教练', small: true, onClick: coach.open })), h('p', { class: 'k-note' }, '只改今天，下次接着从你练的这天往后轮。'), h('div', { class: 'gy-opts' }, (N().days || []).filter(d => !far || d.kind !== N().kind).map(d => {
-      const own = c.mode !== 'train' && d.kind === N().kind, t = hits(own ? { name: d.name } : d), at = N().week.days.find(w => w.kind === d.kind && w.state === 'done'), on = !own && !S.fin && !!N().pairs.length && N().kind === d.kind && (train || forToday());
+      const own = c.mode !== 'train' && d.kind === N().kind, t = hits(own ? { name: d.name } : d), at = N().week.days.flatMap(each).find(w => w.kind === d.kind && w.state === 'done'), on = !own && !S.fin && !!N().pairs.length && N().kind === d.kind && (train || forToday());
       const what = own ? [c.edited ? `教练让${when()}${c.mode === 'cardio' ? `做有氧${c.cardio_min ? ` ${c.cardio_min} 分钟` : ''}` : '休息'}，选了照原计划练` : '动作都碰到疼的地方'] : d.items === 0 ? [d.minutes === 0 ? '休息' : d.minutes && `有氧 ${d.minutes} 分钟`] : [d.items && `${d.items} 个动作`, d.minutes && `约 ${d.minutes} 分钟`];
       return option({ pic: dayFigure(t.side, t.muscles, true), title: short(d.name), note: [...what, at && `这周${weekday(at.day)}练过`].filter(Boolean).join('，') || null, on, onClick: () => { shut(); if (on) return; if (own) resume(); else choose(d.kind, short(d.name)); } });
     }))], { src: 'next' });
@@ -656,25 +660,29 @@ export async function gymPage(host, here, train) {
   async function hurt(r) {
     const p = hurting.get(r.region) || { region: r.region, zh: r.zh };
     p.day = today();
+    p.at = r.at ?? Date.now(); // 再试还算头一次点的时候；新点的、「还疼」算现在
     delete p.bad;
     hurting.set(r.region, p);
     keepHurt();
     if (s) settle();
     draw();
-    await post(`停${r.zh}`, '/api/gym/coach/pain', { region: r.region }, () => (restToday() ? `${r.zh}先停着` : `${r.zh}先停着，今天碰到它的动作都跳过`), { undo: () => () => heal(r.region, '撤销', `${r.zh}不停了`), look: ['next', () => N().pains.some(q => q.region === r.region)], done: ok => { if (ok) { p.saved = true; coach.placed(); } else p.bad = true; } });
+    // 点了以后在别处标过好了的（healed）：后台没记，这边也不停了
+    await write(`停${r.zh}`, () => call('/api/gym/coach/pain', { region: r.region, ago: Date.now() - p.at }), d => (d?.healed ? `${r.zh}后来标过好了，没有再停` : restToday() ? `${r.zh}先停着` : `${r.zh}先停着，今天碰到它的动作都跳过`), { undo: d => !d?.healed && (() => heal(r.region, '撤销', `${r.zh}不停了`)), look: ['next', () => N().pains.some(q => q.region === r.region)], done: (ok, d) => {
+      if (!ok) p.bad = true; else if (d?.healed) { hurting.delete(r.region); keepHurt(); } else { p.saved = true; coach.placed(); }
+    } });
     if (alive()) draw();
   }
   const heal = (region, name, text) => post(name, '/api/gym/coach/heal', { region }, text, { look: ['next', () => !N().pains.some(q => q.region === region)], done: ok => ok && hurting.delete(region) && keepHurt() });
   // 不是今天（或过了零点还在练的这一节）点的：可能早好了，也可能在别的设备标过好了，不自己补存，先问
   const oldHurt = p => p.day !== today() && !(train && s && p.day === s.day);
   const hurtLine = () => [...hurting.values()].filter(p => p.bad).map(p => h('p', { class: 'gp-err', role: 'status' }, ...(oldHurt(p)
-    ? [`${p.day ? md(p.day) : '之前'}点的${p.zh}疼没存上，现在还疼吗？ `, plain('还疼', () => hurt(p), { name: `${p.zh}还疼` }), plain('好了', () => heal(p.region, `恢复${p.zh}`, `${p.zh}恢复了`), { name: `${p.zh}好了` })]
+    ? [`${p.day ? md(p.day) : '之前'}点的${p.zh}疼没存上，现在还疼吗？ `, plain('还疼', () => hurt({ region: p.region, zh: p.zh }), { name: `${p.zh}还疼` }), plain('好了', () => heal(p.region, `恢复${p.zh}`, `${p.zh}恢复了`), { name: `${p.zh}好了` })]
     : [`${p.zh}疼还没存上，碰到它的动作先不练 `, plain('再试一次', () => hurt(p), { name: `再存一次${p.zh}疼` })])));
   // 先停着的：练的时候连着两次痛的肌肉，和自己说过疼的部位；一处一处恢复，急性伤另算
   const stops = () => [...(N().stopped_muscles || []).map(m => ({ at: m, zh: muscleShort(m), why: '连续两次痛', url: '/api/gym/resume', body: { muscle: m } })), ...injury().sore.map(p => ({ at: p.region, zh: p.zh, why: '你说过疼', url: '/api/gym/coach/heal', body: { region: p.region } }))];
   const healed = o => (o.body.region ? heal(o.at, `恢复${o.zh}`, `${o.zh}恢复了`) : post(`恢复${o.zh}`, o.url, o.body, `${o.zh}恢复了`));
   const calm = () => post('恢复', '/api/gym/coach/heal', { region: 'acute' }, '急性伤恢复了');
-  const askCalm = () => pop('急性伤真的好了？', [h('p', null, '不疼、能正常动了再恢复。恢复以后，今天的训练会重新排上。'), h('div', { class: 'gy-row' }, button({ label: '好了，恢复', kind: 'primary', onClick: () => { shut(); calm(); } }), button({ label: '还没好', onClick: shut })), h('p', { class: 'k-note' }, MEDICAL)]);
+  const askCalm = () => pop('急性伤真的好了？', [h('p', null, '不疼、能正常动了再恢复。恢复以后，训练会重新排上。'), h('div', { class: 'gy-row' }, button({ label: '好了，恢复', kind: 'primary', onClick: () => { shut(); calm(); } }), button({ label: '还没好', onClick: shut })), h('p', { class: 'k-note' }, MEDICAL)]);
   const healSheet = () => pop('哪处好了', [h('div', { class: 'gy-opts' }, stops().map(o => option({ title: `${o.zh}好了`, note: o.why, onClick: () => { shut(); healed(o); } }))), h('p', { class: 'k-note' }, MEDICAL)]);
 
   // 结束：存上了才算练完；存的时候整页不能点，不然这时记的组会赶不上
@@ -841,7 +849,7 @@ export async function gymPage(host, here, train) {
     pop('今天吃喝多少', [facts([['热量', t.kcal && num(t.kcal), '千卡'], ['蛋白', t.protein_g && num(t.protein_g), '克'], ['喝水', t.water_ml && String(+(t.water_ml / 1000).toFixed(2)), 'L']].map(f => (f[1] ? f : [f[0], '没读到']))), h('h3', null, '为什么是这个数'), h('ul', { class: 'gy-why-list' }, [t.tdee && `一天大约消耗 ${num(t.tdee)} 千卡`, ...t.reasons.map(r => (restToday() ? r.replace(/^今天练，/, '日程里排了健身，') : r))].filter(Boolean).map(r => h('li', null, r)))], { src: 'body' });
   }
   function weekSheet() {
-    pop('这周', [facts([['练过', `${N().week.done} / ${N().week.n}`, '次']]), daily(weekDays().map(d => { const t = dayText(d); return [dayName(d.day), t.say, [t.note !== '还没练' && t.note, d.coached && '教练改过'].filter(Boolean).join('，')]; }))], { src: 'next' });
+    pop('这周', [facts([['练过', `${N().week.done} / ${N().week.n}`, '次']]), daily(weekDays().flatMap(each).map((d, i, all) => { const t = dayText(d); return [all[i - 1]?.day === d.day ? '加练' : dayName(d.day), t.say, [t.note !== '还没练' && t.note, d.coached && '教练改过'].filter(Boolean).join('，')]; }))], { src: 'next' });
   }
   function weightSheet() {
     const { goal: g, plan: p, status: st, lost, weights } = D.body, all = g && days(g.start_day, g.end_day), plan = day => g.start_kg + (p.mid - g.start_kg) * Math.min(1, Math.max(0, days(g.start_day, day) / all)), gap = v => (Math.abs(v) < .05 ? '正好在计划上' : `比计划${v < 0 ? '轻' : '重'} ${num(Math.abs(v), 1)} kg`);
@@ -882,7 +890,7 @@ export async function gymPage(host, here, train) {
     return h('p', { class: 'gy-big' }, String(x.weight), h('small', null, unit(x)));
   }
   // 几点练写在日程里：[开始, 结束, 文字, 类型]，读不到或没排就不写时间
-  const startAt = () => D.week?.days?.find(d => d.date === (forToday() ? today() : N().day))?.rows?.find(r => r[2].startsWith('健身'))?.[0];
+  const startAt = () => !N().week?.days.find(d => d.day === N().day)?.before && D.week?.days?.find(d => d.date === N().day)?.rows?.find(r => r[2].startsWith('健身'))?.[0];
   const unsavedLine = () => [s && (train ? S.bad : unsaved(s)) && h('p', { class: 'gp-err', role: 'status' }, '还没存上，先记在这台设备，连上就补存'), hurtLine()];
   const lostLine = () => S.lost && h('p', { class: 'gy-lost', role: 'status' }, `已换成今天的计划。刚才这一组还没记上：${S.lost.x.zh} ${S.lost.w} × ${S.lost.r}`);
   // brief：不练那天的主卡已经写了为什么，这里只留等他回应的
@@ -1002,7 +1010,7 @@ export async function gymPage(host, here, train) {
   }
   // hurtAll：今天的动作都碰到伤处，教练还没来得及叫停
   function restHero(hurtAll) {
-    const n = N(), w = n.week || EMPTY.week, c = coached(), { sore } = injury(), full = !n.day, bare = !full && !hurtAll && !halted(), none = full && !w.done, k = full ? 0 : count(), ms = [...new Set(w.days.filter(d => d.state === 'done').flatMap(d => seen(d).muscles))];
+    const n = N(), w = n.week || EMPTY.week, c = coached(), { sore } = injury(), full = !n.day, bare = !full && !hurtAll && !halted(), none = full && !w.done, k = full ? 0 : count(), ms = [...new Set(w.days.flatMap(each).filter(d => d.state === 'done').flatMap(d => seen(d).muscles))];
     const hurt = hurtAll || (!full && sore.length > 0 && changes().some(o => o.type === 'pause')), name = full ? (none ? '这周没有排健身' : '本周练完了') : hurtAll ? '今天先不练' : bare ? `${when()}没有要练的动作` : c.mode === 'cardio' ? `${when() === '今天' ? '' : when()}轻松有氧${c.cardio_min ? ` ${c.cardio_min} 分钟` : ''}` : `${when()}休息`;
     const at = stops().map(o => o.zh).join('、'), why = hurtAll ? `${title()}的动作都碰到${at || '疼的地方'}。换一天，或者歇一歇。` : c.why && c.why.replace(/。?$/, '。');
     const top = hurt && at ? `${at}疼，先停着` : none ? '日程里没有健身' : full ? '亮着的是这周练到的' : ms.length ? `亮着的这周练过，${when()}让它们缓一缓` : '';
@@ -1043,8 +1051,8 @@ export async function gymPage(host, here, train) {
     if (!D.next) return card({ title: '这周', className: 'gy-week', state: D.next === null ? 'error' : 'loading', message: '没读到' });
     const w = N().week, all = weekDays(), slim = d => ['休', '没读到'].includes(dayText(d).word);
     return card({ title: '这周', action: h('p', { class: 'gy-count' }, String(w.done), h('small', null, ` / ${w.n} 次`)), className: 'gy-week', body: [h('ol', { class: 'gp-days', style: `grid-template-columns: ${all.map(d => (d.state === 'rest' ? '1fr' : '1.4fr')).join(' ')}` }, all.map(d => {
-      const t = dayText(d), now = d.day === today(), none = slim(d), k = d.state === 'stopped' ? hits({ muscles: trained() }) : ['done', 'planned'].includes(d.state) ? seen(d) : hits();
-      return h('li', { class: [none ? 'off' : 'on', now && 'now'].filter(Boolean).join(' '), 'aria-label': [`周${weekday(d.day)}`, t.say, t.note, d.coached && '教练改过'].filter(Boolean).join('，') }, d.coached && h('em', { class: 'gy-mod', 'aria-hidden': 'true' }), h('span', null, now ? '今天' : weekday(d.day)), none ? h('i') : dayFigure(k.side, k.muscles, d.state === 'stopped' ? 'stop' : d.state === 'done'), h('b', null, t.word));
+      const ts = each(d).map(dayText), t = ts.at(-1), now = d.day === today(), none = slim(d) && !d.before, k = d.state === 'stopped' ? hits({ muscles: trained() }) : d.state === 'done' && d.before ? hits({ muscles: each(d).flatMap(o => seen(o).muscles) }) : ['done', 'planned'].includes(d.state) ? seen(d) : hits();
+      return h('li', { class: [none ? 'off' : 'on', now && 'now'].filter(Boolean).join(' '), 'aria-label': [`周${weekday(d.day)}`, ...ts.flatMap((o, i) => [(i ? '加练' : '') + o.say, o.note]), d.coached && '教练改过'].filter(Boolean).join('，') }, d.coached && h('em', { class: 'gy-mod', 'aria-hidden': 'true' }), h('span', null, now ? '今天' : weekday(d.day)), none ? h('i') : dayFigure(k.side, k.muscles, d.state === 'stopped' ? 'stop' : d.state === 'done'), h('b', null, ts.flatMap((o, i) => (i ? [h('br'), '加' + o.word] : [o.word]))));
     })), hit('看这周', weekSheet)] });
   }
   function moveCards() {
@@ -1063,9 +1071,9 @@ export async function gymPage(host, here, train) {
     if (!b) return LIFE.map(([name, className], i) => card({ title: name, className, state: b === null ? 'error' : 'loading', message: i ? '没读到' : '身体数据没读到，不影响训练', onRetry: i ? null : () => reload(['body']) }));
     const r = b.rings, fresh = dayAt('body') === today(), now = (fresh && b.week.find(d => d.day === today())) || {}, slept = b.week.some(d => d.sleep_min != null), walkedAny = b.week.some(d => d.steps != null || d.active_kcal != null), at = b.weights.at(-1), g = b.goal, part = !g && b.part, bottle = b.part?.bottle_ml, W = r?.water;
     const none = fresh ? '今天还没有' : '今天的还没读到', aim = r?.activity.target; // 过了零点还没读到新的：昨天的数不当今天的
-    const L = v => String(+(v / 1000).toFixed(2));
-    const sip = () => pour(-1, n => `撤销了${cups(n)}`);
-    const drink = () => pour(1, n => `喝了${cups(n)}${bottle ? `，${L(bottle * n)} L` : ''}`, n => () => { for (let i = 0; i < n; i++) water(-1, () => (i ? '' : `撤销了${cups(n)}`)); });
+    const L = v => String(+(v / 1000).toFixed(2)), lost = owed().filter(p => p.bad && p.dir > 0).length, unsent = lost > 0 && `${cups(lost).trim()}还没存上`, drunk = r && fresh && W.value != null;
+    const sip = () => pour(-1, unsip);
+    const drink = () => pour(1, n => `喝了${cups(n)}${bottle ? `，${L(bottle * n)} L` : ''}`);
     const minus = iconButton({ icon: 'plus', label: '撤销一瓶', plain: true, onClick: sip });
     minus.classList.add('minus');
     let weight;
@@ -1076,10 +1084,10 @@ export async function gymPage(host, here, train) {
     }
     const walked = b.week.filter(d => d.steps != null), kcal = !fresh ? null : r?.activity.value ?? now.active_kcal ?? null;
     return [
-      card({ title: '活动', className: 'gy-act', body: !walkedAny ? emptyState({ text: '手表没有数据，戴上就会有' }) : [aim && kcal != null ? dial({ value: kcal / aim, big: num(kcal), label: `/ ${aim} 千卡` }) : h('p', { class: 'k-num' }, kcal == null ? none : num(kcal), kcal != null && h('small', null, '千卡')), h('div', { class: 'gy-steps' }, h('p', null, icon('steps'), h('b', null, now.steps == null ? (fresh ? '还没有' : '还没读到') : num(now.steps)), h('small', null, '步')), walked.length > 1 && [sparkline(walked.map(d => d.steps)), h('p', { class: 'gy-ends' }, h('span', null, `周${weekday(walked[0].day)} ${num(walked[0].steps)}`), h('span', null, walked.at(-1).day === today() ? '今天' : `周${weekday(walked.at(-1).day)}`))]), hit('看步数', stepsSheet)] }),
+      card({ title: '活动', className: 'gy-act', body: !walkedAny ? emptyState({ text: '手表没有数据，戴上就会有' }) : [aim && kcal != null ? dial({ value: kcal / aim, big: num(kcal), label: `/ ${aim} 千卡` }) : h('p', { class: 'k-num' }, kcal == null ? none : num(kcal), kcal != null && h('small', null, '千卡')), h('div', { class: 'gy-steps' }, h('p', null, icon('steps'), now.steps == null ? h('small', null, fresh ? '今天还没有步数' : '今天的步数还没读到') : [h('b', null, num(now.steps)), h('small', null, '步')]), walked.length > 1 && [sparkline(walked.map(d => d.steps)), h('p', { class: 'gy-ends' }, h('span', null, `周${weekday(walked[0].day)} ${num(walked[0].steps)}`), h('span', null, walked.at(-1).day === today() ? '今天' : `周${weekday(walked.at(-1).day)}`))]), hit('看步数', stepsSheet)] }),
       weight,
       card({ title: '睡眠', note: r?.sleep.target ? `目标 ${+(r.sleep.target / 60).toFixed(1)} 小时` : null, className: 'gy-sleep', action: now.sleep_min != null ? h('p', { class: 'gy-count' }, hm(now.sleep_min)) : null, body: slept ? [nights(b.week, r?.sleep.target ?? 450), hit('看睡眠', sleepSheet)] : emptyState({ text: '手表没有数据' }) }),
-      card({ title: '喝水', className: 'gy-water', action: r && fresh && W.value != null && h('div', { class: 'gy-row' }, W.value > 0 && minus, iconButton({ icon: 'plus', label: '喝一瓶', onClick: drink })), body: !r ? h('p', { class: 'k-note' }, '设了目标，知道一瓶多少，就能在这里记') : !fresh || W.value == null ? h('p', { class: 'k-note' }, '今天喝了多少，还没读到') : [bottle ? bottles(Math.round(W.value / bottle), Math.round((W.target || 0) / bottle)) : h('p', { class: 'k-note' }, '一瓶多少没读到'), h('p', { class: 'gy-count' }, L(W.value), h('small', null, W.target ? ` / ${L(W.target)} L` : ' L')), b.targets && hit('看吃喝', eatSheet)] }),
+      card({ title: '喝水', note: !drunk && unsent, className: 'gy-water', action: drunk && h('div', { class: 'gy-row' }, W.value > 0 && minus, iconButton({ icon: 'plus', label: '喝一瓶', onClick: drink })), body: !r ? h('p', { class: 'k-note' }, '设了目标，知道一瓶多少，就能在这里记') : !fresh || W.value == null ? h('p', { class: 'k-note' }, '今天喝了多少，还没读到') : [bottle ? bottles(Math.round(W.value / bottle), Math.round((W.target || 0) / bottle)) : h('p', { class: 'k-note' }, '一瓶多少没读到'), h('div', { class: 'gy-row' }, h('p', { class: 'gy-count' }, L(W.value), h('small', null, W.target ? ` / ${L(W.target)} L` : ' L')), unsent && h('p', { class: 'k-note' }, unsent)), b.targets && hit('看吃喝', eatSheet)] }),
     ];
   }
 
@@ -1102,7 +1110,7 @@ export async function gymPage(host, here, train) {
   function draw() {
     if (!alive()) return;
     if (!train && !S.gate && D.next && dayAt('next') !== today()) D.next = s = undefined; // 过了零点还没读到新的：昨天的数不挂在今天名下
-    sig = JSON.stringify([D, s, today(), [...stale], S.gate?.key, [...hurting.values()]]);
+    sig = seal();
     const held = mark(), at = document.scrollingElement?.scrollTop || 0, d = D.next, full = d && !S.gate && known(), hurt = full && injury().acute, on = full && train && s;
     if (hurt || !train) pause = null;
     const acts = d && !S.gate ? [full && d.pairs.length > 0 && !S.fin && !halted() && list().length > 0 && button({ label: '补记', onClick: fillSheet }), button({ label: '跟教练说', onClick: coach.open })].filter(Boolean) : [];
@@ -1129,7 +1137,7 @@ export async function gymPage(host, here, train) {
   narrow.addEventListener('change', fit);
   fit();
   let shownDay = today();
-  const online = () => { more = true; for (const p of hurting.values()) if (p.bad && !oldHurt(p)) hurt(p); if (train) { if (reenter()) enter(); else retry(); } else flush().then(() => alive() && !train && reload()); };
+  const online = () => { more = true; for (const p of hurting.values()) if (p.bad && !oldHurt(p)) hurt(p); if (train) { if (reenter()) enter(); else retry(); } else flush().then(() => alive() && !train && (owing() || reload())); };
   const other = e => {
     if (e.key === HURT) { // 别的标签页里标了好了、或替这边存上了：这边那条也不要了
       const has = v => { try { return (JSON.parse(v) || []).map(p => p.region); } catch { return []; } }, now = has(e.newValue), cut = has(e.oldValue).filter(r => !now.includes(r) && hurting.delete(r));
@@ -1163,9 +1171,13 @@ export async function gymPage(host, here, train) {
   });
   if (inBox()) history.replaceState({ ...history.state, gy: undefined }, ''); // 刷新或前进回来的，弹层已经不在了
   draw();
+  const again = () => (train && reenter() ? enter() : S.gate || lined.size ? null : (!train && owing()) || reload()); // 正在存：存完自己会重读
+  const listen = () => { live(['gym'], again); every(again, 60000); };
   if (train) await enter(false);
   else {
+    listen(); // 不等五份都读完：有一份卡住时，后台推来的更新、每分钟那次重读都会漏
     await reload();
+    owing();
     flush().then(() => alive() && !train && s && unsaved(s) && reload(['next']));
     if (alive() && /[?&]pesee\b/.test(location.hash) && D.body) { // 主页点「称重」来的：开一次，刷新不再开
       history.replaceState(history.state, '', location.hash.replace(/([?&])pesee\b[^&]*&?/, '$1').replace(/[?&]$/, ''));
@@ -1173,9 +1185,7 @@ export async function gymPage(host, here, train) {
     }
   }
   if (!alive()) return;
-  const again = () => (train && reenter() ? enter() : S.gate || lined.size ? null : reload()); // 正在存：存完自己会重读
-  live(['gym'], again);
-  every(again, 60000);
+  if (train) listen();
   every(retry, 20000);
   every(tick, 500);
   every(awake, 5000);

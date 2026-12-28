@@ -1,6 +1,6 @@
 import {h,card,icon,topBar,tip,dial,sheet,span,clock,hideTip} from '../kit.js'
 import {every,live,onLeave,foldButton} from '../app.js'
-import {load,ymd,kit,alone} from '../plan.js'
+import {load,ymd,kit,WEEK} from '../plan.js'
 import {shown,tidy,minutes,postJson} from '../ui.js'
 import {goLinks} from '../golinks.js'
 import {norm} from '../calendar.js'
@@ -17,6 +17,7 @@ const monday=day=>shift(day,-(new Date(day+'T12:00').getDay()+6)%7)
 const wd=day=>'周'+'日一二三四五六'[new Date(day+'T12:00').getDay()]
 // 课表直接来的天、还没排的天，日程文件里没有这一天，后端不收改动
 const shut=d=>d.missing||d.source===null||d.source==='timetable'
+const unplanned=d=>(d.date>=shift(monday(ymd(new Date())),7)?'下周':'这天')+'还没排'
 const ROUTE=/\b\d{1,2}[AB]\b|\d+ ?路|公交|大巴|\bctre\b|\bcentre\b|出门|回家/i
 const date=d=>+d.slice(5,7)+' 月 '+ +d.slice(8)+' 日'
 const cats=[['AI 学习','learn','proj'],['上课','course','class'],['健身','gym','must'],['习惯','sync','must'],['私事','inbox','flex'],['吃饭','plan','life']]
@@ -203,17 +204,15 @@ function catToBackendKind(catId, origK) {
   }
 
 // 安排挪了、完成记录还没跟上的：记在本机，弹层关了、页面关了以后也能接着补。
-// from 打勾时的位置，spots 后来可能挪到的位置，told 已经跟主人说过哪一句，drop 只剩撤勾：安排删了，或者主人在主页撤了勾，
-// busy 已经动手搬了：两边都没有记录也不是主人撤的，要补回来
+// from 打勾时的位置，spots 后来可能挪到的位置，told 已经跟主人说过哪一句，drop 只剩撤勾：安排删了
 const LOOSE='wb_week_marks'
 const isSpot=k=>!!k?.day&&typeof k.title==='string'
 function readLoose(){try{return JSON.parse(localStorage.getItem(LOOSE)).filter(o=>o?.id&&isSpot(o.from)&&Array.isArray(o.spots)&&o.spots.every(isSpot))}catch{return []}}
 const TOLD={wait:'的完成记录还没跟上，会接着补',gone:'的完成记录没跟上，请看一眼',drop:'的完成记录还没撤掉，会接着撤'}
-const WEEK='/api/week?back=6' // 后端最多往前给 6 天：本周过去的几天、昨天跨夜的事都在里面
 // 没回音、5xx（code 不在 400–499）说不准写没写，要重读才知道
 async function send(url,body){
  const r=await postJson(url,body).catch(()=>null)
- if(r?.ok)return
+ if(r?.ok)return r.json().catch(()=>null)
  const why=(await r?.json().catch(()=>null))?.detail // 填的数不合格时后端回的是一张单子，不是一句话
  throw Object.assign(Error(why&&typeof why==='string'?why.replace(/。$/,'')+(r.status===409?'。':''):r?'工作台没写成':'没收到回复'),{code:r?.status||0})
 }
@@ -432,7 +431,7 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  const keyOf=x=>({day:x.d.date,start:x.row[0],title:x.row[2]})
  // 一次保存要分几步写：哪步成了就记进 x.at（服务器上现在的样子），失败时说清哪些已经改好
- const stateOf=x=>x.at??={...keyOf(x),seen:keyOf(x),end:x.row[1]||'',kind:x.row[3],mark:x.record?keyOf(x):null,note:x.record?.note,owe:loose.findLast(o=>ours(o,keyOf(x)))}
+ const stateOf=x=>x.at??={...keyOf(x),seen:keyOf(x),end:x.row[1]||'',kind:x.row[3],mark:x.record?keyOf(x):null,note:x.record?.note,owe:recall().findLast(o=>ours(o,keyOf(x)))}
  // 原位置上那件还在，就是没挪成：后来记的位置上是另外一件，不算它的
  const ours=(o,k)=>sameKey(o.from,k)||!hits(week.days,o.from)&&o.spots.some(y=>sameKey(y,k))
  // 这一条管得着哪几个位置上的勾：如今放着别的事的不管。own 是手上这件自己的位置，日程还没重读也认得出
@@ -463,11 +462,20 @@ export async function render(host,alive,query=new URLSearchParams()){
    if(landed?.(fresh))want?Object.assign(s,want):s.gone=true
    if(to&&!s.day&&hits(fresh,placeOf(to)))throw Error(clash(to))
  }
+ // 这几个位置里，后端现在记着勾的
+ async function ticked(places){
+   if(!places.length)return []
+   const span=places.map(k=>k.day).sort(),now=await load('/api/log?start='+span[0]+'&end='+span.at(-1))
+   if(!Array.isArray(now))throw Error('读不到完成记录')
+   return places.filter(k=>now.some(r=>isRecord(r,k)))
+ }
+ // olds 这件事以前待过的位置，那里的勾同一步收走；carry 是页面自己接着补的，不是主人刚点的：打勾时旧位置上有勾才搬，撤勾时每个位置都先查日程。
  // 后端同一件事记两遍、撤两遍都只算一次，所以没回音时只看现在对不对
- async function record(k,done,note){
-   try{await send('/api/log/done',{...k,done,note})}catch(e){
-     const now=surely(e)?null:await load('/api/log?start='+k.day+'&end='+k.day)
-     if(!Array.isArray(now)||now.some(r=>isRecord(r,k))!==done)throw e
+ async function record(k,done,note,olds=[],carry=false){
+   olds=olds.filter(o=>!sameKey(o,k))
+   try{return await send('/api/log/done',{...k,done,note,olds,carry})}catch(e){
+     const now=surely(e)?null:await ticked([k,...olds]).catch(()=>null)
+     if(!now||now.some(o=>o!==k)||!(carry&&done)&&now.includes(k)!==done)throw e
    }
  }
  // 清单以本机存的为准，每次先重读：另一个页面可能刚加了一条，或者刚补完一条
@@ -475,7 +483,8 @@ export async function render(host,alive,query=new URLSearchParams()){
  function keep(list){loose=list;try{localStorage.setItem(LOOSE,JSON.stringify(list))}catch{stored=false}}
  // 只销手上这一版：补的途中又挪了一次、记了新位置的，留着接着补
  const settle=o=>keep(recall().filter(y=>y.id!==o.id||y.at!==o.at))
- const noted=(o,note)=>keep(recall().map(y=>y.id===o.id?{...y,note}:y))
+ // 主人自己打勾、撤勾以后，哪一版都划掉：这件事不用再补了
+ const paid=s=>{if(s.owe)keep(recall().filter(y=>y.id!==s.owe.id));s.owe=null}
  // 同一件事只记一条：还没补完又动了，就在那一条上添一个新位置
  function owe(s,spot,drop){
    if(!s.owe&&!s.mark)return
@@ -483,48 +492,26 @@ export async function render(host,alive,query=new URLSearchParams()){
    s.owe={...was,at:Date.now(),drop,spots:spot?[...was.spots,spot]:was.spots}
    keep([...loose.filter(y=>y.id!==o.id),s.owe])
  }
- // 几句备注合成一句：一样的、已经包在里面的不重复
- const blend=notes=>notes.map(n=>n?.trim()).filter(Boolean).reduce((a,b)=>a.includes(b)?a:b.includes(a)?b:a+'；'+b,'')
  // 没删成：为删除记的那一笔退掉；本来就欠着的照旧等着补
  function undrop(s){
    const o=s.owe
    if(o?.spots.length){s.owe={...o,drop:false};keep(recall().map(y=>y.id===o.id?s.owe:y))}
    else if(o){settle(o);s.owe=null}
  }
- // 只有一条规矩：新位置写成了才撤旧的，没有新位置就一条不动、回 false。
- // 旧位置上都没有记录了，就是主人撤了勾，或者别的页面补完了，不再写
- const follow=(o,to,seen)=>alone(async()=>{
-   const span=[o.from,...o.spots].map(k=>k.day).sort()
-   const read=async()=>{
-     const r=await load('/api/log?start='+span[0]+'&end='+span.at(-1))
-     if(!Array.isArray(r))throw Error('读不到完成记录')
-     return r
-   }
-   const records=await read(),now=recall().find(y=>y.id===o.id)
-   if(!now)return true // 排队的时候别的页面补完了，或者主人撤了勾
+ // 只有一条规矩：新位置写成了才撤旧的，没有新位置就一条不动、回 false。合备注、写新的、撤旧的由后端一步做完，断在哪都不会只做一半。
+ // 安排删掉了、勾还没撤的（drop）：日程里没有那一天、日程读不了，后端就不动，清单留着下次再来
+ // 旧位置上都没有记录了，就是主人撤了勾，或者别的页面补完了，后端不再写
+ async function follow(o,to,seen){
+   const now=recall().find(y=>y.id===o.id)
+   if(!now)return true // 别的页面刚补完，或者主人撤了勾
    if(now.at!==o.at)throw Error('这件安排刚又动过，下次再补')
-   const had=mine(o,to,seen).filter(k=>records.some(r=>isRecord(r,k)))
-   if((had.length||now.busy)&&!to&&!o.drop)return false
-   const old=had.filter(k=>!to||!sameKey(k,to)),there=to&&records.find(r=>isRecord(r,to))
-   if(to&&(old.length||now.busy)){
-     // 打勾那处的备注以清单里的为准：主人补勾时可能改过
-     const note=blend([now.note,...old.filter(k=>!sameKey(k,o.from)).map(k=>records.find(r=>isRecord(r,k)).note),there?.note])
-     // 别的页面、别的设备也可能在动：撤旧的之前、划掉清单之前，各看一眼新位置真有、备注也对
-     const check=async()=>{if(!(await read()).some(r=>isRecord(r,to)&&(r.note||'')===note))throw Error('新位置上的勾没写稳')}
-     // 后端不改已有那条的备注，只能撤了重写。先把合好的存进清单，断在中间下次还接得上
-     keep(recall().map(y=>y.id===o.id?{...y,note,busy:true}:y))
-     if(there&&note!==(there.note||'')){
-       try{await record(to,false)}
-       finally{if(!recall().some(y=>y.id===o.id))keep([...loose,{...now,note,busy:true}])} // 别的页面刚好划掉了：我又撤了它写的，写回之前得有底
-     }
-     if(!there||note!==(there.note||''))await record(to,true,note)
-     await check()
-     for(const k of old)await record(k,false)
-     await check()
-   }else for(const k of old)await record(k,false)
+   const had=mine(o,to,seen)
+   if(to)await record(to,true,null,had,true)
+   else if(o.drop){if(had.length&&(await record(had[0],false,null,had,true))?.wait)throw Error('日程里没有那一天，先不撤')}
+   else if((await ticked(had)).length)return false
    settle(o)
    return true
- })
+ }
  // 弹层关掉以后接着补；补不上就留着，下次重读再补，同一句话只说一次
  const carry=()=>carrying??=catchUp().finally(()=>carrying=null)
  async function catchUp(){
@@ -534,7 +521,7 @@ export async function render(host,alive,query=new URLSearchParams()){
      if(turn!==serial||!alive())break // 又存了别的、又读了一遍：手里的位置旧了，下一趟再补
      const to=hits(week.days,o.from)?o.from:o.spots.findLast(k=>hits(week.days,k))
      if(to&&(o.drop||to===o.from)&&Date.now()-o.at<60000)continue // 没挪成、没删成；刚写的也许还在路上，过一分钟再丢开
-     if(!to&&!week.days.some(d=>d.date===o.from.day)){settle(o);continue}
+     if(!to&&!o.drop&&!week.days.some(d=>d.date===o.from.day)){settle(o);continue} // 太久以前的，看不到那天了；待撤的后端自己会查
      let told
      try{if(await follow(o,to))moved=true;else told='gone'}catch{
        if(recall().find(y=>y.id===o.id)?.at!==o.at)continue // 这一条别处刚动过或补完了，不归这一趟说
@@ -551,12 +538,9 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  // 主人自己撤勾：新旧位置上的都撤
  async function forget(s){
-   if(s.owe)await carrying
-   await alone(async()=>{
-     for(const k of s.owe?mine(s.owe,s.seen,placeOf(s)):s.mark?[s.mark]:[])await record(k,false)
-     if(s.owe)keep(recall().filter(y=>y.id!==s.owe.id)) // 哪一版都划掉：留着的话会当成没搬完，又补回来
-   })
-   s.owe=s.mark=null
+   if(s.owe)await record(placeOf(s),false,null,mine(s.owe,s.seen,placeOf(s)))
+   else if(s.mark)await record(s.mark,false)
+   paid(s);s.mark=null
  }
  function save(x,to,after=true){
    const s=stateOf(x),fresh=!s.day
@@ -587,9 +571,8 @@ export async function render(host,alive,query=new URLSearchParams()){
        await put(s,{op:'move',...placeOf(s),to_day:to.day,to_start:to.start,to_end:to.end},want)
        Object.assign(s,want)
      })
-     // 后端按「哪天、几点、标题」记完成，安排改了它不跟着走：先补新的再撤旧的，中间断了也不会丢勾
+     // 后端按「哪天、几点、标题」记完成，安排改了它不跟着走，要另外叫它搬
      if(s.owe)await step('完成记录',async()=>{
-       await carrying
        await follow(s.owe,placeOf(s),s.seen)
        s.owe=null;s.mark=placeOf(s)
      })
@@ -614,8 +597,8 @@ export async function render(host,alive,query=new URLSearchParams()){
  function mark(x,note){write(x.row[2],async()=>{
    const s=stateOf(x)
    if(x.done)return forget(s)
-   await record(placeOf(s),true,note)
-   if(s.owe){noted(s.owe,note);await carrying;await follow(s.owe,placeOf(s))} // 框里预填过旧备注，留下的就是主人要的
+   await record(placeOf(s),true,note,s.owe?mine(s.owe,placeOf(s)):[]) // 框里预填过旧备注，留下的就是主人要的
+   paid(s)
  },x.done?'已撤销完成':'已完成',{item:x})}
  // 同一天、同一开始、同名的两件，后端只认得排在前面那件：先给它改个名字，两件才分得开
  function twins(x){
@@ -636,7 +619,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    const input=(name,value,type='text')=>h('input',{id:prefix+name,value,type})
    const title=input('Title',x?.row[2]||''),time=input('Time',hm(start),'time')
    const nextWeek=shift(monday(today),7)
-   const day=h('select',{id:prefix+'Day'},list.map((d,j)=>h('option',{value:j,selected:i===j,disabled:shut(d)&&i!==j},(d.date>=nextWeek?'下':'')+wd(d.date)+' '+date(d.date)+(shut(d)?'（还不能改）':''))))
+   const day=h('select',{id:prefix+'Day'},list.map((d,j)=>h('option',{value:j,selected:i===j,disabled:shut(d)&&i!==j},(d.date>=nextWeek?'下':'')+wd(d.date)+' '+date(d.date)+(shut(d)?d.date>=nextWeek?'（下周还没排）':'（还不能改）':''))))
    const length=end-start
    const dur=h('select',{id:prefix+'Dur'},[...new Set([15,20,30,45,60,90,120,length])].sort((a,b)=>a-b).map(m=>h('option',{value:m,selected:m===length},durText(m))))
    const kind=h('select',{name:'kind'},cats.map(([label],j)=>j!==1&&h('option',{value:j,selected:j===(x?.cat??0)},label)))
@@ -715,7 +698,7 @@ export async function render(host,alive,query=new URLSearchParams()){
      x?.steps.length>0&&h('ol',{},x.steps.map(s=>h('li',{},s))),x?.room&&el('room','地点 '+x.room),lines&&extra,
      x?.locked?el('locked',x.row[3]==='class'?'课程时间由课表固定，这里不能改':'这件事只能看，不能在这里改'):fields,output,
      done?[note,done]:x&&!x.meal&&el('sub','完成记录还没读到，先不能勾'),links.map(g=>h('a',{class:'link',href:g.href},g.text)),
-     x&&!x.locked&&[next&&!shut(next)&&x.end<1440&&btn('tomorrow',later,()=>save(x,{...stateOf(x),day:after},false)),
+     x&&!x.locked&&[next&&x.end<1440&&(shut(next)?after>=nextWeek&&el('sub','下周还没排，先挪不过去'):btn('tomorrow',later,()=>save(x,{...stateOf(x),day:after},false))),
      btn('delete','删除',()=>modal('删除这件安排？',x.title,h('output',{class:'wks-err',role:'alert'}),btn('action','确认删除',()=>remove(x))))])
  }
  function row(x){
@@ -893,7 +876,7 @@ export async function render(host,alive,query=new URLSearchParams()){
      const day=d.shown.filter(valid),list=day.filter(x=>!x.carry&&x.start>=from&&x.start<to),extra=day.filter(x=>!list.includes(x))
      const track=el('weekTrack')
      if(d.missing)track.append(el('noRead','还读不到'))
-     else if(i===sel&&!day.length)track.append(d.list.length?btn('noPlan','清除筛选',()=>{filter=-1;focus=false;render()}):shut(d)?el('noRead','这天还没排'):btn('noPlan','新建安排，当天没有安排',()=>edit(null,d.date),'＋ 新建安排'))
+     else if(i===sel&&!day.length)track.append(d.list.length?btn('noPlan','清除筛选',()=>{filter=-1;focus=false;render()}):shut(d)?el('noRead',unplanned(d)):btn('noPlan','新建安排，当天没有安排',()=>edit(null,d.date),'＋ 新建安排'))
      track.append(...list.map(x=>event(x,i,track)))
      track.onpointerdown=e=>{if(e.target===track)drag(e,track,i)}
      track.ondblclick=e=>{if(e.target===track)shut(d)?toast('这天的日程还没排出来，还不能加'):edit(null,d.date,from+15*Math.round(e.offsetY/track.clientHeight*52))}
@@ -919,7 +902,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    if(evening&&!view.includes(evening))view.splice(limit-1,1,evening)
    const filtering=filter>=0||focus,category=focus?'专注安排':cats[filter]?.[0]
    const clear=()=>{focus=false;filter=-1;render();root.querySelector('.usage').focus()}
-   const blank=d.missing?el('blank','这天的安排还读不到'):filtering&&d.list.length?el('blank','这天没有 '+category+'，其他安排 '+d.list.length+' 件',btn('noPlan','看全部',clear)):shut(d)?el('blank','这天还没排'):el('blank','当天没有安排',btn('noPlan','新建安排',()=>edit()))
+   const blank=d.missing?el('blank','这天的安排还读不到'):filtering&&d.list.length?el('blank','这天没有 '+category+'，其他安排 '+d.list.length+' 件',btn('noPlan','看全部',clear)):shut(d)?el('blank',unplanned(d)):el('blank','当天没有安排',btn('noPlan','新建安排',()=>edit()))
    const used='这周用时 '+(log?hours(sum(items.filter(x=>x.done))):'—')
    const box=el('phone',el('k-card strip',days.map(dayHead)),
     el('k-card agenda',filtering&&btn('clearFilter','只看 '+category+'，清除筛选',clear,'只看 '+category+' ×'),el('heading',date(d.date)+' '+wd(d.date),strays(),!d.missing&&btn('brief link','当天简报',()=>brief(d.date),'简报',icon('go'))),

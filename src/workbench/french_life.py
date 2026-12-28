@@ -13,6 +13,7 @@ from contextlib import closing
 from datetime import date, timedelta
 
 from workbench import chat, french, french_coach, french_daily, log
+from workbench.once import once
 
 CHAT_TITLE = "法语：场景对聊"
 ISLAND_TITLE = "法语：生活语岛"
@@ -605,7 +606,7 @@ def record_reaction(cfg, today: date, reaction_id: str, said: str = "", request_
         return out
 
     with closing(_db(cfg)) as db:
-        return french_daily.once(db, request_id and "reaction:" + request_id, write)[0]
+        return once(db, request_id and "reaction:" + request_id, write)[0]
 
 
 def _practicing(cfg, today: date) -> list[dict]:

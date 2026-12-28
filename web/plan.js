@@ -52,37 +52,25 @@ async function gymDetail(day) {
     el('span', '怎么算做完', { className: 'lbl' }), el('p', `${g.pairs.length} 组动作每组都在「开始训练」页记下重量和次数并保存`)];
 }
 
-// 动那张清单和它管的勾，同一时间只让一个页面来。手机用局域网地址打开时浏览器不给排队，就直接做，靠周计划写完再核对
-export const alone = job => navigator.locks ? navigator.locks.request('wb_week_marks', job) : job();
+// 周计划要的日程：往前 6 天（本周过去的几天、昨天跨夜的事都在里面），往后多要 1 天，今天是周一时周日的事才挪得到下周一
+export const WEEK = '/api/week?back=6&more=1';
 
-// 周计划页记在本机的「挪了、勾还没跟上」（wb_week_marks）：在这里撤了勾，挪到这个位置的那条就不再补，老位置上那份一起撤。
-// 原位置那件还在就是没挪成，这里撤的是另外一件，不动它。没撤成、读不到日程分不清的，留在清单里等周计划接着撤
-async function unowe(day, row) {
-  const KEY = 'wb_week_marks', read = () => { try { return JSON.parse(localStorage.getItem(KEY)).filter(o => Array.isArray(o?.spots)); } catch { return []; } };
-  const here = k => k?.day === day.date && (k.start || '') === row[0] && norm(k.title) === norm(row[2]);
-  if (!read().some(o => o.spots.some(here))) return;
-  const days = (await load('/api/week?back=6'))?.days, there = k => days?.find(d => d.date === k.day)?.rows.some(r => r[0] === k.start && norm(r[2]) === norm(k.title));
-  const save = list => { try { localStorage.setItem(KEY, JSON.stringify(list)); return true; } catch { return false; } };
-  const mine = o => o.spots.some(here) && !there(o.from), all = read(), left = all.filter(mine);
-  const rest = o => ({ ...o, spots: o.spots.filter(k => !here(k) && !there(k)), drop: true, busy: false, told: null, at: Date.now() });
-  if (!save(all.map(o => mine(o) ? rest(o) : o)) || !days) return;
-  for (const o of left) try {
-    // 日程只读得到最近几天，再往前的说不准还在不在，那天的勾不动
-    for (const k of [o.from, ...rest(o).spots]) if (days.some(d => d.date === k.day)) await post('/api/log/done', { ...k, done: false });
-    save(read().filter(y => y.id !== o.id));
-  } catch { /* 留在清单里 */ }
+// 周计划页记在本机的「挪了、勾还没跟上」（wb_week_marks）里，挪到这个位置的那件以前待过哪些位置：撤勾时一起交给后端，老位置上那份一步撤掉。
+// 那里如今放着别的安排就不动，由后端看。清单不用改：旧位置都没有勾了，周计划下次读到自己会划掉
+function olds(day, row) {
+  const here = k => k?.day === day.date && (k.start || '') === row[0] && norm(k.title || '') === norm(row[2]);
+  try { return JSON.parse(localStorage.getItem('wb_week_marks')).filter(o => o?.spots?.some?.(here)).flatMap(o => [o.from, ...o.spots]).filter(k => k?.day && k.title && !here(k)); } catch { return []; }
 }
 
 // after：写完之后重读（日程、完成记录）并重画。主页自己排写的先后，给 write 代替它；marking：点下去就叫一声，它回一个函数，写完再告诉它成没成
 export function kit({ getWeek, weights, after, write = async job => { await job(); await after(); }, marking = () => () => {} }) {
   const setDone = (day, row, on, note) => {
     const told = marking(day, row, on);
-    const job = async () => {
-      try { await post('/api/log/done', { day: day.date, start: row[0], title: row[2], done: on, note }); } catch (e) { told(false); throw e; }
+    return write(async () => {
+      const was = on ? [] : olds(day, row);
+      try { await post('/api/log/done', { day: day.date, start: row[0], title: row[2], done: on, note, ...(was.length && { olds: was }) }); } catch (e) { told(false); throw e; }
       told(true);
-      if (!on) await unowe(day, row);
-    };
-    return write(() => on ? job() : alone(job)); // 撤勾要等周计划补完手上那条，不然刚撤掉又被它写回来
+    });
   };
   const onEdit = op => write(() => post('/api/schedule/edit', op));
   const onMove = (d, row, to, s, e) => onEdit({ op: 'move', day: d.date, start: row[0], title: row[2], to_day: to, to_start: s, to_end: row[1] ? e : '' });

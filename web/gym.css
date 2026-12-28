@@ -147,6 +147,7 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gp-days { flex: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(24px, auto) auto; align-content: center; gap: 8px 4px; margin: 0; padding: 0; list-style: none; }
 .pg-gym .gp-days li { position: relative; min-width: 0; min-height: 0; grid-row: 1 / 4; display: grid; grid-template-rows: subgrid; justify-items: center; font-size: 12px; line-height: 16px; color: var(--ink-3); }
 .pg-gym .gp-days .gy-fig { width: 100%; height: auto; }
+.pg-gym .gp-days b { text-align: center; }
 .pg-gym .gp-days .on b { font-size: 14px; color: var(--ink); }
 .pg-gym .gp-days .now span { color: var(--accent-ink); }
 .pg-gym .gp-days .gy-mod { position: absolute; top: 5px; left: calc(50% + 15px); width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
@@ -217,7 +218,9 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-bottles .on .cap { stroke: var(--surface); }
 .pg-gym .gy-water .k-card-b { gap: 6px; }
 .pg-gym .gy-water .gy-count { margin: 0; }
+.pg-gym .gy-water h2 { white-space: nowrap; }
 .pg-gym .gy-water .gy-row { flex-wrap: nowrap; gap: 0; }
+.pg-gym .gy-water .gy-count + .k-note { margin-left: 8px; line-height: 14px; }
 .pg-gym .gy-water .minus path { d: path("M5 12h14"); }
 
 /* 做到哪了 */

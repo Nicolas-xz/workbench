@@ -159,16 +159,17 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
     open_ = store.open_today(db, today)
     open_ = open_ if open_ and not preview and re.fullmatch(r"d[1-5]", open_[1]) else None  # 老数据里的 kind 不是 d1–d5：不当今天这次
     future = [(g, t) for g, t in gym_days(cfg, monday) if g > today or (g == today and not logged_today)]
-    if open_ and not any(g == today for g, _ in future):  # 今天没排也记了组：还停在今天这次
+    # 今天没排（或已经练完）又记了组、自己选了一天：都是今天这次，后面排好的日子一格不占
+    if (open_ or (kind and not preview)) and not any(g == today for g, _ in future):
         future.insert(0, (today, ""))
     n = len(done) + len(future)
     strip = [{"day": (monday + timedelta(days=i)).isoformat(), "kind": None, "state": "rest", "muscles": []} for i in range(7)]
-    for g, k, _ in done:
-        cell = strip[(g - monday).days]
-        cell.update(kind=k, state="done")
     for g in dict.fromkeys(g for g, _, _ in done):
-        rows = (r for sid, _ in store.sessions_on(db, g) for r in store.session_sets(db, sid))
-        strip[(g - monday).days]["muscles"] = list(dict.fromkeys(ex[r.exercise_id].primary for r in rows if r.exercise_id in ex))
+        *before, last = [{"kind": k, "muscles": list(dict.fromkeys(ex[r.exercise_id].primary for r in store.session_sets(db, sid) if r.exercise_id in ex))}
+                         for sid, k in store.done_on(db, g, today)]
+        if g == today and future and future[0][0] == today:  # 练完一节又练（又选）一节：这一格写现在这节
+            before, last = [*before, last], {}
+        strip[(g - monday).days].update(**last, state="done", **({"before": before} if before else {}))  # before：同一天先练完的几节
     last_done = store.last_done_kind(db, today)
     seen = store.last_day_by_kind(db, today)
     nxt = open_[1] if open_ else f"d{stalest(seen, last_done)['n']}"
@@ -189,7 +190,8 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
                           "muscles": REGIONS[r][1] if r in REGIONS else []} for r in named]
     if rest := {k: store.session_sets(db, i) for i, k in store.sessions_on(db, today) if not open_ or i != open_[0]}:
         base["saved"] = {k: _logged(v) for k, v in rest.items()}  # 今天别的几份（结束了的）：训练页补存前拿来对，免得盖掉别的设备记的
-    if kind and not future:  # 日程这周没排了，但用户选了练哪天：就今天练
+    planned = future  # 周历只写真排着的
+    if kind and not future:  # 只是看看那一天（preview），这周又没排了：内容照今天算，周历不动
         future = [(today, "")]
 
     deload = is_deload(db, today)
@@ -203,11 +205,10 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
             pass
     day = split["days"][int(kind[1]) - 1] if kind else pick_day(future[0][1], last_done, seen) if future else None
     k = day  # 本周剩下的几天：第一天就是这次算出的，往后照日程文字/轮转
-    for g, t in future:
+    for g, t in planned:
         k = k if g == future[0][0] else pick_day(t, f"d{k['n']}", seen)
         seen = {**seen, f"d{k['n']}": g}  # 排上的这天当作那天练过，后面几天接着绕开它
-        if strip[(g - monday).days]["state"] != "done" or (open_ and g == today):  # 今天已练过又手选了 kind：别把 done 盖成 planned；又开第二节没结束时照旧版显示第二节
-            strip[(g - monday).days].update(kind=f"d{k['n']}", state="planned")
+        strip[(g - monday).days].update(kind=f"d{k['n']}", state="planned")
     avoid = pain_stop_muscles(_pain_by_muscle(db, ex))
     unavailable = store.unavailable(db)
     last_any = db.execute("SELECT MAX(day) FROM sessions").fetchone()[0]
@@ -254,10 +255,8 @@ def next_session(cfg: Config, db, today: date, kind: str | None = None, preview:
         return base
     if open_:
         base["open"] = {"n": len(rows), "logged": _logged(rows)}
-    for on, _ in future:
+    for on, _ in planned:
         cell = strip[(on - monday).days]
-        if cell["state"] == "done":
-            continue
         workout, edited = build(on, cell["kind"])
         if edited:
             cell["coached"] = True

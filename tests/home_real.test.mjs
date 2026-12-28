@@ -174,6 +174,42 @@ for (const size of [PC, PHONE, [1366, 768]]) for (const unit of ['时长', '次�
   for (const b of xs) for (const t of m.tags) assert.ok(b.num[2] <= t[0] || b.num[0] >= t[2] || b.num[3] <= t[1] + 1 || b.num[1] >= t[3] - 1, `${b.text} 和目标的字压在一起：${JSON.stringify([b.num, t])}`);
   assert.equal(m.zero, false);
 });
+const owe = (...list) => r.ev(`localStorage.setItem('workbench-water',${JSON.stringify(JSON.stringify(list))})`), said = t => r.until(`document.querySelector('.k-toast.open')?.innerText.includes(${JSON.stringify(t)})`, t);
+const CUPS = '/api/body/water', litres = n => r.until(`/喝水\\s*${n}\\s*\\//.test(document.querySelector('.hm-act').innerText)`, `${n} L`), iso = n => new Date(Date.now() + n * 864e5).toLocaleDateString('sv');
+T('喝一瓶时顺带补上昨天欠的：另说一句；撤销只撤刚点的那瓶，算在点的那天', async () => {
+  await r.open(PC);
+  await owe({ id: 'old-a', dir: 1, day: iso(-1), bad: true });
+  await click('.hm-act [aria-label="喝一瓶"]');
+  await said('记了一瓶水。补记了一瓶水，算在点的那天');
+  await r.ev("[...document.querySelectorAll('.k-toast.open button')].find(b=>b.innerText.includes('撤销')).click()");
+  await said('撤销了');
+  assert.deepEqual(r.posts.map(([p, b]) => [p, b.day]), [[CUPS, iso(-1)], [CUPS, iso(0)], [CUPS + '/undo', iso(0)]]);
+});
+for (const stored of [true, false]) T(`喝水头一次就回 502（其实${stored ? '存上了' : '没存上'}）：原来那个号再问一次，只多一瓶；一直 502 就留着，不叫再点`, async () => {
+  const got = new Set();
+  let bad = 1; // 还要坏几次
+  r.hook = (p, b) => { // 和后端一样：同一个号只记一次
+    if (p !== CUPS || b === undefined) return null;
+    const down = bad-- > 0;
+    if ((!down || stored) && !got.has(b.request_id)) { got.add(b.request_id); (r.api['/api/body'] = structuredClone(r.api['/api/body'])).rings.water.value += 500; }
+    return down ? [502, {}] : [200, { ok: true }];
+  };
+  const ids = () => r.posts.map(([, b]) => b.request_id), kept = () => r.ev("JSON.parse(localStorage.getItem('workbench-water')||'[]').length");
+  await r.open(PC);
+  await click('.hm-act [aria-label="喝一瓶"]');
+  await said('记了一瓶水');
+  await litres(2);
+  assert.deepEqual([ids().length, new Set(ids()).size, await kept()], [2, 1, 0]);
+  bad = 1e9;
+  await click('.hm-act [aria-label="喝一瓶"]');
+  await said('先留在这台设备上，连上会自己补存，不用再点');
+  assert.deepEqual([ids().length, new Set(ids()).size, await kept()], [4, 2, 1]);
+  bad = 0;
+  await r.open(PC, { keep: true });
+  await said('补记了一瓶水');
+  await litres('2\\.5');
+  assert.deepEqual([new Set(ids()).size, await kept()], [2, 0]);
+});
 T('喝水加一杯、撤销，都写进去', async () => {
   await home();
   assert.match(await text('.hm-act'), /喝水\s*1\.5\s*\/ 2\.5 L/);

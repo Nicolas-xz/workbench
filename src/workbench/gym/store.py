@@ -1,6 +1,7 @@
 """健身记录的 SQLite 存取。日期一律存 ISO YYYY-MM-DD。"""
 import json
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ CREATE TABLE IF NOT EXISTS coach_memory(id INTEGER PRIMARY KEY, at TEXT, kind TE
                                         deleted INTEGER NOT NULL DEFAULT 0,  -- 0 = 还记着；忘掉了 = 忘掉以后第一条对话的编号
                                         forgot TEXT);
 CREATE TABLE IF NOT EXISTS coach_pain(id INTEGER PRIMARY KEY, day TEXT, region TEXT, healed TEXT);
+CREATE TABLE IF NOT EXISTS coach_healed(region TEXT PRIMARY KEY, at REAL);  -- 每一处最后一次标「好了」是什么时候（秒）
 CREATE TABLE IF NOT EXISTS coach_edits(id INTEGER PRIMARY KEY, at TEXT, day TEXT, kind TEXT, after_sid INTEGER,
                                        body TEXT, undone INTEGER NOT NULL DEFAULT 0);  -- undone：第几次「回到原计划」撤掉的，0 = 还管用，-1 = 疼好了、作废
 CREATE TABLE IF NOT EXISTS coach_spend(id INTEGER PRIMARY KEY, at TEXT, model TEXT, input INTEGER, output INTEGER,
@@ -54,6 +56,11 @@ def done_between(db: sqlite3.Connection, start: date, end: date, today: date) ->
     rows = db.execute(f"SELECT day, kind, deload FROM sessions WHERE day BETWEEN ? AND ? AND {DONE} ORDER BY day, id",
                       (start.isoformat(), end.isoformat(), today.isoformat()))
     return [(date.fromisoformat(d), k, bool(dl)) for d, k, dl in rows]
+
+
+def done_on(db: sqlite3.Connection, day: date, today: date) -> list[tuple[int, str]]:
+    """这一天练完的几节，先练的在前。"""
+    return db.execute(f"SELECT id, kind FROM sessions WHERE day = ? AND {DONE} ORDER BY id", (day.isoformat(), today.isoformat())).fetchall()
 
 
 def last_done_kind(db: sqlite3.Connection, today: date) -> str | None:
@@ -296,10 +303,15 @@ def coach_pains(db: sqlite3.Connection, today: date) -> list[dict]:
 
 def heal(db: sqlite3.Connection, region: str, muscles: list[str], day: date) -> None:
     db.execute("UPDATE coach_pain SET healed = ? WHERE region = ? AND healed IS NULL", (day.isoformat(), region))
+    db.execute("INSERT OR REPLACE INTO coach_healed VALUES(?, ?)", (region, time.time()))  # 点疼那下送晚了要对先后
     db.executemany("INSERT OR REPLACE INTO resumed VALUES(?,?)", [(m, day.isoformat()) for m in muscles])  # 逐组勾的疼也一起清
     # 疼的时候存的改动里没有那几个动作：作废，不然好了也回不来。已经退掉的也算，免得再点撤销又放回来
     db.execute("UPDATE coach_edits SET undone = -1 WHERE EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(body) THEN body ELSE '{}' END, '$.held') "
                "WHERE value = ?)", (region,))
+
+
+def healed_since(db: sqlite3.Connection, region: str, at: float) -> bool:
+    return db.execute("SELECT 1 FROM coach_healed WHERE region = ? AND at > ?", (region, at)).fetchone() is not None
 
 
 def next_undo(db: sqlite3.Connection) -> int:
@@ -346,6 +358,13 @@ def undo_today(db: sqlite3.Connection, today: date, kind: str, due: str | None, 
             _put_skip(db, i, edit, [*edit.get("skip", []), [t, no]])
         n += 1
     return n
+
+
+def undo_later(db: sqlite3.Connection, today: date, day: date, kind: str, no: int) -> int:
+    """只留 day 这天 kind 正用着的那份（教练让歇的那天），今天以后的和没写日子的都撤，记成第 no 次，返回动了几条。写明今天的、过去的不碰。"""
+    open_ = open_today(db, today)
+    keep = next((i for i, _, _ in _live(db, today, day, kind, open_[0] if open_ and open_[1] == kind else None)), 0)
+    return db.execute("UPDATE coach_edits SET undone = ? WHERE undone = 0 AND (day IS NULL OR day > ?) AND id != ?", (no, today.isoformat(), keep)).rowcount
 
 
 def forget(db: sqlite3.Connection, mid: int, back: bool = False) -> bool:

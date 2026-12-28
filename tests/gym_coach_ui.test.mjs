@@ -381,7 +381,7 @@ it('有句话教练没听到（拒答、断网）：主卡和弹层都写，点�
   await tap('哪里疼', BOX);
   await tap('肩', BOX);
   await settled(() => sent(COACH + '/pain').length, '停肩');
-  assert.deepEqual(sent(COACH + '/pain'), [{ region: 'shoulder' }]);
+  assert.deepEqual(sent(COACH + '/pain').map(b => b.region), ['shoulder']);
   await has('先不练：肩', '.gp-stop');
 });
 
@@ -427,7 +427,7 @@ it('点部位：马上停、不问 AI；提示条能撤销；卡上能恢复', a
   await tap('手肘好了', '.gp-stop');
   await has('手肘恢复了', TOAST);
   await hasNot('先不练', '.gp-stop');
-  assert.deepEqual([sent(PAIN), sent(COACH + '/heal'), sent(COACH)], [[{ region: 'elbow' }, { region: 'knee' }], [{ region: 'knee' }, { region: 'elbow' }], []]);
+  assert.deepEqual([sent(PAIN).map(b => b.region), sent(COACH + '/heal'), sent(COACH)], [['elbow', 'knee'], [{ region: 'knee' }, { region: 'elbow' }], []]);
 });
 
 it('叫休息的那天点「手肘好了」：主卡和弹层里都不再写手肘疼', async () => {
@@ -451,7 +451,9 @@ it('点部位没存上：先停着，写明还没存上，再试一次就好', a
   await has('膝盖先停着', TOAST);
   await hasNot('还没存上', HERO);
   await has('先不练：膝盖', '.gp-stop');
-  assert.deepEqual(sent(PAIN), [{ region: 'knee' }, { region: 'knee' }]);
+  const [a, b] = sent(PAIN);
+  assert.deepEqual([a.region, b.region], ['knee', 'knee']);
+  assert.ok(b.ago > a.ago, '再试一次还算头一次点的时候');
 });
 
 it('停了 5 处：写全、各能恢复；没有字被切', async () => {
@@ -463,8 +465,8 @@ it('停了 5 处：写全、各能恢复；没有字被切', async () => {
     await tap('哪处好了', '.gp-stop');
     for (const p of P) assert.ok(await there(`${p.zh}好了`, BOX), p.zh);
     await tap('膝盖好了', BOX);
+    await hasNot('膝盖', '.gp-stop'); // 前四处那句原来就在，要等的是膝盖没了
     await has('先不练：肩、脖子、手肘、手腕', '.gp-stop');
-    assert.equal((await text('.gp-stop')).includes('膝盖'), false);
   }
 });
 
@@ -493,16 +495,20 @@ it('手机上弹层：能点的够 44 高、不横滚、输入框没被盖住', 
   }
 });
 
-it('教练让歇的那天，后面几天也改过：能一起退，按钮先说清连休息一起退，能撤销；只改了那一天就不给', async () => {
-  for (const [scene, when] of [['rest', '今天'], ['cardio', '今天'], ['rest:1', '明天']]) {
-    const all = `${when}和后面几天都回到原计划`;
+it('教练让歇的那天，后面几天也改过：只退后面几天，歇的那天留着，能撤销；只改了那一天就不给', async () => {
+  for (const [scene, when, all, kept] of [['rest', '今天', '后面几天回到原计划', '今天还是休息'], ['cardio', '今天', '后面几天回到原计划', '今天还是轻松有氧 25 分钟'], ['rest:1', '明天', '明天之后的回到原计划', '明天还是休息']]) {
+    const strip = () => ev(`[...document.querySelectorAll('.gp-days li')].map(e=>e.innerText).join()`);
     await page(scene);
     await open();
     assert.equal(await there('回到原计划', BOX), false, `${scene}：光写「回到原计划」看不出连${when}一起退`);
+    const hero = await text(HERO), week = await strip();
     await tap(all, BOX);
-    await has('今天和后面几天都回到原计划了', TOAST);
-    assert.deepEqual(sent(COACH + '/reset'), [{}], scene);
-    await hasNot(all, BOX);
+    await has(`后面几天回到原计划了，${kept}`, TOAST);
+    assert.deepEqual(sent(COACH + '/reset'), [{ day: s.next.day, kind: 'd2', later: true }], scene);
+    await until(`![...document.querySelectorAll('${BOX} button')].some(b=>b.innerText.trim()===${JSON.stringify(all)})`, '退过就不给了');
+    await has('后面几天回到原计划', TALK + ' .note');
+    assert.deepEqual([await text(HERO), await strip()], [hero, week], `${when}的安排一点没动`);
+    assert.notEqual(s.next.coach.mode, 'train');
     await tap('撤销', TOAST);
     await until(`[...document.querySelectorAll('${BOX} button')].some(b=>b.innerText.trim()===${JSON.stringify(all)})`, '撤销以后又能退');
     await page(scene, { tweak: x => { x.next.week.days.forEach(d => { if (d.day > x.next.day) d.coached = false; }); } });
@@ -535,6 +541,21 @@ it('只退今天以后：今天那几轮改动折成「第几次改」，后面�
   await ev(`dispatchEvent(new Event('online'))`);
   await has('今天回到原计划', TALK);
   assert.doesNotMatch(await text(TALK), /第 2 次改/);
+});
+
+it('只退后面几天以后：教练说过的后面哪天休息，照不算数的写，不当成还管用、也不没了', async () => {
+  await page('rest', { tweak: x => {
+    const d = x.next.week.days.find(y => y.day > plus(0) && y.kind === 'd4') || x.next.week.days.find(y => y.day === plus(2));
+    d.coached = false;
+    x.talk.messages.at(-1).card.later = [{ kind: d.kind, mode: 'rest', day: d.day, changes: [] }];
+  } });
+  await open();
+  const lines = async () => (await text(TALK)).split('\n').filter(t => /^(周.|今天|下次).*：休息/.test(t));
+  assert.deepEqual(await lines(), [], '挪走的休息不冒出来');
+  s.talk.messages.push({ id: 99, at: `${plus(0)}T13:20:00`, who: 'note', text: '后面几天回到原计划', card: null });
+  await ev(`dispatchEvent(new Event('online'))`);
+  await has('13:20 后面几天回到原计划', TALK + ' .note');
+  assert.equal((await lines()).length, 1, '说过的那句还在');
 });
 
 it('改动合计缺一项、是 null：只写读得到的，不露出 undefined', async () => {

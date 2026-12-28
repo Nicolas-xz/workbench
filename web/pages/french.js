@@ -5,6 +5,7 @@ import {
   emptyState, tip, hideTip, sheet,
 } from '../kit.js';
 import { every, foldButton, onLeave } from '../app.js';
+import { newRid } from '../ui.js';
 import { api, canDictate, compareFrench, formatFrench } from '../french-api.js';
 import { createFrenchRecognizer, hasFrenchVoice, speakFrench } from '../french-voice.js';
 
@@ -757,8 +758,7 @@ export async function render(host, alive) {
   }
   const canSwap = id => (today?.picks || []).some(p => p.id === id && !p.done);
   const isDue = id => (today?.cards || []).some(c => c.id === id);
-  // 一次提交一个请求号，后端同号只记一次。randomUUID 在局域网 http 下没有，用 getRandomValues
-  const newRid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+
   // 当天没记上的同一张、同样内容再交一次，还是那个号（上次也许其实记上了）；隔了夜是又练了一次
   const ridFor = (kind, id, same) => lost.find(d => d.kind === kind && d.card.id === id && d.day === isoToday() && same(d))?.rid || newRid();
   // 交一张。没收到回音，或后端说换不了，先重取一次：其实已经成了就按成了算，不再交第二遍

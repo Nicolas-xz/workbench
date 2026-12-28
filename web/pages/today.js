@@ -1,4 +1,5 @@
 import { extra } from '../extra.js';
+import { LATER, madeUp, makeUp, owed, send, tap } from '../water.js';
 import { nextGym } from '../gym-home.js';
 import { shown, tidy, minutes, endMin as end, openModal, fmtNum } from '../ui.js';
 import { doneKey, detail } from '../calendar.js';
@@ -261,7 +262,21 @@ export async function render(root, alive) {
   // ===== 活动 =====
   const actP = frame('hm-act', 'active', '活动', { action: go('健身', '#/gym') });
   const say = (text, undo) => k.toast(text, undo && { undo });
-  const water = path => actP.write(() => post(path)).then(() => (path.endsWith('undo') ? say('撤销了') : say('记了一瓶水', () => water('/api/body/water/undo'))), () => k.toast('没记上，稍后再点一次', { bad: true }));
+  const water = async (dir, on) => { // on：撤哪天点的那瓶
+    const p = tap(dir, on), old = []; // old：顺带补上的旧欠，另说一句，撤销不动它
+    let r;
+    await actP.write(async () => { r = await send(p, { made: q => old.push(q) }); });
+    const line = (t, how) => [t, old.length && how + madeUp(old)].filter(Boolean).join('。');
+    if (r === true) say(line(dir > 0 ? '记了一瓶水' : '撤销了', ''), dir > 0 && (() => water(-1, p.day)));
+    else k.toast(line(r ? '没记上，稍后再点一次' : LATER, '之前欠的已'), { bad: true });
+  };
+  // 上次没有准话的接着交
+  const owing = async () => {
+    let t;
+    if (!owed().length) return;
+    await actP.write(async () => { t = await makeUp(); });
+    if (t && alive()) say(t);
+  };
   // 离目标多远：到目标范围就算到，和健身页同一个算法。没目标、没称过、没读到就不画
   const aim = ({ goal: g, lost, progress, last_weight_date: day }) => (g && day && lost != null && progress != null ? k.progressList([{ label: '离目标', value: progress, max: 1, text: g.lo - lost >= 0.05 ? `差 ${fmtNum(g.lo - lost)} kg` : '到目标了' }]) : null);
   function weigh(b) {
@@ -280,7 +295,7 @@ export async function render(root, alive) {
       k.dial({ value: move?.value == null ? null : move.value / move.target, label: move ? (move.value == null ? '活动' : `${k.num(move.value)} / ${k.num(move.target)} 千卡`) : '还没定目标' }),
       k.well({ icon: 'moon', label: '昨晚睡眠', value: slept == null ? null : k.clock(slept), unit: '小时', foot: more ? k.delta(more, `${k.signed(more)} 分钟`) : null }),
       k.well({ icon: 'steps', label: '步数', value: now.steps == null ? null : k.num(now.steps), foot: was?.steps != null && h('p', { class: 'k-note' }, `昨天 ${k.num(was.steps)}`) }),
-      k.well({ icon: 'drop', label: '喝水', value: cups && litre(r.water.value), unit: cups && `/ ${litre(r.water.target)} L`, empty: '没定目标', action: cups && k.iconButton({ icon: 'plus', label: '喝一瓶', onClick: () => water('/api/body/water') }),
+      k.well({ icon: 'drop', label: '喝水', value: cups && litre(r.water.value), unit: cups && `/ ${litre(r.water.target)} L`, empty: '没定目标', action: cups && k.iconButton({ icon: 'plus', label: '喝一瓶', onClick: () => water(1) }),
         foot: cups && k.cells({ done: Math.floor(cups[0]), total: Math.max(1, Math.ceil(cups[1])), label: '喝水' }) }),
       k.well({ icon: 'scale', label: '体重', value: kg == null ? null : fmtNum(kg), unit: 'kg', empty: '近期没记', action: k.iconButton({ icon: 'plus', label: '记一次体重', onClick: () => weigh(b) }),
         foot: [aim(b), h('p', { class: 'k-note' }, b.last_weight_date ? (ago ? `上次 ${+b.last_weight_date.slice(5, 7)}/${+b.last_weight_date.slice(8)}` : '今天记的') : '还没记过')] })));
@@ -435,7 +450,7 @@ export async function render(root, alive) {
   const dayUrl = u => { const d = new Date(), mon = plus(d, -weekday(d)); return u === '/api/log' ? `${u}?start=${ymd(mon)}&end=${ymd(plus(mon, 6))}` : u === '/api/week' ? `${u}?back=${weekday(d)}` : u; };
   const firsts = [
     feed(dayP, ['schedule', 'log'], ['/api/today', '/api/log', '/api/week'], drawDay, (u, opt) => load(dayUrl(u), opt)),
-    feed(actP, ['log', 'gym'], ['/api/body'], drawAct),
+    feed(actP, ['log', 'gym'], ['/api/body'], drawAct).then(() => { owing(); }), // 不等它：连不上时要好久
     feed(gymP, ['log', 'gym', 'schedule'], ['/api/gym/next', '/api/gym/volume'], drawGym),
     feed(loadP, ['log', 'gym'], ['/api/progress'], drawLoad),
     feed(frP, [], ['/api/french/today', '/api/french/stats'], drawFrench),
@@ -454,6 +469,7 @@ export async function render(root, alive) {
     tick1?.();
   };
   every(tick, 1000);
+  every(owing, 60000);
   every(() => { if (today && band) band.set(bandData()); }, 60000);
   const back = () => { if (!document.hidden) tick(); }; // 手机从后台回来先对一次钟，日期变了马上换天
   document.addEventListener('visibilitychange', back);

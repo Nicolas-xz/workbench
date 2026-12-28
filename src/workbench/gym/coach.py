@@ -26,7 +26,7 @@ MODEL = "claude-opus-5-6"
 PRICE = {"input_tokens": 4.0, "output_tokens": 20.0, "cache_read_input_tokens": 0.20, "cache_creation_input_tokens": 5.0}
 MAX_TOKENS, TIMEOUT = 12000, 120.0
 KEY = "ANTHROPIC_API_KEY"
-RESET, RESET_TODAY = "回到原计划", "今天回到原计划"
+RESET, RESET_TODAY, RESET_LATER = "回到原计划", "今天回到原计划", "后面几天回到原计划"
 
 _NOT = r"(?<![不没])(?<!没有)(?<!不怎么)(?<!没那么)(?<!不太)"
 # 像急性伤：不问模型，直接停练。「麻烦」「不麻了」「消肿了」不算；「练麻了」「水肿」「眼睛哭肿」「没有觉得胸闷」先用 _FINE 去掉。主人定的：拿不准就停，所以宁可误停，别再加排除
@@ -168,12 +168,14 @@ def _sleep(db, today: date) -> dict[str, float]:
 
 def _talk(db, today: date) -> list[tuple[str, str]]:
     """最近两天的对话。忘掉过东西的，那之前的整段不发：后面几轮里的复述分不出来。"""
-    rows = db.execute(f"SELECT who, text, at, {_card('kind')} FROM coach_msgs WHERE (who != 'note' OR text IN (?, ?)) AND at >= ? AND id >= ? ORDER BY id DESC LIMIT 12",
-                      (RESET, RESET_TODAY, (today - timedelta(days=2)).isoformat(), store.forgotten(db)[0]))
+    rows = db.execute(f"SELECT who, text, at, {_card('kind')} FROM coach_msgs WHERE (who != 'note' OR text IN (?, ?, ?)) AND at >= ? AND id >= ? ORDER BY id DESC LIMIT 12",
+                      (RESET, RESET_TODAY, RESET_LATER, (today - timedelta(days=2)).isoformat(), store.forgotten(db)[0]))
 
     def did(text, day, kind):
         if text == RESET:
             return "（点了「回到原计划」，前面的改动都撤了）"
+        if text == RESET_LATER:
+            return f"（点了「后面几天回到原计划」：只留着 {kind} 的改动，别的都撤了）"
         when = f"今天（{_day(day)}）" if day == today.isoformat() else f" {_day(day)} "  # 隔天再看，「今天」就不是那天了
         return f"（点了「今天回到原计划」：只撤了{when}{kind} 的改动，后面几天的照旧）"
     return [(who, did(text, at[:10], kind) if who == "note" else text) for who, text, at, kind in rows][::-1]
@@ -642,6 +644,20 @@ def reset_today(cfg, db, today: date, kind: str) -> dict:
     return _was_reset(db, today, n, no)
 
 
+def reset_later(cfg, db, today: date, day: date, kind: str) -> dict:
+    """只退后面几天：教练让歇的那天（day 的 kind）留着。看到的已经不是那一节了：一条不动。撤销也走 reset。"""
+    n = 0
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        no = store.next_undo(db)
+        p = P.next_session(cfg, db, today, kind if day == today else None)  # 带着 kind 去看，看到的总是今天
+        if (p["day"], p["kind"]) == (day.isoformat(), kind):
+            n = store.undo_later(db, today, day, kind, no)
+        if n:
+            _log(db, "note", RESET_LATER, {"undo": no, "kind": kind})
+    return _was_reset(db, today, n, no)
+
+
 def _was_reset(db, today: date, n: int, no: int) -> dict:
     return {"ok": True, "n": n, "undo": no, "paused": [_zh(x["region"]) for x in store.coach_pains(db, today) if x["region"] not in ("unknown", "other")]}
 
@@ -662,10 +678,14 @@ def say_feedback(cfg, db, today: date, note: str) -> None:
 PLACES = [r for r in REGIONS if r != "other"]  # 页面上能点的部位，关节在前
 
 
-def hurts(db, today: date, region: str) -> None:
-    """点了哪里疼：马上停那块。重复点只记一次。"""
+def hurts(db, today: date, region: str, ago: float = 0) -> bool:
+    """点了哪里疼：马上停那块。重复点只记一次。ago：几秒前点的；点了以后已经标过好了就不记，返回 False。"""
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        if store.healed_since(db, region, time.time() - ago):
+            return False
         _add_pain(db, today, region)
+        return True
 
 
 def healed(db, today: date, region: str) -> None:

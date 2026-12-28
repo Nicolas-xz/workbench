@@ -89,6 +89,7 @@ it('过了零点停下以后：能结束，组算开练那天；急性伤要先�
   await push();
   await tap('急性伤好了', HERO);
   await has('真的好了', BOX);
+  assert.doesNotMatch(await text(BOX), /今天的训练/, '过了零点「今天」就不是练的那天');
   assert.equal(sent('/api/gym/coach/heal').length, 0, '还没答就不恢复');
   await tap('还没好', BOX);
   await until(SHUT);

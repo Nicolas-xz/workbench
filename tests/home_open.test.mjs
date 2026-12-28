@@ -358,11 +358,12 @@ test('喝水、打勾没记上：说一声，数字和勾回到原样，还能�
   await done();
   broken = new Set(['/api/body/water', '/api/log/done']);
   await ev(`${CUP}.click();${later}.click()`);
-  await until("/没记上/.test(document.querySelector('.k-toast.open')?.textContent)", '说一声');
+  await until("/没记上|不用再点/.test(document.querySelector('.k-toast.open')?.textContent)", '说一声');
   await until(`${water}==='1.5'&&${later}.getAttribute('aria-checked')==='false'`, '回到原样');
   broken = new Set();
-  await ev(`${CUP}.click();${later}.click()`);
-  await until(`${water}==='2'&&${later}.getAttribute('aria-checked')==='true'`, '再点记上了');
+  await ev(`${CUP}.click();${later}.click()`); // 喝水那瓶 500 说不准存上没有，原号留着，这次一起补上：两瓶
+  await until(`${water}==='2.5'&&${later}.getAttribute('aria-checked')==='true'`, '再点记上了');
+  assert.equal(new Set(posts.filter(x => x[0] === '/api/body/water').map(x => x[1].request_id)).size, 2);
 });
 
 // 定时器快 50 倍、超时短到十分之一，记下要的是多少毫秒；__frozen = 手机在后台，定时器不走

@@ -22,7 +22,7 @@ it('正在存别的时点「哪里疼」：排着存，存上才说；碰到它�
   assert.doesNotMatch(await text('body'), /先停着，今天碰到/, '还没存上，不说记上了');
   go();
   await has('脖子先停着', TOAST);
-  assert.deepEqual(sent(PAIN), [{ region: 'neck' }]);
+  assert.deepEqual(sent(PAIN).map(b => b.region), ['neck']);
   assert.deepEqual(s.next.pains.map(p => p.region), ['neck'], '后台真有');
   assert.equal(sent(WATER).length, 1);
 });
@@ -68,7 +68,7 @@ it('疼没存上、隔了几天才连上：不自己补存，先问还疼不疼�
   await kept(plus(-9));
   await tap('脖子还疼', HERO);
   await has('脖子先停着', TOAST);
-  assert.deepEqual([sent(PAIN), s.next.pains.map(p => p.region)], [[{ region: 'neck' }], ['neck']]);
+  assert.deepEqual([sent(PAIN).map(b => b.region), s.next.pains.map(p => p.region)], [['neck'], ['neck']]);
   await hasNot('没存上', HERO);
 });
 
@@ -85,6 +85,30 @@ it('疼没存上：同一台设备的另一个标签页里标了好了，这边�
   await ev(`void dispatchEvent(new Event('online'))`);
   await wait(400);
   assert.equal(sent(PAIN).length, n);
+});
+
+it('疼没存上，点了以后在另一台设备标过好了：再试、连上网都不再停，说清楚；后来又疼照样能记', async () => {
+  const heal = () => fetch(s.base + HEAL, { method: 'POST', body: '{"region":"neck"}' });
+  for (const how of ['点再试', '刷新再连上']) {
+    await page('A');
+    await heal(); // 点之前标的好了不算数
+    await wait(50);
+    s.fail = PAIN;
+    await ouch('脖子');
+    await has('脖子疼还没存上', HERO);
+    await heal();
+    if (how === '刷新再连上') { await ev('location.reload()'); await wait(300); await has('脖子疼还没存上', HERO); }
+    s.fail = null;
+    if (how === '点再试') await tap('再存一次脖子疼', HERO); else await ev(`void dispatchEvent(new Event('online'))`);
+    await has('脖子后来标过好了，没有再停', TOAST);
+    assert.equal(await there('撤销', TOAST), false, '没记，没有可撤的');
+    await has('开练', HERO);
+    await hasNot('脖子', '.pg-gym');
+    assert.deepEqual([s.next.pains, await ev(`localStorage.getItem('workbench-hurt')`)], [[], null]);
+  }
+  await ouch('脖子');
+  await has('脖子先停着', TOAST);
+  assert.deepEqual(s.next.pains.map(p => p.region), ['neck']);
 });
 
 it('疼还在存、没个结果就刷新：回来还停着，说没存上，能再试', async () => {
@@ -209,6 +233,8 @@ it('读不到新的：写哪几份、几点读到的，弹层里也写；过了�
   await clock(1, 0, 5);
   await push();
   await has('今天的还没读到', '.gy-act');
+  await has('今天的步数还没读到', '.gy-act');
+  assert.doesNotMatch(await text('.gy-act'), /还没(读到|有)\s*步/, '没有数就不带单位');
   await has('今天喝了多少，还没读到', '.gy-water');
   const [, m, d] = plus(0).split('-').map(Number);
   await has(`${m} 月 ${d} 日 23:50`, '.gy-stale');
@@ -243,6 +269,9 @@ it('身体数据缺一项：只那一格写没读到，不出 NaN 和负数；�
     assert.doesNotMatch(await text('.pg-gym'), NONSENSE, JSON.stringify(Object.keys(more)));
     assert.ok(!(await text('.gy-weight')).includes('没读到') || !more.goal, Object.keys(more)[0]);
   }
+  await page('A', { tweak: x => { x.odd = { '/api/body': { ...base, week: base.week.map((d, i) => (i === 6 ? { ...d, steps: null } : d)) } }; } });
+  await has('今天还没有步数', '.gy-act');
+  assert.doesNotMatch(await text('.gy-act'), /还没(读到|有)\s*步(?!数)/, '没有数就不带单位');
   await page('A', { tweak: x => { x.odd = { '/api/body': { ...base, goal: { ...base.goal, end_day: null }, plan: null } }; } });
   await has('目标有一项没读到', '.gy-weight');
   await tap('改目标', '.gy-weight');

@@ -253,13 +253,24 @@ def test_acute_and_sore_places_still_stop(web, ai):
 
 
 def test_nothing_of_today_to_take_back(web, ai):
-    """今天没排、点开看到的是后面那天，或者今天已经练完：一条不动，不留提示。"""
+    """今天正在练的是别的一天：一条不动，不留提示。"""
     c, cfg, db = web
     edit_d3(c, cfg, db, ai)
-    store.finish_one(db, store.log_session(db, T, "d2", False, [SetLog("lat_pulldown", 1, 40, 10, False)]))
-    was = nxt(c, "d3")
-    assert was["day"] == TOMORROW and was["coach"]["edited"]
-    assert only(c, "d3")["n"] == 0 and nxt(c, "d3") == was and notes(c) == []
+    store.log_session(db, T, "d2", False, [SetLog("lat_pulldown", 1, 40, 10, False)])
+    was = nxt(c)
+    assert only(c, "d3")["n"] == 0 and nxt(c) == was and notes(c) == []
+
+
+def test_extra_today_goes_back_alone(web, ai):
+    """今天练完了，加练选的是明天那天，教练改过它：退今天这次，明天照样用改过的；能撤销。"""
+    c, cfg, db = web
+    edit_d3(c, cfg, db, ai)
+    done(db, T, "d2", "lat_pulldown")
+    ahead, was = nxt(c), nxt(c, "d3")
+    assert was["day"] == TODAY and was["coach"]["edited"] and ahead["day"] == TOMORROW and ahead["coach"]["edited"]
+    r = only(c, "d3")
+    assert r["n"] == 1 and not nxt(c, "d3").get("coach", {}).get("edited") and nxt(c) == ahead
+    assert reset(c, undo=r["undo"])["n"] == 1 and nxt(c, "d3") == was
 
 
 @pytest.mark.parametrize("body,code", [
@@ -377,13 +388,13 @@ def test_whole_reset_does_not_mix_with_another_device(web, monkeypatch):
     assert len(notes(c)) == (1 if other[0]["n"] else 0) and a not in ids(nxt(c, "d3"))
 
 
-@pytest.mark.parametrize("act", ["all", "today", "undo", "heal"])
+@pytest.mark.parametrize("act", ["all", "today", "later", "undo", "heal"])
 def test_every_button_takes_the_write_lock_first(web, act):
     c, cfg, db = web
     later(c, db, "d3")
     r, sql = only(c, "d3"), []
     db.set_trace_callback(sql.append)
-    {"all": lambda: coach.reset(db, T), "today": lambda: coach.reset_today(cfg, db, T, "d2"),
+    {"all": lambda: coach.reset(db, T), "today": lambda: coach.reset_today(cfg, db, T, "d2"), "later": lambda: coach.reset_later(cfg, db, T, T, "d2"),
      "undo": lambda: coach.reset(db, T, r["undo"]), "heal": lambda: coach.healed(db, T, "shoulder")}[act]()
     assert sql[0] == "BEGIN IMMEDIATE" and sql.count("COMMIT") == 1
 
@@ -473,7 +484,7 @@ def test_any_order(web, seed):
             e.used |= e.kind == kind and not e.day and e.said <= day and e not in still
 
     for step in range(14):
-        act = rnd.choice(["say", "say", "only", "only", "only", "all", "undo", "undo", "undo", "hurt", "heal", "train", "late", "next"])
+        act = rnd.choice(["say", "say", "only", "only", "only", "later", "later", "all", "undo", "undo", "undo", "hurt", "heal", "train", "late", "next"])
         kind = rnd.choice(["d2", "d3", "d4"])
         with time_machine.travel(now, tick=False):
             p, on = shown(kind)
@@ -491,6 +502,9 @@ def test_any_order(web, seed):
                 due = other[-1] if other else own["kind"] if own["day"] == now.isoformat() else None
                 out = [e for e in hit if e.day or e.until == now or not e.until and kind == due and e.said < now]
                 pressed(coach.reset_today(cfg, db, now, kind), coach.RESET_TODAY, out, [e for e in hit if e not in out])
+            elif act == "later":
+                top = [e for e in edits if e.kind == kind and live(e, on)][-1:]
+                pressed(coach.reset_later(cfg, db, now, on, kind), coach.RESET_LATER, [e for e in edits if not gone(e) and (not e.day or e.day > now) and e not in top])
             elif act == "all":
                 pressed(coach.reset(db, now), coach.RESET, [e for e in edits if not gone(e)])
             elif act == "undo" and ops:
@@ -521,6 +535,69 @@ def test_any_order(web, seed):
                     if seen.get("edited") or not store.coach_pains(db, now):  # 正疼着：挑中的那份可能整份排不了，计划退回原样
                         assert (seen["why"] if seen.get("edited") else None) == (want[-1] if want else None), (step, act, kind, k, ahead)
             assert [t for t, in db.execute("SELECT text FROM coach_msgs WHERE who = 'note' ORDER BY id")] == [o.text for o in ops if o.on]
+
+
+# ---- 只退后面几天 ----
+def keep(c, kind, day=TODAY):
+    return reset(c, day=day, kind=kind, later=True)
+
+
+@pytest.mark.parametrize("mode,mins", [("rest", None), ("cardio", 20)])
+def test_only_later_days_go_back_and_todays_rest_stays(web, mode, mins):
+    c, _, db = web
+    want, plain = nxt(c)["week"]["days"], nxt(c, "d3")
+    gone = ids(plain)[0]
+    put(db, plain, without(gone))  # 后面 d3 少一个动作
+    put(db, nxt(c, "d4"), mode="rest", until=(T + timedelta(days=2)).isoformat())
+    put(db, nxt(c), day=T, mode=mode, cardio_min=mins)
+    was = nxt(c)
+    r = keep(c, "d2")
+    now = nxt(c)
+    same = lambda p: {k: v for k, v in here(p).items() if k != "days"}  # days 是「换一天练」的选项，后面几天退了跟着变
+    assert r["n"] == 2 and same(now) == same(was) and now["coach"]["mode"] == mode
+    assert now["week"]["days"][1:] == want[1:] and gone in ids(nxt(c, "d3")) and notes(c) == [coach.RESET_LATER]
+    assert reset(c, undo=r["undo"])["n"] == 2 and nxt(c) == was and notes(c) == []
+
+
+def test_only_later_days_when_the_rest_is_tomorrow(web):
+    """今天练完了，教练让歇的是明天：明天那份留着，再后面的退。"""
+    c, _, db = web
+    done(db, T, "d2", "lat_pulldown")
+    put(db, nxt(c, "d3"), mode="rest", until=TOMORROW)
+    put(db, nxt(c, "d4"), without(ids(nxt(c, "d4"))[0]))
+    assert keep(c, "d3", TOMORROW)["n"] == 1
+    days = nxt(c)["week"]["days"]
+    assert days[1]["mode"] == "rest" and not any(d.get("coached") for d in days[2:])
+
+
+def test_only_later_days_leaves_the_past_alone(web):
+    """只有昨天那份旧改动、今天休息：后面没有可退的，昨天那份不动，也不说「回到原计划」。"""
+    c, _, db = web
+    ago = T - timedelta(days=1)
+    put(db, nxt(c, "d3"), day=ago, said=ago)
+    put(db, nxt(c), day=T, mode="rest")
+    rows = lambda: [tuple(r) for r in db.execute("SELECT * FROM coach_edits ORDER BY id")]
+    was = rows()
+    assert keep(c, "d2")["n"] == 0 and rows() == was and notes(c) == []
+
+
+def test_only_later_days_does_nothing_when_the_page_is_stale(web):
+    c, _, db = web
+    put(db, nxt(c, "d3"), without(ids(nxt(c, "d3"))[0]))
+    put(db, nxt(c), day=T, mode="rest")
+    was = nxt(c)
+    assert keep(c, "d2", TOMORROW)["n"] == 0 and nxt(c) == was and notes(c) == []
+    assert c.post("/api/gym/coach/reset", json={"later": True}).status_code == 400 and nxt(c) == was
+
+
+def test_coach_hears_that_only_later_days_went_back(web, ai):
+    c, _, db = web
+    put(db, nxt(c, "d3"), without(ids(nxt(c, "d3"))[0]))
+    put(db, nxt(c), day=T, mode="rest")
+    keep(c, "d2")
+    f = ai(answer())
+    say(c, "好的")
+    assert "只留着 d2 的改动，别的都撤了" in f.bodies[0] and "前面的改动都撤了" not in f.bodies[0]
 
 
 def test_coach_hears_that_only_today_went_back(web, ai):

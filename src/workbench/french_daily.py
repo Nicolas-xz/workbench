@@ -4,7 +4,6 @@
 每天新进卡组：表达本 5 句 + 本周重点规则的错句 2 句；到期的积压超过 MAX_DUE 张就不再加新的（Anki 的做法）。
 排期沿用规则复习的阶梯 1/3/7/14/30 天。卡片和每次自评记在 data/french.db（正本），笔记不动。"""
 import hashlib
-import json
 import math
 import re
 import unicodedata
@@ -12,6 +11,7 @@ from contextlib import closing
 from datetime import date, timedelta
 
 from workbench import french
+from workbench.once import TABLE, once
 
 NEW_X, NEW_F, MAX_DUE, SEC_PER_CARD = 5, 2, 25, 20
 LEVELS = french.LEVELS
@@ -54,22 +54,8 @@ def _db(cfg):
     db.execute("CREATE TABLE IF NOT EXISTS cards(id TEXT PRIMARY KEY, kind TEXT NOT NULL, added TEXT NOT NULL, level INTEGER NOT NULL, due TEXT NOT NULL, last TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS reviews(id TEXT NOT NULL, day TEXT NOT NULL, grade TEXT NOT NULL, was_new INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, fr TEXT NOT NULL, zh TEXT NOT NULL, ctx TEXT NOT NULL, day TEXT NOT NULL)")
-    # 页面带请求号的提交：号和当时的回答，同一个号再来原样答回去
-    db.execute("CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, result TEXT NOT NULL)")
+    db.execute(TABLE)
     return db
-
-
-def once(db, key: str | None, write):
-    """一次提交的查号、写入、记号放在同一个写事务里：同号同时到也只写一次，中途失败整个不算。
-    返回 (回答, 是不是照抄上一次的)。"""
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        if key and (row := db.execute("SELECT result FROM requests WHERE id = ?", (key,)).fetchone()):
-            return json.loads(row[0]), True
-        out = write()
-        if key:
-            db.execute("INSERT INTO requests VALUES(?,?)", (key, json.dumps(out, ensure_ascii=False)))
-    return out, False
 
 
 def _sources(cfg) -> dict[str, dict]:

@@ -22,6 +22,9 @@ export const shown = t => t.replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_, tar
 // 块和列表里用的短标题；弹层里仍显示全文
 export const tidy = t => t.replace(/ · 番茄.*$/, '').replace(/（.*?）/g, '').replace(/ —.*$/, '').replace(/ → .*$/, '').replace(/；.*$/, '');
 
+// 一次提交一个请求号，后端同号只记一次。randomUUID 在局域网 http 下没有，用 getRandomValues
+export const newRid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+
 export const minutes = hm => { const [h, m] = hm.split(':'); return h * 60 + +m; };
 // 一行做到几点（分钟）：睡觉这种没写结束的算半小时；结束早于开始 = 过了午夜，算到 24 点
 export const endMin = r => (r[1] ? (r[1] > r[0] ? minutes(r[1]) : 1440) : minutes(r[0]) + 30);

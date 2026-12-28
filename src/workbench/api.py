@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 import threading
 
-from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, testmode, vault_log, version
+from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, schedule, testmode, vault_log, version
 from workbench.config import load_config
 from workbench.gym import body, coach, plan, store
 from workbench.gym.rules import MUSCLES, REGIONS, load_exercises
@@ -217,9 +217,9 @@ def api_review_weights():
 
 
 @app.get("/api/week")
-def api_week(back: int = Query(0, ge=0, le=6)):
-    """今天起 7 天；back：再往前带几天（主页的周条要本周已经过去的那几天）"""
-    return week_view(load_config(), date.today() - timedelta(days=back), 7 + back)
+def api_week(back: int = Query(0, ge=0, le=6), more: int = Query(0, ge=0, le=7)):
+    """今天起 7 天；back：再往前带几天（主页的周条要本周已经过去的那几天）；more：再往后多给几天（周计划要把周日的事挪到下周一）"""
+    return week_view(load_config(), date.today() - timedelta(days=back), 7 + back + more)
 
 
 class ToggleBody(BaseModel):
@@ -272,19 +272,45 @@ def api_log(start: date, end: date):
     return log.between(_log_db(), start, end)
 
 
-class DoneBody(BaseModel):
+class Spot(BaseModel):
     day: date
     start: str | None = None
     title: str
+
+
+class DoneBody(Spot):
     done: bool = True
     note: str | None = None
+    olds: list[Spot] = []  # 这件事以前待过的位置，那里的勾一起收走
+    carry: bool = False    # 页面自己接着补，不是主人刚点的。打勾：旧位置上有勾才搬；撤勾：day 那个位置也和 olds 一样先查日程
+
+
+def _left(cfg, places: list[Spot]) -> tuple[list[tuple], list[tuple]]:
+    """（这件事真的已经离开的位置，说不准的位置）。如今放着安排的那个位置，勾是那件的，不动，两边都不算。
+    日程里没有那一天就说不准，也不动：只在撤勾时放过它，回头补勾又会把撤掉的搬回来。"""
+    out, unsure = [], []
+    for o in places:
+        day, _ = schedule.load_day(cfg, o.day)
+        if not day or day.source != "schedule":
+            unsure.append((o.day, o.title, o.start))
+        elif not any(r[0] == (o.start or "") and log.norm(r[2]) == log.norm(o.title) for r in day.rows):
+            out.append((o.day, o.title, o.start))
+    return out, unsure
 
 
 @app.post("/api/log/done")
 def api_log_done(b: DoneBody):
-    db = _log_db()
+    db, cfg = _log_db(), load_config()
+    if (b.olds or b.carry) and schedule.schedule_data(cfg)[0] is None:
+        raise HTTPException(503, "日程暂时读不了，完成记录先没动，稍后再试")
+    if b.carry and not b.done:
+        places, unsure = _left(cfg, [b, *b.olds])
+        if places and log.undo_done(db, *places[0], places[1:]):
+            events.publish("log")  # 没撤到就不报：页面一听到就重读、又来接着撤，会转个不停
+        return {"ok": True, "wait": log.has_done(db, unsure)}  # wait：还有勾说不准，没动，下次再来
+    olds, _ = _left(cfg, b.olds)
     try:
-        log.add(db, "done", b.title, b.day, start=b.start, note=(b.note or '').strip() or None) if b.done else log.undo_done(db, b.day, b.title, b.start)
+        log.put_done(db, b.day, b.title, b.start, b.note, olds, b.carry) if b.done else log.undo_done(db, b.day, b.title, b.start, olds)
     except ValueError as e:
         raise HTTPException(400, str(e))
     events.publish("log")
@@ -1021,17 +1047,21 @@ class ResetBody(BaseModel):
     undo: int = Field(0, ge=0)  # 撤销第几次「回到原计划」
     day: date | None = None  # day、kind 一起传：只退今天的这一天（d1–d5），后面几天的改动不动
     kind: str | None = Field(None, pattern=r"^d[1-5]$")
+    later: bool = False  # 反过来：留着 day、kind 那天的，只退后面几天
 
 
 @app.post("/api/gym/coach/reset")
 def api_gym_coach_reset(b: ResetBody):
     today = date.today()
-    if {"day", "kind"} & b.model_fields_set:  # 写了但值是空的也算：当成整体退会把后面几天也退掉
+    if {"day", "kind", "later"} & b.model_fields_set:  # 写了但值是空的也算：当成整体退会把后面几天也退掉
         if not (b.day and b.kind) or "undo" in b.model_fields_set:
-            raise HTTPException(400, "只退今天要 day 和 kind 一起传，不能再带 undo")
-        if b.day != today:
+            raise HTTPException(400, "只退今天、只退后面几天，都要 day 和 kind 一起传，不能再带 undo")
+        if b.later:
+            out = coach.reset_later(load_config(), _gym_db(), today, b.day, b.kind)
+        elif b.day != today:
             raise HTTPException(400, "只能退今天的")
-        out = coach.reset_today(load_config(), _gym_db(), today, b.kind)
+        else:
+            out = coach.reset_today(load_config(), _gym_db(), today, b.kind)
     else:
         out = coach.reset(_gym_db(), today, b.undo)
     events.publish("gym")
@@ -1057,13 +1087,17 @@ class RegionBody(BaseModel):
     region: str
 
 
+class PainBody(RegionBody):
+    ago: float = 0  # 点了多少毫秒了：传多久、不传几点，手机和电脑的钟差几分钟也不会认错先后
+
+
 @app.post("/api/gym/coach/pain")
-def api_gym_coach_pain(b: RegionBody):
+def api_gym_coach_pain(b: PainBody):
     if b.region not in coach.PLACES:
         raise HTTPException(400, "未知部位")
-    coach.hurts(_gym_db(), date.today(), b.region)
+    kept = coach.hurts(_gym_db(), date.today(), b.region, max(b.ago, 0) / 1000)
     events.publish("gym")
-    return {"ok": True}
+    return {"ok": True, "healed": not kept}  # healed：点了以后已经标过好了，这下没记
 
 
 @app.post("/api/gym/coach/heal")
@@ -1182,20 +1216,28 @@ def api_body_weight(b: WeightBody):
     return {"ok": True, "changed": True, "adjust": adjust}
 
 
+class WaterBody(BaseModel):
+    request_id: str | None = Field(default=None, min_length=8, max_length=64)
+    day: date | None = None  # 哪天点的：没回音的隔夜再交，也算点的那天
+
+    def on(self) -> date:
+        return min(self.day or date.today(), date.today())  # 手机的钟可能快一点，不记到明天去
+
+
 @app.post("/api/body/water")
-def api_body_water():
+def api_body_water(b: WaterBody = WaterBody()):
     db = _body_db()
     goal = body.get_goal(db)
     if not goal:
         raise HTTPException(400, "还没设目标，不知道一瓶多少毫升")
-    ml = body.add_water(db, date.today(), goal["bottle_ml"])
+    ml = body.add_water(db, b.on(), goal["bottle_ml"], b.request_id)
     events.publish("gym")
     return {"ok": True, "ml": ml}
 
 
 @app.post("/api/body/water/undo")
-def api_body_water_undo():
-    ml = body.undo_water(_body_db(), date.today())
+def api_body_water_undo(b: WaterBody = WaterBody()):
+    ml = body.undo_water(_body_db(), b.on(), b.request_id)
     events.publish("gym")
     return {"ok": True, "ml": ml}
 

@@ -471,12 +471,80 @@ def test_week_days_without_future_still_present(tmp_path):
 
 
 def test_week_days_forced_kind_keeps_today_done(tmp_path):
+    """这周排的都过了，今天练完又选一天：今天两节都在，先练完的那节放在 before。"""
     cfg = make_cfg(tmp_path, [d(0)])
     db = store.connect(cfg.db_path)
     store.log_session(db, d(3), "d3", False, [SetLog("db_bench", 1, 20, 10, False)])
     store.finish(db, d(3))
+    cell = plan.next_session(cfg, db, d(3), kind="d2")["week"]["days"][3]
+    assert cell["kind"] == "d2" and cell["state"] == "planned"
+    assert cell["before"] == [{"kind": "d3", "muscles": ["chest"]}]
+
+
+def _trained(db, day, kind, move):
+    store.log_session(db, day, kind, False, [SetLog(move, 1, 20, 10, False)])
+    store.finish(db, day)
+
+
+def test_extra_session_is_today_and_tomorrow_stays(tmp_path):
+    cfg = make_cfg(tmp_path, [d(3), d(4)])
+    db = store.connect(cfg.db_path)
+    for i, k in enumerate(["d2", "d3", "d4", "d5"]):  # 都练过，最久没练的是 d2
+        _trained(db, d(3) - timedelta(days=12 - i), k, "lat_pulldown")
+    _trained(db, d(3), "d1", "db_bench")
+    plain = plan.next_session(cfg, db, d(3))
+    assert plain["day"] == d(4).isoformat() and "before" not in plain["week"]["days"][3]
+    r = plan.next_session(cfg, db, d(3), kind="d4")
+    assert (r["day"], r["kind"]) == (d(3).isoformat(), "d4")
+    assert r["week"]["days"][4] == plain["week"]["days"][4]  # 明天原来排的那格一个字不动
+    assert r["week"]["n"] == plain["week"]["n"] + 1
+    # 练起来、练完：今天两节都在，明天还是那一格
+    store.log_session(db, d(3), "d4", False, [SetLog("lat_pulldown", 1, 40, 10, False)])
+    going = plan.next_session(cfg, db, d(3), kind="d4")
+    assert going["open"]["n"] == 1 and going["week"]["days"][3]["before"] == [{"kind": "d1", "muscles": ["chest"]}]
+    store.finish(db, d(3))
+    end = plan.next_session(cfg, db, d(3))["week"]
+    assert end["days"][3] == {"day": d(3).isoformat(), "kind": "d4", "state": "done", "muscles": ["back"],
+                              "before": [{"kind": "d1", "muscles": ["chest"]}]}
+    assert end["days"][4] == plain["week"]["days"][4] and end["done"] == 2
+    # 到了明天，昨天那两节还在
+    assert plan.next_session(cfg, db, d(4))["week"]["days"][3] == end["days"][3]
+
+
+def test_extra_session_same_as_tomorrow_moves_rotation_only(tmp_path):
+    """加练选的正好是明天轮到的那天：明天那格还在，轮到下一个。"""
+    cfg = make_cfg(tmp_path, [d(3), d(4)])
+    db = store.connect(cfg.db_path)
+    _trained(db, d(3), "d1", "db_bench")
+    assert plan.next_session(cfg, db, d(3))["week"]["days"][4]["kind"] == "d2"
     days = plan.next_session(cfg, db, d(3), kind="d2")["week"]["days"]
-    assert days[3] == {"day": d(3).isoformat(), "kind": "d3", "state": "done", "muscles": ["chest"]}
+    assert days[3]["kind"] == "d2" and days[4]["state"] == "planned" and days[4]["kind"] == "d3"
+
+
+def test_picked_on_a_rest_day_is_today(tmp_path):
+    cfg = make_cfg(tmp_path, [d(4)])
+    db = store.connect(cfg.db_path)
+    plain = plan.next_session(cfg, db, d(3))
+    r = plan.next_session(cfg, db, d(3), kind="d5")
+    assert (r["day"], r["kind"]) == (d(3).isoformat(), "d5")
+    assert r["week"]["days"][4] == plain["week"]["days"][4] and plain["day"] == d(4).isoformat()
+    # 只是看后面那一天（preview），不当成今天要练
+    assert plan.next_session(cfg, db, d(3), kind="d5", preview=True)["day"] == d(4).isoformat()
+
+
+@pytest.mark.parametrize("trained", [True, False])
+def test_looking_at_a_later_day_leaves_todays_cell(tmp_path, trained):
+    """这周后面没排了，只是看看 d4：内容照给，今天那格还是练完的 d1（没练就还是休息）。"""
+    cfg = make_cfg(tmp_path, [d(3)] if trained else [])
+    db = store.connect(cfg.db_path)
+    if trained:
+        store.log_session(db, d(3), "d1", False, [SetLog("db_bench", 1, 20, 10, False)])
+        store.finish(db, d(3))
+    plain = plan.next_session(cfg, db, d(3))
+    assert (plain["week"]["days"][3]["state"], plain["kind"]) == ("done" if trained else "rest", None)
+    r = plan.next_session(cfg, db, d(3), kind="d4", preview=True)
+    assert r["week"] == plain["week"]
+    assert r["kind"] == "d4" and _items(r) and _items(r) == _items(plan.next_session(cfg, db, d(3), kind="d4"))
 
 
 def test_week_days_second_open_session_replaces_done(tmp_path):

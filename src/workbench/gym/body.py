@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from workbench.gym import store
+from workbench.once import TABLE, once
 from workbench.schedule import load_day
 
 SCHEMA = """
@@ -26,7 +27,7 @@ SLEEP_TARGET, SLEEP_ENOUGH, MOVE_DEFAULT = 450, 420, 400
 
 def connect(path: Path) -> sqlite3.Connection:
     db = store.connect(path)  # 同一个库：四个环要看今天存过的训练
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA + TABLE)
     return db
 
 
@@ -76,17 +77,19 @@ def water_ml(db: sqlite3.Connection, day: date) -> int:
     return db.execute("SELECT COALESCE(SUM(ml), 0) FROM body_water WHERE day=?", (day.isoformat(),)).fetchone()[0]
 
 
-def add_water(db: sqlite3.Connection, day: date, ml: int) -> int:
-    with db:
+def add_water(db: sqlite3.Connection, day: date, ml: int, request_id: str | None = None) -> int:
+    def write():
         db.execute("INSERT INTO body_water(day, ml, at) VALUES(?,?,?)",
                    (day.isoformat(), ml, datetime.now().isoformat(timespec="seconds")))
-    return water_ml(db, day)
+        return water_ml(db, day)
+    return once(db, request_id and "water:" + request_id, write)[0]
 
 
-def undo_water(db: sqlite3.Connection, day: date) -> int:
-    with db:
+def undo_water(db: sqlite3.Connection, day: date, request_id: str | None = None) -> int:
+    def write():
         db.execute("DELETE FROM body_water WHERE id=(SELECT MAX(id) FROM body_water WHERE day=?)", (day.isoformat(),))
-    return water_ml(db, day)
+        return water_ml(db, day)
+    return once(db, request_id and "water-undo:" + request_id, write)[0]
 
 
 def _mid(goal: dict) -> float:

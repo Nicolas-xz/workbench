@@ -37,8 +37,8 @@ const DESKTOP_ONLY = /^#\/learn(\?|$)/;
 // 本机私有页里本来就往下滚的，名单在 local_extra.mjs；大屏两个尺寸仍只给前沿
 const RADAR = /^#\/radar(\?|$)/;
 const ALLOW_PAGE_SCROLL = new RegExp(`^#/(${["radar", ...(localExtra.SCROLL_PAGES ?? [])].join("|")})(\\?|$)`);
-// 健身页和训练页（同一张页）：900 宽及以下一列往下排，允许整页往下滑（2026-12-28 定）；1024 及以上照旧一屏。只免第 1 条，第 2–6 条照查
-const GYM_NARROW = /^#\/gym(\/train)?(\?|$)/, GYM_NARROW_MAX = 900;
+// 健身页和训练页（同一张页）：1000 宽及以下一列往下排，允许整页往下滑（2026-12-28 定，和 web/gym.css 同一个数）；再宽照旧一屏。只免第 1 条，第 2–6 条照查
+const GYM_NARROW = /^#\/gym(\/train)?(\?|$)/, GYM_NARROW_MAX = 1000;
 const only = opt("--only");
 const routes = [...(only !== null ? only.split(",") : ROUTES).map(r => "#/" + r), ...(opt("--extra") ? [opt("--extra")] : [])];
 if (routes.some(r => /^#\/map/.test(r))) { console.error("不检查 #/map"); process.exit(2); }

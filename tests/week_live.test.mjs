@@ -12,7 +12,7 @@ test('周计划接真数据',async t=>{
  const r=await rig('week-live');
  t.after(()=>r.close());
  const {ev,until,cdp}=r;
- let today,days,log,lost;
+ let today,days,log,lost,far; // far：周计划读不到、日程文件里却有的日子
 
  // 像后端那样真的改日程和完成记录；找不到那一行就记进 lost，最后必须是空的
  const post=r.posts.push.bind(r.posts);
@@ -27,20 +27,31 @@ test('周计划接真数据',async t=>{
      else{const [row]=day.rows.splice(i,1);days.find(d=>d.date===b.to_day).rows.push([b.to_start,b.to_end,row[2],row[3]])}
    }
    if(path==='/api/log/done'){
-     const same=x=>x.day===b.day&&x.start===b.start&&x.title===b.title;
-     if(!b.done)log=log.filter(x=>!same(x));
-     else if(!log.some(same))log=[...log,{kind:'done',day:b.day,start:b.start,title:b.title,note:b.note}];
+     // 和 src/workbench/log.py 的 put_done、undo_done 一样，一步做完；旧位置上如今放着安排的、日程里没有那天的都不动
+     const at=k=>log.find(x=>x.day===k.day&&x.start===k.start&&x.title===k.title);
+     const dayOf=k=>[...days,...far].find(d=>d.date===k.day&&d.source),left=k=>dayOf(k)&&!dayOf(k).rows.some(x=>x[0]===k.start&&x[2]===k.title);
+     const old=(b.olds||[]).filter(left).map(at).filter(x=>x&&x!==at(b)),there=at(b);
+     if(!b.done&&b.carry){ // 页面接着撤的：主位置也一样查，说不准的留着，回一句还有没动的
+       log=log.filter(x=>!old.includes(x)&&!(x===there&&left(b)));
+       r.reply={ok:true,wait:[b,...b.olds].some(k=>!dayOf(k)&&at(k))};
+     }
+     else if(!b.done)log=log.filter(x=>x!==there&&!old.includes(x));
+     else if(old.length||!b.carry){
+       const note=(b.carry?[...old.map(x=>x.note),there?.note]:[there?.note,b.note]).filter(Boolean).reduce((a,n)=>a.includes(n)?a:n.includes(a)?n:a+'；'+n,'')||(b.carry?null:b.note);
+       log=[...log.filter(x=>x!==there&&!old.includes(x)),{kind:'done',day:b.day,start:b.start,title:b.title,note}];
+     }
    }
    r.after?.(entry);
    return post(entry);
  };
- // 周三，13 天，和 /api/week?back=6 给的一样；rows 写「离今天几天」→ 当天的行
+ // 周三，13 天；rows 写「离今天几天」→ 当天的行
  function plan(rows={},done=[],weekday=3){
    r.reset();r.weekday(weekday);r.after=null;
    today=plus(r.api['/api/week'].days[0].date,weekday-1);
    days=Array.from({length:13},(_,i)=>({date:plus(today,i-6),source:'plan',rows:structuredClone(rows[i-6]||[])}));
    log=done.map(([n,start,title,note])=>({kind:'done',day:plus(today,n),start,title,note}));
-   lost=[];
+   lost=[];far=[];r.reply=null;
+   r.hook=(p,b)=>{const o=p==='/api/log/done'&&b&&r.reply;r.reply=null;return o&&[200,o]};
    r.api['/api/week']={days};
    Object.defineProperty(r.api,'/api/log',{get:()=>log,set(){},enumerable:true,configurable:true});
  }
@@ -218,7 +229,7 @@ test('周计划接真数据',async t=>{
    await go();
    await tap('写周报');
    await set('wksEdTitle','写月报');await set('wksEdTime','10:00');await click('#wksEdSave');
-   await saved(4,'标题、时间、补记录、撤记录');
+   await saved(3,'标题、时间、搬记录');
    assert.deepEqual(edits().map(b=>b.op),['update','move']);
    assert.deepEqual(log,[{kind:'done',day:today,start:'10:00',title:'写月报',note:'写了两页'}]);
    await until(find('写月报')+'?.classList.contains("done")');
@@ -239,7 +250,7 @@ test('周计划接真数据',async t=>{
    await until('/时间已经改好，完成记录没改成：.*编的第二次拒绝/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
    r.why={};
    await click('#wksEdSave');
-   await saved(4,'三次点下来每步只成一次');
+   await saved(3,'三次点下来每步只成一次');
    assert.deepEqual(log.map(x=>[x.start,x.title,x.note]),[['10:00','写月报','写了两页']]);
    assert.deepEqual(lost,[]);
  });
@@ -266,9 +277,9 @@ test('周计划接真数据',async t=>{
    const number=()=>text('.energy .k-num'),before=await number();
    await tap('整理照片');await click('#wksEdDone');await saved(1,'完成');
    await until('document.querySelector(".energy .k-num").innerText!=='+J(before));
-   await tap('整理照片');await set('wksEdTime','14:15');await click('#wksEdSave');await saved(4,'挪时间并带走记录');
+   await tap('整理照片');await set('wksEdTime','14:15');await click('#wksEdSave');await saved(3,'挪时间并带走记录');
    await until(find('整理照片 14:15')+'?.classList.contains("done")');
-   await tap('整理照片');await click('#wksEdDone');await saved(5,'撤销');
+   await tap('整理照片');await click('#wksEdDone');await saved(4,'撤销');
    await until('document.querySelector(".energy .k-num").innerText==='+J(before));
    assert.deepEqual(log,[]);
    assert.deepEqual(lost,[]);
@@ -382,6 +393,39 @@ test('周计划接真数据',async t=>{
    await ev('location.hash="#/learn"');
    await until('!document.querySelector("dialog.pg-week")&&!document.querySelector(".pg-week")');
    assert.deepEqual(await ev('__errs'),[]);
+ });
+
+ await t.test('今天是周一：周日的事能挪到下周一，电脑手机都行；下周一还没排就写明，不给挪',async()=>{
+   const sunday=async size=>{await go(size);await ev('document.querySelectorAll(".pg-week .day")[6].click()');await tap('周日的事');await until('document.querySelector("dialog.pg-week")')};
+   const option=()=>ev('(()=>{const o=[...document.querySelector("dialog.pg-week select[id$=Day]").options].at(-1);return [o.textContent,o.disabled]})()');
+   for(const size of [PC,PHONE]){
+     plan({6:[['10:00','11:00','周日的事','flex']]},[[6,'10:00','周日的事','带着的备注']],1);
+     days.push({date:plus(today,7),source:'plan',rows:[]});
+     // 和后端一样：要几天给几天，别的页面没要就没有
+     r.hook=(p,_,q)=>p==='/api/week'&&[200,{days:days.slice(0,7+ +q.get('back')+ +q.get('more'))}];
+     await sunday(size);
+     assert.match((await option())[0],/^下周一/);
+     await click('dialog.pg-week .tomorrow');
+     await saved(2,'挪到下周一，勾跟过去');
+     assert.deepEqual([edits()[0].to_day,edits()[0].to_start,edits()[0].to_end],[plus(today,7),'10:00','11:00']);
+     assert.deepEqual(log.map(x=>[x.day,x.note]),[[plus(today,7),'带着的备注']]);
+     assert.deepEqual(lost,[]);
+     // 下周一还没排
+     plan({6:[['10:00','11:00','周日的事','flex']]},[],1);
+     days.push({date:plus(today,7),source:null,rows:[]});
+     r.hook=(p,_,q)=>p==='/api/week'&&[200,{days:days.slice(0,7+ +q.get('back')+ +q.get('more'))}];
+     await sunday(size);
+     assert.equal(await count('dialog.pg-week .tomorrow'),0);
+     assert.match(await text('dialog.pg-week'),/下周还没排，先挪不过去/);
+     const [label,off]=await option();
+     assert.match(label,/^下周一.*（下周还没排）$/);assert.equal(off,true);
+     await key('Escape');await until('!document.querySelector("dialog.pg-week")');
+     await click('.pg-week .next');
+     await until('document.querySelector(".pg-week .next").disabled');
+     assert.match(await text(size===PC?'.wide':'.agenda'),/下周还没排/);
+     assert.equal(await count('.pg-week .noPlan'),0,'不替主人建');
+     assert.equal(r.posts.length,0);
+   }
  });
 
  await t.test('带日期的旧链接直接看那天；读不到的说一声',async()=>{
@@ -931,10 +975,10 @@ test('周计划接真数据',async t=>{
    r.broken.clear();await sync();
    await until('!document.querySelector(".pg-week .stray")');
    assert.deepEqual([ticks(),await kept()],[[],0]);
-   // 新的写成了、旧的没撤掉，这时撤勾：两条都撤
-   plan({0:DAY},WEEKLY);
+   // 新旧位置上各有一条、搬勾一直没成，这时撤勾：两条都撤
+   plan({0:DAY},[...WEEKLY,[0,'10:00','写周报','补了图']]);
    await go();
-   await ev(`(()=>{const f=fetch;let n=0;fetch=async(a,o)=>{if(o?.method==='POST'&&String(a.url||a).includes('${DONE}')&&++n>1&&n<4)throw TypeError('编的：没送到');return f(a,o)}})()`);
+   await ev(`(()=>{const f=fetch;fetch=async(a,o)=>{if(o?.method==='POST'&&String(a.url||a).includes('${DONE}')&&JSON.parse(o.body).carry)throw TypeError('编的：没送到');return f(a,o)}})()`);
    const m=await perMin();
    await pull('写周报',p=>[p.x,p.y+60*m]);
    await failed();await idle();
@@ -1232,7 +1276,7 @@ test('周计划接真数据',async t=>{
  await t.test('补勾的途中又挪了一次、这次的勾没写上：待补的那条还在，之后补到最后的位置',async()=>{
    for(const reopen of [false,true]){
      await owing();
-     r.broken.clear();await fault(DONE,'hold','ok','drop');
+     r.broken.clear();await fault(DONE,'hold','drop');
      await sync();
      await until('window.__free');
      const m=await perMin();
@@ -1311,7 +1355,7 @@ test('周计划接真数据',async t=>{
  const tickHome=async(on,n)=>{await until(CHECK+'.getAttribute("aria-checked")==='+J(String(!on)));await ev(CHECK+'.click()');for(let i=0;i<200&&logs().length<n;i++)await rest(25);await rest(300)};
  const list=()=>ev('localStorage.'+MARKS);
 
- await t.test('主页勾了又撤：回周计划不再补回来；没撤成的、别的待补、没挪成的都原样留着',async()=>{
+ await t.test('主页勾了又撤：回周计划不再补回来；没撤成、没挪成的，勾和清单都原样留着',async()=>{
    await owing();
    const other={id:7,from:{day:plus(today,-1),start:'12:00',title:'练琴'},note:'半小时',spots:[{day:today,start:'13:00',title:'练琴'}],at:1};
    const add=()=>ev('localStorage.'+MARKS+'=JSON.stringify([...JSON.parse(localStorage.'+MARKS+'),'+J(other)+'])');
@@ -1330,8 +1374,8 @@ test('周计划接真数据',async t=>{
    r.broken.clear();
    await tickHome(false,++n);await wiped();
    assert.deepEqual(ticks(),[],'老位置上那份一起撤');
-   assert.deepEqual(JSON.parse(await list()),[other],'别的待补不动');
-   await go(PC,{keep:true});await rest(600);
+   assert.equal(await list(),was,'清单归周计划管，主页不动它');
+   await go(PC,{keep:true});await paid();await rest();
    assert.deepEqual(ticks(),[],'又补回来了');
    assert.equal(await count('.event.done'),0);
    // 没挪成，10:00 是后来新建的另一件：在主页勾了又撤，原来那件和它那条都不动
@@ -1351,88 +1395,89 @@ test('周计划接真数据',async t=>{
    assert.equal(await list(),kept0);
  });
 
- // ---- 返工：两页同时补同一条、主页撤一半 ----
- // 让某一页停在第几个完成记录请求前（撤10:00、写10:00、读），叫 __go() 才发；die：发出去以后这一页就没了下文，和正好被关掉一样
+ await t.test('删掉了、勾还欠着没撤：日程里没有那天就不动、清单留着，查得到了再撤；早就翻过去的日子也一样',async()=>{
+   for(const n of [0,-20]){
+     const day=()=>n?far[0]:days.find(d=>d.date===today);
+     plan({0:DAY.slice(1)},[[n,'09:00','写周报','写了两页']]);
+     if(!n)Object.assign(day(),{source:null,rows:[]});
+     await go();
+     await ev('localStorage.'+MARKS+'='+J(J([{id:1,from:{day:plus(today,n),start:'09:00',title:'写周报'},note:'写了两页',spots:[],at:1,drop:true}])));
+     await listen();
+     await sync();
+     await until('__said.some(s=>/还没撤掉，会接着撤/.test(s))');
+     await sync();await rest();
+     assert.deepEqual([ticks().length,await kept(),(await said(/会接着撤/)).length],[1,1,1],n+'：没动，还留着，只说一次');
+     assert.ok(logs().length<=2,'不自己转圈');
+     n?far.push({date:plus(today,n),source:'plan',rows:[]}):Object.assign(day(),{source:'plan'});
+     await sync();await paid(n);
+     assert.deepEqual(ticks(),[],n+'：查得到了就撤');
+     assert.ok(logs().every(b=>!b.done&&b.carry),'一直是接着补，不冒充主人点的');
+   }
+   // 回包丢了、勾其实还在：不当撤成了
+   plan({0:DAY.slice(1)},[[0,'09:00','写周报','写了两页']]);
+   await go();await fault(DONE,'drop');
+   await ev('localStorage.'+MARKS+'='+J(J([{id:1,from:{day:today,start:'09:00',title:'写周报'},note:null,spots:[],at:1,drop:true}])));
+   await sync();await rest();
+   assert.deepEqual([ticks().length,await kept()],[1,1]);
+   await sync();await paid();
+   assert.deepEqual(ticks(),[]);
+ });
+
+ // ---- 几个页面同时动同一条：手机用局域网地址打开时浏览器不给排队，全靠后端一步做完 ----
+ // 让某一页停在搬勾的请求前，叫 __go() 才发；die：发出去以后这一页就没了下文，和正好被关掉一样
  const TWO='document.getElementById("two").contentWindow';
- const halt=(win,steps,die)=>ev(`(w=>{const f=w.fetch,steps=${J(steps)}.map(x=>RegExp(x));w.__go=null;w.fetch=async(a,o)=>{
-   const u=String(a.url||a),b=o?.method==='POST'&&u.includes('${DONE}')&&JSON.parse(o.body),tag=b?(b.done?'写':'撤')+b.start:u.includes('/api/log?')?'读':'';
-   if(!tag||!steps.length||!steps[0].test(tag))return f(a,o);
-   steps.shift();if(steps.length)return f(a,o);
+ const halt=(win,die)=>ev(`(w=>{const f=w.fetch;w.__go=null;w.fetch=async(a,o)=>{
+   if(w.__go||o?.method!=='POST'||!String(a.url||a).includes('${DONE}')||!JSON.parse(o.body).carry)return f(a,o);
    await new Promise(k=>w.__go=k);
    const x=await f(a,o);if(${!!die})await new Promise(()=>{});return x}})(${win})`);
- const pair=async (locks,die=true)=>{
+ const pair=async()=>{
    plan({0:[['10:00','11:00','写周报','flex'],['16:00','17:00','修自行车','flex']]},[[0,'09:00','写周报','写了两页'],[0,'10:00','写周报','补了图']]);
    await go();await second();
-   if(!locks)await ev(`[window,${TWO}].forEach(w=>Object.defineProperty(w.navigator,'locks',{value:undefined}))`);
    await ev('localStorage.'+MARKS+'=JSON.stringify([{id:1,from:{day:'+J(today)+',start:"09:00",title:"写周报"},note:"写了两页",spots:[{day:'+J(today)+',start:"10:00",title:"写周报"}],at:1}])');
-   await halt(TWO,['^撤10'],die);
+   await halt(TWO,true);
    await ev(TWO+'.document.querySelector(".pg-week .sync").click()');await until(TWO+'.__go');
  };
- // 第二页那一下撤勾这时才到，到了页面就关掉
- const strike=async()=>{const n=logs().length;await ev(TWO+'.__go()');for(let i=0;i<200&&logs().length===n;i++)await rest(25);assert.deepEqual([logs()[n].done,logs()[n].start],[false,'10:00']);await ev('document.getElementById("two").remove()')};
- await t.test('两页同时补同一条，一页撤了新位置就关掉：勾和两句备注都还在',async()=>{
-   await pair(true);
-   await sync();await rest(700); // 第二页还停在半路，这一页要等它
-   await strike();await rest();await sync();await paid();
-   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']]);
- });
- await t.test('浏览器不能排队时靠核对：撤旧的之前、划掉清单之前新位置没了或备注不对，都留着下次补',async()=>{
-   for(const [name,steps] of [['撤旧的之前没了',['^写10','.']],['划掉清单之前没了',['^撤09']]]){
-     await pair(false);
-     await halt('window',steps);await sync();await until('window.__go');
-     await strike();await ev('__go()');await rest();
-     assert.equal(await kept(),1,name+'：清单要留着');
-     await sync();await paid(name);
-     assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']],name);
-   }
-   // 这一页全补完、清单也划掉了，第二页那一下撤勾才到，接着写又没写成：第二页要把清单补回来
-   await pair(false,false);
-   await ev(`(w=>{const f=w.fetch;w.fetch=(a,o)=>o?.method==='POST'&&JSON.parse(o.body).done?Promise.reject(TypeError('编的：没送到')):f(a,o)})(${TWO})`);
-   await sync();await paid();
-   await ev(TWO+'.__go()');await rest(700);
-   assert.deepEqual([ticks(),await kept()],[[],1],'新位置撤了又没写回：清单要在');
-   await ev('document.getElementById("two").remove()');await sync();await paid();
-   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']]);
-   await pair(false);await ev('document.getElementById("two").remove()');
-   await halt('window',['^写10','.']);await sync();await until('window.__go');
+ // 第二页那一下搬勾这时才到，到了页面就关掉
+ const strike=async()=>{const n=logs().length;await ev(TWO+'.__go()');for(let i=0;i<200&&logs().length===n;i++)await rest(25);assert.deepEqual([logs()[n].carry,logs()[n].start],[true,'10:00']);await ev('document.getElementById("two").remove()')};
+ await t.test('两页同时补同一条，一页发出去就关掉：先到后到都一样，勾和两句备注都还在、不重复',async()=>{
+   await pair();
+   await sync();await paid(); // 第二页还停在半路，这一页不用等它
+   await strike();await rest();await sync();await rest();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']],'后到');
+   await pair();
+   await strike();
+   assert.equal(await kept(),1,'那一页关了，清单还没划掉');
+   await sync();await paid();await rest();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图']],'先到');
+   // 第二页的搬勾晚到，这中间主人已经把勾撤了：不又冒出来
+   await pair();
+   await tap('写周报');await click('#wksEdDone');await wiped();await idle();
+   await strike();await sync();await rest();
+   assert.deepEqual([ticks(),await kept()],[[],0],'撤掉的又冒出来');
+   // 发出去之前，别处改了新位置上的备注：并上改过的那句
+   await pair();await ev('document.getElementById("two").remove()');
+   await halt('window');await sync();await until('window.__go');
    log=log.map(x=>x.start==='10:00'?{...x,note:'别处写的'}:x);
-   await ev('__go()');await rest();
-   assert.equal(log.length,2,'备注不对，旧的先不撤');
-   await sync();await paid();
-   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；补了图；别处写的']]);
+   await ev('__go()');await paid();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','写了两页；别处写的']]);
  });
 
  // 挪到 10:00、勾没跟上，到主页把 10:00 勾上
  const homeOwing=async()=>{await owing();r.broken.clear();await home();const n=logs().length+1;await tickHome(true,n);assert.equal(log.length,2);return n+1};
- await t.test('主页撤勾，老位置上那份没撤成：清单留着，回周计划接着撤，不留没主的勾',async()=>{
-   for(const how of ['没送到','没送到，回来还是不行','读不到日程']){
+ await t.test('主页撤勾没成：说一声，新旧两处都不动；再撤一次两处一起没，不撤就由周计划接着补',async()=>{
+   for(const how of ['没送到，再撤一次','日程读不了，再撤一次','没送到，回周计划']){
      const n=await homeOwing();
-     if(how==='读不到日程')r.broken.add('/api/week');else await fault(DONE,'ok','drop');
-     await tickHome(false,n);
-     assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']],how);
-     assert.equal(await kept(),1,how+'：清单没留住，这个勾没人管了');
-     r.broken.clear();
-     if(how.includes('还是不行')){
-       r.broken.add(DONE);
-       await go(PC,{keep:true});await until('document.querySelector(".pg-week .stray")');
-       await click('.pg-week .stray');
-       assert.match(await box(),/完成记录还没撤掉[^]*会自动撤/);assert.doesNotMatch(await box(),/安排已经删了/,'安排没删，只是撤了勾');
-       await shut();r.broken.clear();await sync();
-     }else await go(PC,{keep:true});
-     await paid(how);await rest();
-     assert.deepEqual(ticks(),[],how);
-     assert.equal(await count('.event.done'),0,how);
+     if(how.startsWith('日程'))r.why[DONE]='日程暂时读不了';else await fault(DONE,'drop');
+     await ev(CHECK+'.click()');await until('/没改成/.test(document.querySelector(".k-toast.open")?.textContent)');await rest();
+     assert.deepEqual(ticks().map(x=>x[1]).sort(),['09:00','10:00'],how);
+     assert.equal(await kept(),1,how);
+     r.why={};
+     const again=how.includes('再撤');
+     if(again){await tickHome(false,n);assert.deepEqual(ticks(),[],how)}
+     await go(PC,{keep:true});await paid(how);await rest();
+     assert.deepEqual(ticks(),again?[]:[[today,'10:00','写周报','写了两页']],how);
+     assert.equal(await count('.event.done'),+!again,how);
    }
-   // 读不到日程，其实根本没挪成：原来那件的勾不能动
-   plan({0:DAY},WEEKLY);
-   await go();const m=await perMin();
-   r.broken.add(EDIT);await pull('写周报',p=>[p.x,p.y+60*m]);
-   await until('/时间没改成/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
-   r.broken.clear();days[6].rows.push(['10:00','11:00','写周报','flex']);
-   await home();const n=logs().length;await tickHome(true,n+1);
-   r.broken.add('/api/week');await tickHome(false,n+2);
-   r.broken.clear();await go(PC,{keep:true});await later();await sync();await paid();await rest();
-   assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']]);
  });
  await t.test('主页撤勾，原位置在 6 天以外、日程里读不到：说不准还在不在，那天的勾不动',async()=>{
    plan({0:[['10:00','11:00','写周报','flex']]},[[-8,'09:00','写周报','写了两页']]);
@@ -1450,7 +1495,7 @@ test('周计划接真数据',async t=>{
    await ev('localStorage.__was=localStorage.'+MARKS+';localStorage.'+MARKS+'="[]"');
    await second();
    await ev('localStorage.'+MARKS+'=localStorage.__was');
-   await halt(TWO,['^撤10']);
+   await halt(TWO);
    await ev(TWO+'.document.querySelector(".pg-week .sync").click()');await until(TWO+'.__go');
    await ev(CHECK+'.click()');await rest(700);
    await ev(TWO+'.__go()');await rest(1500);await paid();

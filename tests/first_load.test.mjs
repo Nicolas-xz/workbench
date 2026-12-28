@@ -15,7 +15,7 @@ for (const [hash, [p, fail]] of Object.entries(RETRY)) test(`${hash}：第一次
   await ev('__pass(30000)');
   await until(says(fail), fail);
   net.hang = {};
-  await ev('__pass(60000)');
+  await ev(hash === '#/gym' ? NEXT_TRY : '__pass(60000)'); // 健身页从打开就开始数一分钟，别的页从写了没读到再数
   await until(says(PAGES.find(x => x[0] === hash)[1]), '重试后画出来');
 });
 
@@ -42,12 +42,29 @@ test('健身页：画好以后重读一直不回，旧内容还在，一分钟�
   await ev(NEXT_TRY);
   await until(titled('改过的计划'), '重试读到就换成新的');
 });
+test('健身页：有一份一直没读到，后台推来的更新照样去读，到点也照样重读', { timeout: 30_000 }, async () => {
+  gym.use('A');
+  await open('/#/gym', { '/api/gym/volume': Infinity });
+  await until(titled('背'), '健身页画出来');
+  await stuck();
+  gym.next.days[1].name = '推来的计划';
+  await ev("dispatchEvent(new CustomEvent('live',{detail:'gym'}))"); // 只推一声，漏了就没了
+  await until(titled('推来的计划'), '推一声就换成新的');
+  gym.next.days[1].name = '到点读的计划';
+  await ev('__pass(30000)');
+  assert.ok(await ev(titled('推来的计划')), '还没到一分钟');
+  await ev('__pass(30000)');
+  await until(titled('到点读的计划'), '从打开算起一分钟就重读');
+});
 test('健身页：换一天练时没读到，不留着原来那天的内容', { timeout: 30_000 }, async () => {
-  await gymDrawn();
+  gym.use('A');
+  await open('/#/gym', { '/api/gym/volume': 1 }); // 别的有一份还没读完就换：到点照样重读（机器忙时偶尔红的就是这个）
+  await until(titled('背'), '健身页画出来');
   try {
     net.hang = { '/api/gym/next': Infinity };
     await ev("[...document.querySelectorAll('.gy-hero button')].find(b=>b.innerText==='换一天').click()");
     await ev("[...document.querySelectorAll('dialog.k-sheet .gy-opt')].find(b=>b.querySelector('b').innerText==='腿').click()");
+    await stuck(2); // 换一天那次真的问到了服务器，再拨钟
     await failedNow();
     await until(says('今天的训练没读到'), '写没读到');
     assert.ok(!await ev(titled('背')), '原来那天的内容不能留着，会以为已经换过去了');

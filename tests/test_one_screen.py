@@ -1,4 +1,7 @@
 """一屏检查（tools/check_one_screen.mjs）的浏览器测试：假页面跑真脚本。"""
+import re
+from pathlib import Path
+
 import pytest
 
 from test_check import _run_one_screen, _serve_dynamic, requires_browser
@@ -73,14 +76,23 @@ def _marks(out, route):
     return got
 
 
+def test_gym_scroll_width_is_the_same_everywhere():
+    """页面从多宽起改成往下滑，样式、脚本、一屏检查、产品说明写的是同一个数。"""
+    root = Path(__file__).parents[1]
+    said = {p: re.search(pat, (root / p).read_text(encoding="utf-8")).group(1) for p, pat in {
+        "web/gym.css": r"往下滑 \*/\s*@media \(max-width: (\d+)px\)", "web/gym-view.js": r"narrow = matchMedia\('\(max-width: (\d+)px\)'\)",
+        "tools/check_one_screen.mjs": r"GYM_NARROW_MAX = (\d+)", "PRODUCT.md": r"健身页和训练页在 (\d+) 宽及以下"}.items()}
+    assert len(set(said.values())) == 1, said
+
+
 TALL = PAGE % "app.innerHTML = '<div style=\"height:3000px\">长</div>';"
 
 
 @pytest.mark.browser
 @requires_browser
 @pytest.mark.parametrize("route", ["#/gym", "#/gym/train"])
-def test_gym_may_scroll_only_at_900_and_below(route):
-    """健身页和训练页：900 宽及以下整页往下滑不算；1024 及以上照旧要一屏。"""
+def test_gym_may_scroll_only_at_1000_and_below(route):
+    """健身页和训练页：1000 宽及以下整页往下滑不算；再宽照旧要一屏。"""
     got = _marks(_check(TALL, "--extra", route).stdout, route)
     assert {w for w, v in got.items() if "✗" in v} == {1440, 1280, 1366, 1180, 1024}, got
     assert all(any("整页要往下滑" in x for x in got[w]) for w in (1440, 1024)), got

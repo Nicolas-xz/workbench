@@ -60,7 +60,7 @@ export async function rig(prefix) {
       if (me.why[p]) return json({ detail: me.why[p] }, 422);
       const body = post != null && JSON.parse(post);
       if (post != null) me.posts.push([p, body]);
-      const own = await me.hook?.(p, post != null ? body : undefined); // 某页自己的假接口：回 [状态码, 内容]，不归它管就回空
+      const own = await me.hook?.(p, post != null ? body : undefined, at.searchParams); // 某页自己的假接口：回 [状态码, 内容]，不归它管就回空
       if (own) return json(own[1], own[0]);
       const radar = p.match(/^\/api\/radar\/items\/([^/]+)(\/state)?$/);
       if (radar) { const x = radarItem(radar[1]); if (!x) return json({}, 404); if (radar[2]) Object.assign(x, body); return json({ ...x, deep_dive: x.has_deep_dive ? DIVE : null }); }

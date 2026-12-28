@@ -7,7 +7,7 @@ from datetime import date
 from fastapi.testclient import TestClient
 
 from test_french_daily import cfg as daily_cfg, ex
-from workbench import api, french_coach, french_daily as fd, french_life as fl
+from workbench import api, french_coach, french_daily as fd, french_life as fl, once
 
 RID, RID2 = "req-0000-1111", "req-0000-2222"
 T = date.today()
@@ -131,10 +131,10 @@ def test_failed_first_write_leaves_nothing_and_the_same_id_records_later(tmp_pat
         raise sqlite3.OperationalError("disk I/O error")
 
     # 打分：卡和自评已经写进事务了，记号那一步坏掉
-    real_json = fd.json
-    monkeypatch.setattr(fd, "json", type("J", (), {"loads": real_json.loads, "dumps": boom}))
+    real_json = once.json
+    monkeypatch.setattr(once, "json", type("J", (), {"loads": real_json.loads, "dumps": boom}))
     assert grade(t, RID).status_code == 503 and rows(c) == (0, 0, 0)
-    monkeypatch.setattr(fd, "json", real_json)
+    monkeypatch.setattr(once, "json", real_json)
     assert grade(t, RID).status_code == 200 and rows(c) == (1, 0, 0)
     # 接话：最后记词数那一步坏掉
     real_words = french_coach._record

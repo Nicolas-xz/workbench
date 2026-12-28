@@ -1,7 +1,7 @@
 // 健身页：读不到、慢、空、最长的字、五种尺寸、过零点、存失败、连点、撤销搭着别的操作、旧链接。假后台在 gym_coach_fake.mjs，全是编的数据。
 import assert from 'node:assert/strict';
 import { scene as makeScene } from './gym_coach_fake.mjs';
-import { AUDIT, BOX, COACH, HERO, LOG, SHUT, TOAST, adj, boot, br, clock, doSet, endIt, ev, has, hasNot, lat, local, mine, page, plus, press, s, saved, sent, settled, still, tap, text, there, until, wait } from './gym_rig.mjs';
+import { AUDIT, BOX, COACH, HERO, LOG, SHUT, TOAST, adj, boot, br, clock, doSet, endIt, ev, has, hasNot, lat, local, mine, page, plus, press, s, saved, sent, settled, size, still, tap, text, there, until, wait } from './gym_rig.mjs';
 
 const it = boot('gym-page-ui-');
 const API = { next: '/api/gym/next', volume: '/api/gym/volume', body: '/api/body', week: '/api/week', coach: '/api/gym/coach' };
@@ -182,18 +182,16 @@ it('喝水存得慢：隔开点两下记两瓶，手抖连点只记一瓶，被�
 
 it('两瓶里前一瓶没存上：不能只说「喝了一瓶」，要说还有没存上的；再点一次就不提了', async () => {
   await page('A');
-  let open, k = 0;
+  let open;
   s.hold = new Promise(ok => { open = ok; });
-  Object.defineProperty(s, 'fail', { configurable: true, get: () => (k++ ? null : WATER), set() {} }); // 只有第一瓶存不上
-  try {
-    await tap('喝一瓶', cup);
-    await wait(700);
-    await tap('喝一瓶', cup);
-    s.hold = null;
-    open();
-    await has('喝了一瓶，0.5 L。记喝水还没存上，再点一次', TOAST);
-    assert.equal(s.mine.water, 500);
-  } finally { delete s.fail; s.fail = null; }
+  s.mute = [WATER, false, 1, 400]; // 只有第一瓶后台不收
+  await tap('喝一瓶', cup);
+  await wait(700);
+  await tap('喝一瓶', cup);
+  s.hold = null;
+  open();
+  await has('喝了一瓶，0.5 L。记喝水还没存上，再点一次', TOAST);
+  assert.equal(s.mine.water, 500);
   await wait(650);
   await tap('喝一瓶', cup);
   await has('1 / 2 L', cup);
@@ -202,82 +200,257 @@ it('两瓶里前一瓶没存上：不能只说「喝了一瓶」，要说还有�
 
 // 存东西等 15 秒没回音就放弃：测试里等不了那么久，改成半秒
 const hasty = () => ev(`(()=>{const f=AbortSignal.timeout.bind(AbortSignal);AbortSignal.timeout=ms=>f(ms===15000?500:ms)})()`);
-it('喝水存了没回音：先重读一次再说；其实存上了就说存上了、不叫再点，没存上才叫再点，读不到就叫先别点', async () => {
+// 一共交了几下、几个号
+const rids = (p = WATER) => { const v = sent(p).map(b => b.request_id); return [v.length, new Set(v).size]; };
+it('喝水没回音：拿原来那个号再交一次来确认，存没存上都只多一瓶，不叫再点', async () => {
   await page('A', { tweak: x => { x.mine.water = 500; } });
   await hasty();
-  s.mute = [WATER, true];
-  await tap('喝一瓶', cup);
-  await has('没有回音，正在看存上没有', TOAST);
-  await has('喝了一瓶，0.5 L', TOAST);
-  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
+  for (const [stored, litre] of [[true, '1'], [false, '1.5']]) {
+    s.posts.length = 0;
+    s.mute = [WATER, stored, 1];
+    await tap('喝一瓶', cup);
+    await has('喝了一瓶，0.5 L', TOAST);
+    assert.doesNotMatch(await text(TOAST), /再点|没存上/);
+    await has(`${litre} / 2 L`, cup);
+    assert.deepEqual(rids(), [2, 1]);
+    assert.equal(sent(WATER)[0].day, plus(0));
+    await wait(650);
+  }
+  s.posts.length = 0;
+  s.mute = [WATER + '/undo', true, 1];
+  await tap('撤销一瓶', cup);
+  await has('撤销了一瓶', TOAST);
   await has('1 / 2 L', cup);
-  await tap('撤销', TOAST);
-  await has('0.5 / 2 L', cup);
-  // 没存上
+  assert.deepEqual(rids(WATER + '/undo'), [2, 1]);
+  // 新点的一下是新的号
   await wait(650);
+  await tap('喝一瓶', cup);
+  await has('1.5 / 2 L', cup);
+  await wait(650);
+  await tap('喝一瓶', cup);
+  await has('2 / 2 L', cup);
+  assert.deepEqual(rids(), [2, 2]);
+});
+
+it('喝水连着两次没回音，另一台设备刚好记过一瓶：不认成自己的；留在本机，连上拿原号补存', async () => {
+  await page('A');
+  await hasty();
   s.mute = [WATER, false];
   await tap('喝一瓶', cup);
-  await has('记喝水：没存上，再点一次', TOAST);
-  s.mute = null;
-  await wait(650);
-  await tap('喝一瓶', cup);
-  await has('喝了一瓶，0.5 L', TOAST);
-  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
-  assert.equal(s.mine.water, 1000);
-  // 没回音，也读不到新的；别的事存上了也不许带一句「再点一次」
-  await wait(650);
-  s.mute = [WATER, true];
-  s.broken.add('/api/body');
-  await tap('喝一瓶', cup);
-  await has('先别再点', TOAST);
+  s.mine.water += 500; // 另一台设备
+  await has('没有回音，正在看存上没有', TOAST);
+  await has('记喝水：没有回音，先留在这台设备上，连上会自己补存，不用再点', TOAST);
+  await has('0.5 / 2 L', cup);
+  await has('一瓶还没存上', cup);
+  assert.doesNotMatch(await text(TOAST), /喝了/);
+  // 别的事存上了，不带「再点一次」
   await tap('哪里疼', '.gp-stop');
   await tap('膝盖', BOX);
   await has('膝盖先停着', TOAST);
   assert.doesNotMatch(await text(TOAST), /再点/);
-  s.broken.clear();
+  s.mute = null;
   await push();
-  await has('1.5 / 2 L', cup);
+  await has('补记了一瓶水', TOAST);
+  await has('1 / 2 L', cup);
+  await hasNot('还没存上', cup);
+  assert.equal(rids()[1], 1);
+  assert.equal(await ev(`localStorage.getItem('workbench-water')`), null);
+  await again();
+  assert.equal(s.mine.water, 1000);
 });
 
-it('隔开点两瓶，一瓶没回音：按重读到的数说几瓶；撤一瓶没回音也一样', async () => {
+it('喝水没回音就刷新、过零点、断网再连上：还是原来那个号，算在点的那天', async () => {
   await page('A');
   await hasty();
-  s.mute = [WATER, true];
+  s.mute = [WATER, true]; // 其实存上了
+  await tap('喝一瓶', cup);
+  await settled(() => sent(WATER).length === 1, '交了一次');
+  await ev('location.reload()'); // 连确认都没来得及
+  await settled(() => sent(WATER).length >= 2, '进页就拿原号再交');
+  await until(`document.querySelector('.gy-water .gy-count')`);
+  assert.equal(s.mine.water, 500);
+  s.mute = null;
+  await ev('location.reload()');
+  await has('补记了一瓶水', TOAST);
+  await has('0.5 / 2 L', cup);
+  assert.deepEqual([rids()[1], s.mine.water], [1, 500]);
+  // 断网：请求发不出去
+  await hasty();
+  s.posts.length = 0;
+  await ev(`(()=>{const f=window.fetch;window.fetch=(u,o)=>String(u).includes('/body/water')&&!window.__net?Promise.reject(new TypeError('编的')):f(u,o)})()`);
+  await tap('喝一瓶', cup);
+  await has('先留在这台设备上', TOAST);
+  await clock(1, 0, 5);
+  await ev(`void (window.__net=true,dispatchEvent(new Event('online')))`);
+  await has('补记了一瓶水，算在点的那天', TOAST);
+  assert.deepEqual(sent(WATER).map(b => b.day), [plus(0)]);
+});
+
+it('隔开点两瓶，前一瓶没回音：按先后交，说两瓶；都没回音就写两瓶还没存上，再撤一瓶也排在后面', async () => {
+  await page('A');
+  await hasty();
+  s.mute = [WATER, false, 1];
   await tap('喝一瓶', cup);
   await wait(700);
-  s.mute = null;
   await tap('喝一瓶', cup);
   await has('1 / 2 L', cup);
+  assert.equal(rids()[1], 2);
   await wait(650);
-  s.mute = [WATER, true]; // 第一瓶存了没回音，等着的时候又点第二瓶，第二瓶正常回
-  await ev(`(()=>{const f=AbortSignal.timeout;AbortSignal.timeout=ms=>f(ms===15000?1500:ms)})()`);
+  s.mute = [WATER, false];
   await tap('喝一瓶', cup);
   await wait(700);
   await tap('喝一瓶', cup);
-  s.mute = null;
-  await has('喝了两瓶，1 L', TOAST);
-  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
-  assert.equal(s.mine.water, 2000);
-  await tap('撤销', TOAST);
-  await has('撤销了两瓶', TOAST);
+  await has('两瓶还没存上', cup);
+  for (const [w, h] of [[1912, 914], [1440, 900], [1280, 800], [1001, 800], [390, 844]]) { // 卡窄的时候，标题不能被挤成竖排
+    await size(w, h);
+    await still();
+    assert.ok(await ev(`document.querySelector('.gy-water h2').offsetHeight`) <= 20, `${w}：「喝水」被挤成两行`);
+    assert.deepEqual(await ev(AUDIT), [], `${w}`);
+  }
   await wait(650);
-  s.mute = [WATER, false]; // 没回音的那瓶没存上，另一瓶存上了：不能拿存上的那瓶顶
-  await tap('喝一瓶', cup);
+  await tap('撤销一瓶', cup);
   await wait(700);
-  await tap('喝一瓶', cup);
+  assert.equal(sent(WATER + '/undo').length, 0); // 前面的还没存上，先撤会撤错
   s.mute = null;
-  await has('喝了一瓶，0.5 L。记喝水还没存上，再点一次', TOAST);
+  await push();
+  await has('1.5 / 2 L', cup);
+  await hasNot('还没存上', cup);
   assert.equal(s.mine.water, 1500);
+});
+
+// 本机欠着的：上次点了没有准话，留到现在
+const owe = list => ev(`localStorage.setItem('workbench-water',${JSON.stringify(JSON.stringify(list))})`);
+const daysOf = p => sent(p).map(b => b.day);
+it('补交昨天欠的那瓶不算进这次：说喝了一瓶，另说补记了；撤销只撤这次的一瓶', async () => {
+  await page('A', { tweak: x => { x.mine.water = 500; } });
+  await owe([{ id: 'old-a', dir: 1, day: plus(-1), bad: true }]);
+  await tap('喝一瓶', cup);
+  await has('喝了一瓶，0.5 L。补记了一瓶水，算在点的那天', TOAST);
+  await has('1 / 2 L', cup);
+  assert.deepEqual(daysOf(WATER), [plus(-1), plus(0)]);
+  await tap('撤销', TOAST);
+  await has('撤销了一瓶', TOAST);
+  await has('0.5 / 2 L', cup);
+  await wait(300);
+  assert.deepEqual([daysOf(WATER + '/undo'), s.mine.water], [[plus(0)], 500]);
+});
+
+it('欠着的补上了、这一瓶没回音：补上的当时就说，下一次的数不接着加', async () => {
+  await page('A', { tweak: x => { x.mine.water = 500; } });
+  await hasty();
+  await owe([{ id: 'old-a', dir: 1, day: plus(0), bad: true }]);
+  s.mute = (p, b) => (p === WATER && b.request_id !== 'old-a' ? [false] : null);
+  await tap('喝一瓶', cup);
+  await has('记喝水：没有回音，先留在这台设备上，连上会自己补存，不用再点。之前欠的已补记了一瓶水', TOAST);
+  await has('1 / 2 L', cup);
+  await has('一瓶还没存上', cup);
+  s.mute = null;
   await wait(650);
-  await tap('喝一瓶', cup); // 照着再点，就不提了
+  await tap('喝一瓶', cup);
+  await has('喝了一瓶，0.5 L。补记了一瓶水', TOAST);
   await has('2 / 2 L', cup);
-  await hasNot('没存上', TOAST);
-  await wait(650);
-  s.mute = [WATER + '/undo', true];
+  await tap('撤销', TOAST);
+  await has('1.5 / 2 L', cup);
+  await wait(300);
+  assert.deepEqual([sent(WATER + '/undo').length, s.mine.water], [1, 1500]);
+});
+
+it('头一次交就回 502：不管其实存上没有，拿原来那个号再问一次，都只多一瓶；一直 502 就留着，好了自己补', async () => {
+  await page('A', { tweak: x => { x.mine.water = 500; } });
+  for (const [stored, litre] of [[true, '1'], [false, '1.5']]) {
+    s.posts.length = 0;
+    s.mute = [WATER, stored, 1, 502];
+    await tap('喝一瓶', cup);
+    await has('喝了一瓶，0.5 L', TOAST);
+    await has(`${litre} / 2 L`, cup);
+    assert.deepEqual(rids(), [2, 1]);
+    assert.equal(await ev(`localStorage.getItem('workbench-water')`), null);
+    await wait(650);
+  }
+  for (const [stored, litre] of [[true, '2'], [false, '2.5']]) { // 再问也是 502：说不准，留着号，不叫再点
+    s.posts.length = 0;
+    s.mute = [WATER, stored, 0, 502];
+    await tap('喝一瓶', cup);
+    await has('先留在这台设备上，连上会自己补存，不用再点', TOAST);
+    await has('一瓶还没存上', cup);
+    s.mute = null;
+    await push();
+    await has('补记了一瓶水', TOAST);
+    await has(`${litre} / 2 L`, cup);
+    await hasNot('还没存上', cup);
+    assert.equal(rids()[1], 1);
+    await wait(650);
+  }
+  s.posts.length = 0;
+  s.mute = [WATER + '/undo', true, 1, 502];
   await tap('撤销一瓶', cup);
   await has('撤销了一瓶', TOAST);
-  assert.doesNotMatch(await text(TOAST), /再点|没存上/);
-  assert.equal(s.mine.water, 1500);
+  await has('2 / 2 L', cup);
+  assert.deepEqual(rids(WATER + '/undo'), [2, 1]);
+  // 后台说清楚了不收（4xx）：没存上就是没存上，不留号
+  await wait(650);
+  s.mute = [WATER, false, 1, 400];
+  await tap('喝一瓶', cup);
+  await has('记喝水：没存上，再点一次', TOAST);
+  await hasNot('还没存上', cup);
+  assert.equal(await ev(`localStorage.getItem('workbench-water')`), null);
+});
+
+it('隔开点三下，中间那下断网：说喝了两瓶、补记一瓶，撤销撤两瓶；三下都断，连上后再点只算那一下', async () => {
+  await page('A');
+  let open;
+  const three = async () => { for (let i = 0; i < 3; i++) { await tap('喝一瓶', cup); await wait(700); } };
+  s.hold = new Promise(ok => { open = ok; });
+  s.mute = (p, b) => (p === WATER && b.request_id !== sent(WATER)[0].request_id && sent(WATER).filter(x => x.request_id === b.request_id).length < 3 && rids()[1] === 2 ? [false] : null); // 第二个号头两次都断
+  await three();
+  await hasty(); // 第一下还压着，压着的那次不受影响
+  s.hold = null;
+  open();
+  await has('喝了两瓶，1 L。补记了一瓶水', TOAST);
+  await has('1.5 / 2 L', cup);
+  await tap('撤销', TOAST);
+  await has('撤销了两瓶', TOAST);
+  await has('0.5 / 2 L', cup);
+  assert.equal(sent(WATER + '/undo').length, 2);
+  s.posts.length = 0;
+  s.mute = [WATER, false];
+  await wait(650);
+  await three();
+  await has('3 瓶还没存上', cup);
+  s.mute = null;
+  await tap('喝一瓶', cup);
+  await has('喝了一瓶，0.5 L。补记了 3 瓶水', TOAST);
+  await has('2.5 / 2 L', cup);
+  assert.equal(rids()[1], 4);
+  await tap('撤销', TOAST);
+  await has('2 / 2 L', cup);
+});
+
+it('正在存的时候连上网去补交旧欠：排在后面的那瓶还归自己说，不算进补记里', async () => {
+  await page('A');
+  let open;
+  s.hold = new Promise(ok => { open = ok; });
+  await tap('喝一瓶', cup);
+  await settled(() => sent(WATER).length === 1, '第一瓶在路上');
+  await ev(`localStorage.setItem('workbench-water',JSON.stringify([{id:'old-a',dir:1,day:${JSON.stringify(plus(-1))},bad:true},...JSON.parse(localStorage.getItem('workbench-water'))]))`);
+  await ev(`void dispatchEvent(new Event('online'))`);
+  await wait(700);
+  await tap('喝一瓶', cup);
+  s.hold = null;
+  open();
+  await has('补记了一瓶水，算在点的那天。喝了两瓶，1 L', TOAST); // 补记排在第二瓶前面，先说
+  assert.deepEqual([rids(), s.mine.water], [[3, 3], 1000]);
+});
+
+it('零点前点的，过了零点再按撤销：撤的是点的那天那瓶，不动今天', async () => {
+  await page('A');
+  await clock(0, 23, 59);
+  await tap('喝一瓶', cup);
+  await has('喝了一瓶，0.5 L', TOAST);
+  await clock(1, 0, 1);
+  await tap('撤销', TOAST);
+  await has('撤销了一瓶', TOAST);
+  assert.deepEqual([daysOf(WATER), daysOf(WATER + '/undo')], [[plus(0)], [plus(0)]]);
 });
 
 it('疼、体重存了没回音：重读对得上就算存上，不叫再点', async () => {
@@ -547,6 +720,31 @@ it('下一次不在今天：写清是哪天，不写成今天；这周练完了�
   await page('A', { tweak: x => { Object.assign(x.next, { day: null, kind: null, pairs: [] }); x.next.week.done = 5; } });
   await has('本周练完了', HERO);
   assert.ok(await there('加练', HERO));
+});
+
+it('练完再加练：今天两节都看得见，写成今天；后面几格一格不动', async () => {
+  const cells = () => ev(`[...document.querySelectorAll('.gp-days li')].map(e=>[e.className.includes('now'),e.innerText.replace(/\\s+/g,' ').trim(),e.getAttribute('aria-label')])`), rest = xs => xs.filter(x => !x[0]), now = xs => xs.find(x => x[0]);
+  const rows = () => ev(`[...document.querySelectorAll('.gy-daily li')].map(e=>[...e.children].map(c=>c.innerText.trim()))`);
+  const after = plus(1);
+  await page('A', { tweak: x => { x.log = { d2: { sets: { lat_pulldown: [{ set_no: 1, weight: 40, reps: 10, pain: false }] }, finished: true } }; x.next.day = after; x.next.kind = 'd3'; } });
+  const was = await cells();
+  assert.match(now(was)[2], /背，练过了$/);
+  await tap('换一天', HERO);
+  await tap('肩', BOX);
+  await has('今天改练肩', TOAST);
+  await has('今天，约', HERO);
+  assert.doesNotMatch(await text(HERO), /下一次|14:00/, '日程里那个钟点已经练过了');
+  let xs = await cells();
+  assert.deepEqual(rest(xs), rest(was));
+  assert.match(now(xs)[1], /背 ?加肩/);
+  assert.match(now(xs)[2], /背，练过了，加练肩，还没练$/);
+  await tap('看这周', '.gy-week');
+  assert.deepEqual((await rows()).filter((r, i, all) => r[0] === '加练' || all[i + 1]?.[0] === '加练').map(r => [r[1], r[2]]), [['练过了', '背'], ['', '肩']]);
+  // 加练也练完：两节都写练过了
+  const one = id => ({ sets: { [id]: [{ set_no: 1, weight: 15, reps: 10, pain: false }] }, finished: true });
+  await page('A', { tweak: x => { x.log = { d2: one('lat_pulldown'), d4: one('face_pull') }; x.next.day = after; x.next.kind = 'd3'; } });
+  xs = await cells();
+  assert.match(now(xs)[2], /背，练过了，加练肩，练过了$/);
 });
 
 it('有氧：写几分钟；不劝练', async () => {

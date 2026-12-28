@@ -57,7 +57,7 @@ export function mountCoach(c) {
   const retry = () => { if (T.down?.kept && T.draft.trim()) return say(T.draft); T.down = null; c.reload(); };
 
   const forget = m => c.post('忘掉', '/api/gym/coach/forget', { id: m.id }, `忘掉了：${m.text}`, { undo: () => () => c.post('撤销', '/api/gym/coach/forget', { id: m.id, undo: true }, '又记住了') });
-  // 今天和后面几天一起退。教练让歇的那天只在后面几天也改过时给，按钮写明连那天一起退（后端没有「只退后面几天」）；只想今天练，从主卡的「还想练」走
+  // 平常今天和后面几天一起退；教练让歇的时候只退那天之后的，歇的那天留着。只想今天练，从主卡的「还想练」走
   // 最近一句没经过 Claude、只由程序认的话：可能漏了哪里疼。急性的（胸闷、头晕）和没有动作可避开的，点部位没用，不叫点；这句以后点过部位也不再提
   const HEARD = 'workbench-heard', tagOf = m => `${today()}:${m.id}`;
   let placed = '';
@@ -68,9 +68,13 @@ export function mountCoach(c) {
     if (injury().acute || !(D.coach?.edited || coached().edited)) return '';
     if (!c.halted()) return '回到原计划';
     const { day } = N().late || N();
-    return N().week.days.some(d => d.coached && d.day > day) ? `${c.when()}和后面几天都回到原计划` : '';
+    return N().week.days.some(d => d.coached && d.day > day) ? `${c.when() === '今天' ? '后面几天' : c.when() + '之后的'}回到原计划` : '';
   };
-  const back = () => c.post('回到原计划', '/api/gym/coach/reset', {}, r => (r.n ? '今天和后面几天都回到原计划了' : '没有要退的改动'), { undo: c.putBack });
+  const back = () => {
+    if (!c.halted()) return c.post('回到原计划', '/api/gym/coach/reset', {}, r => (r.n ? '今天和后面几天都回到原计划了' : '没有要退的改动'), { undo: c.putBack });
+    const { day, kind } = N().late || N(), kept = `${c.when()}还是${restName(coached())}`;
+    return c.post('后面几天回到原计划', '/api/gym/coach/reset', { day, kind, later: true }, r => (r.n ? `后面几天回到原计划了，${kept}` : '没有要退的改动'), { undo: c.putBack });
+  };
   async function feel(due, v) {
     if (await c.write('记感觉', () => c.call('/api/gym/feedback', { day: due.day, state: v }), '记下了，下次照这个调', { key: '记感觉' + v }) === true && v === 'tired') ui?.input.focus(); // 说累：教练那句「哪块累」已经在对话里了
   }
@@ -104,7 +108,7 @@ export function mountCoach(c) {
   const newest = () => { const all = D.coach?.messages || []; return all.slice(all.findLastIndex(m => m.who === 'note' && m.text === '回到原计划') + 1).findLast(m => m.card?.changed); };
   function paintTalk() {
     const all = D.coach?.messages || [], changed = all.filter(m => m.card?.changed), cut = all.findLastIndex(m => m.who === 'note' && m.text === '回到原计划'), now = newest(), sore = injury().sore.map(p => p.zh), known = new Set(D.coach?.memory.map(x => x.id));
-    const want = all.map((m, i) => ({ m, folded: m !== now || all.some((x, j) => j > i && x.who === 'note' && x.text === '今天回到原计划' && x.at.slice(0, 10) === m.card?.day), old: m !== now, n: changed.indexOf(m) + 1, mem: (m.card?.remembered || []).map(x => x.id).filter(x => known.has(x)), sore: i === cut && sore.length ? sore : null }));
+    const want = all.map((m, i) => ({ m, folded: m !== now || all.some((x, j) => j > i && x.who === 'note' && x.text === '今天回到原计划' && x.at.slice(0, 10) === m.card?.day), old: m !== now || all.some((x, j) => j > i && x.who === 'note' && x.text === '后面几天回到原计划'), n: changed.indexOf(m) + 1, mem: (m.card?.remembered || []).map(x => x.id).filter(x => known.has(x)), sore: i === cut && sore.length ? sore : null }));
     if (T.pending) want.push({ m: { who: 'me', text: T.pending.text } });
     const had = new Map([...ui.talk.children].map(e => [e.sig, e]));
     const nodes = want.map(o => {

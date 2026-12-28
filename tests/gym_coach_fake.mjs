@@ -72,9 +72,9 @@ export function scene(name) {
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.jpg': 'image/jpeg' };
-// 返回 { base, posts（收到的 POST、PUT）, asked（读过的接口）, broken（读这几个接口回 500）, slow（{ 接口: 毫秒 }）, mine（身体数据：{ water, weights, goal }）, skew（后台的今天比真日期晚几天，过零点用；只管退改动和选哪天）, alts（练到一半改成休息时留下的动作带什么替代：{ 动作 id: [动作] }）, use(场景), reply（下一句教练怎么回：函数，可以返回 promise；返回 'cut' = 收到了但连接断在半路）, hold（promise：别的 POST 等它）, body（'nogoal' 没设目标 / 'new' 没设目标、手表也没数据 / 'gone' 体重读不到）, gone0（回到原计划时没有可撤的）, mute（[接口, 存不存]：这个 POST 一直不回话，存或不存）, close }
+// 返回 { base, posts（收到的 POST、PUT）, asked（读过的接口）, broken（读这几个接口回 500）, slow（{ 接口: 毫秒 }）, mine（身体数据：{ water, weights, goal }）, skew（后台的今天比真日期晚几天，过零点用；只管退改动和选哪天）, alts（练到一半改成休息时留下的动作带什么替代：{ 动作 id: [动作] }）, use(场景), reply（下一句教练怎么回：函数，可以返回 promise；返回 'cut' = 收到了但连接断在半路）, hold（promise：别的 POST 等它）, body（'nogoal' 没设目标 / 'new' 没设目标、手表也没数据 / 'gone' 体重读不到）, gone0（回到原计划时没有可撤的）, mute（[接口, 存不存, 几次]：这个 POST 不回话，存或不存；没写几次就一直不回）, close }
 export async function start(port = 0) {
-  const s = { posts: [], asked: [], use(name) { Object.assign(s, scene(name), { was: null, log: {}, past: {}, undos: {}, no: 4, skew: 0, odd: null, broken: new Set(), slow: {}, mine: { water: 0, weights: [] }, none: new Map() }); s.posts.length = s.asked.length = 0; s.reply = s.lost = s.fail = s.hold = s.gone0 = s.alts = s.body = s.mute = null; }, close() { server.close(); server.closeAllConnections(); } };
+  const s = { posts: [], asked: [], use(name) { Object.assign(s, scene(name), { was: null, log: {}, past: {}, undos: {}, no: 4, skew: 0, odd: null, broken: new Set(), slow: {}, mine: { water: 0, weights: [] }, none: new Map(), rids: new Map(), healed: new Map() }); s.posts.length = s.asked.length = 0; s.reply = s.lost = s.fail = s.hold = s.gone0 = s.alts = s.body = s.mute = null; }, close() { server.close(); server.closeAllConnections(); } };
   // 和 store.save_session 一样：同一天同一计划只有一份，按动作整项替换，没交的动作不动
   // s.log = 今天的，s.past = { 日期: 那天的 }
   const book = day => (!day || day === plus(0) ? s.log : s.past[day] ??= {});
@@ -98,11 +98,13 @@ export async function start(port = 0) {
   const next = pick => {
     const log = s.skew ? {} : s.log, own = s.next.kind, k = pick && !(log[own] && !log[own].finished) ? pick : own, on = log[k] && !log[k].finished, rest = Object.keys(log).filter(x => x !== k || !on);
     const open = on ? { n: rows(k, log).length, logged: rows(k, log) } : s.next.open, stopped = s.next.coach && s.next.coach.mode !== 'train';
-    // 照真后端（plan.next_session、store.coach_edit）：选别的一天，落在本来那天的日子上（今天练完了、没排，就是后面那天，不会变成今天）；叫停只管它那一份，急性伤管全部
+    // 照真后端（plan.next_session、store.coach_edit）：自己选的那天、正在练的都记在今天，后面几格不动；同一天先练完的放在 before；叫停只管它那一份，急性伤管全部
     const free = stopped && k !== own && !s.next.coach.acute, off = stopped && !free;
     // 休息、有氧、急性伤：做过的动作留在 pairs 里，组数 = 做过的组数，替代动作照带（plan._coached）
     const kept = off && open ? Object.entries(Object.groupBy(open.logged, x => x.exercise_id)).flatMap(([id, v]) => { const p = PLAN.find(x => x[0] === id); return p ? [{ a: { ...move(p), sets: v.length, alts: s.alts?.[id] || [] }, b: null, min: 8 }] : []; }) : null;
-    return { ...s.next, kind: k, day: s.next.day ?? (k ? plus(s.skew) : null), ...(free ? { coach: undefined } : {}), open, pairs: kept || (free || (!own && k) ? scene('A').next : s.next).pairs.filter(p => !sore(p.a)), ...(rest.length ? { saved: Object.fromEntries(rest.map(x => [x, rows(x, log)])) } : {}) };
+    const fin = Object.keys(log).filter(x => log[x].finished).map(kind => ({ kind })), cell = pick || on ? { kind: k, state: 'planned', before: fin } : { ...fin.at(-1), state: 'done', ...(fin[1] && { before: fin.slice(0, -1) }) };
+    const week = fin.length ? { ...s.next.week, days: s.next.week.days.map(x => (x.day === plus(0) ? { ...x, ...cell } : x)) } : s.next.week;
+    return { ...s.next, week, kind: k, day: pick || on ? plus(s.skew) : s.next.day, ...(free ? { coach: undefined } : {}), open, pairs: kept || (free || (!own && k) ? scene('A').next : s.next).pairs.filter(p => !sore(p.a)), ...(rest.length ? { saved: Object.fromEntries(rest.map(x => [x, rows(x, log)])) } : {}) };
   };
   const POST = {
     '/api/gym/coach': async b => {
@@ -131,12 +133,18 @@ export async function start(port = 0) {
       // 照 api_gym_coach_reset（81919c8f）：写了 day 或 kind 就算「只退今天」；认不出的字段丢掉，会变成整体退
       if ('day' in b || 'kind' in b) {
         if (!(b.day && b.kind) || 'undo' in b) return { detail: '只退今天要 day 和 kind 一起传，不能再带 undo' };
-        if (b.day !== plus(s.skew)) return { detail: '只能退今天的' };
+        if (!b.later && b.day !== plus(s.skew)) return { detail: '只能退今天的' };
       }
       if (b.undo) { const was = s.undos[b.undo]; delete s.undos[b.undo]; if (was) Object.assign(s, was); return { ok: true, n: was ? 1 : 0, undo: b.undo, paused: [] }; }
       const no = s.no += 3; // 编号不连续，n 是 0 的那次也占一个
       if (s.gone0 || (b.day && (b.kind !== s.next.kind || !s.next.coach?.edited))) return { ok: true, n: 0, undo: no, paused: [] };
       s.undos[no] = { next: s.next, talk: s.talk };
+      if (b.later) { // 只退后面几天：教练让歇的那天（b.day）留着
+        const was = scene('A').next.week.days, days = s.next.week.days.map(x => (x.coached && x.day > b.day ? was.find(y => y.day === x.day) : x));
+        s.next = { ...s.next, week: { ...s.next.week, days } };
+        s.talk = { ...s.talk, messages: [...s.talk.messages, { id: 99, at: at('13:20'), who: 'note', text: '后面几天回到原计划', card: null }] };
+        return { ok: true, n: 1, undo: no, paused: [] };
+      }
       const { next, talk } = scene('A'), later = b.day ? s.next.week.days.filter(x => x.coached && x.day !== b.day) : [];
       next.week.days = next.week.days.map(x => later.find(y => y.day === x.day) || x); // 只退今天：后面几天一条不动
       talk.edited = later.length > 0;
@@ -144,13 +152,14 @@ export async function start(port = 0) {
       Object.assign(s, { next: { ...next, ...(s.skew ? { day: s.next.day, kind: s.next.kind } : {}), pains: s.next.pains }, talk });
       return { ok: true, n: 1, undo: no, paused: [] };
     },
-    '/api/gym/coach/heal': b => { const { next } = scene('A'); s.next = { ...(b.region === 'acute' ? next : s.next), pain_unclear: s.next.pain_unclear, pain_placed: s.next.pain_placed, pains: s.next.pains.filter(p => p.region !== b.region) }; return { ok: true }; },
+    '/api/gym/coach/heal': b => { s.healed.set(b.region, Date.now()); const { next } = scene('A'); s.next = { ...(b.region === 'acute' ? next : s.next), pain_unclear: s.next.pain_unclear, pain_placed: s.next.pain_placed, pains: s.next.pains.filter(p => p.region !== b.region) }; return { ok: true }; },
     '/api/gym/coach/pain': b => {
       const r = PLACES.find(x => x.region === b.region);
       if (!r) return { detail: '未知部位' };
+      if (s.healed.get(b.region) > Date.now() - (b.ago || 0)) return { ok: true, healed: true }; // 点了以后标过好了：不记（coach.hurts）
       if (!s.next.pains.some(x => x.region === r.region)) s.next.pains = [...s.next.pains, r];
       s.next.pain_placed = s.next.pain_unclear;
-      return { ok: true };
+      return { ok: true, healed: false };
     },
     '/api/gym/coach/forget': b => {
       s.gone ??= {};
@@ -175,8 +184,16 @@ export async function start(port = 0) {
     return { ok: true };
   };
   POST['/api/gym/resume'] = b => { s.next.stopped_muscles = s.next.stopped_muscles.filter(m => m !== b.muscle); return { ok: true }; };
-  POST['/api/body/water'] = () => { s.mine.water += 500; return { ok: true, ml: s.mine.water }; };
-  POST['/api/body/water/undo'] = () => { s.mine.water = Math.max(0, s.mine.water - 500); return { ok: true, ml: s.mine.water }; };
+  // 和真后端一样：带号的同一个号只记一次，再来原样答回去；记到点的那天，别的日子不动今天的数
+  const drink = ml => b => {
+    if (s.rids.has(b.request_id)) return s.rids.get(b.request_id);
+    if (!b.day || b.day >= plus(0)) s.mine.water = Math.max(0, s.mine.water + ml);
+    const o = { ok: true, ml: s.mine.water };
+    if (b.request_id) s.rids.set(b.request_id, o);
+    return o;
+  };
+  POST['/api/body/water'] = drink(500);
+  POST['/api/body/water/undo'] = drink(-500);
   POST['/api/body/weight'] = b => { s.mine.weights = [...s.mine.weights.filter(w => w.day !== b.day), b].sort((a, c) => (a.day < c.day ? -1 : 1)); return { ok: true, changed: true, adjust: null }; };
   POST['/api/body/goal'] = b => { s.mine.goal = b; if (s.body === 'nogoal') s.body = null; return { ok: true }; };
   const GET = q => ({
@@ -202,7 +219,13 @@ export async function start(port = 0) {
       const body = JSON.parse(t || '{}');
       s.posts.push([p, body]);
       if (p !== '/api/gym/coach') await s.hold;
-      if (s.mute?.[0] === p) return void (s.mute[1] && await POST[p](body));
+      const cut = typeof s.mute === 'function' ? s.mute(p, body) : s.mute?.[0] === p ? s.mute.slice(1) : null;
+      if (cut) {
+        const [save, n, code] = cut;
+        if (n && Array.isArray(s.mute)) s.mute = n > 1 ? [p, save, n - 1, code] : null;
+        if (save) await POST[p](body);
+        return void (code && json(code, {}));
+      }
       if (!POST[p] || s.fail === p) return json(500, {});
       const o = await POST[p](body);
       if (o !== 'cut') return json(o.code || (o.detail ? 400 : 200), o);
