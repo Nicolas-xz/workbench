@@ -48,6 +48,11 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 /* 上半截放不下（today.js 的 fitNow 量）：「还有」和倒计时排一行，再不够字小一档 */
 .hm .tight .now-left { flex-direction: row-reverse; align-items: baseline; gap: 6px; }
 .hm .small .now-t { font-size: 18px; line-height: 22px; }
+.hm .one .now-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; flex: none; }
+.hm .hm-now .one .now-h .k-btn { height: 28px; }
+@media (min-width: 821px) { .hm .hm-now .one .now-h .k-btn { height: 24px; } }
+.hm .one .now-m { margin-top: 0; }
+.hm .one .now-left b { font-size: 24px; line-height: 24px; }
 .hm .small .now-left b { font-size: 32px; line-height: 32px; }
 .hm .now-top.now-rest { flex-direction: row; gap: 20px; }
 .hm .now-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -189,6 +194,14 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm .k-body li { line-height: 17px; }
 }
 
+/* 学习卡下面至少留 12。课程那块按自己分到的高度收：先收行距，再不够去掉每门下面的细条，课名和百分比一直在 */
+@media (min-width: 1150px) {
+  .hm .hm-study { padding-bottom: max(var(--pad), 12px); }
+  .hm .ro > .cr { container-type: size; }
+  @container cr (max-height: 84px) { .hm .cr .k-prog { margin-top: 2px; } .hm .cr .k-prog li { line-height: 14px; column-gap: 2px; } }
+  @container cr (max-height: 62px) { .hm .cr .k-prog li > i { display: none; } }
+}
+
 /* 屏幕再矮一点（1366×768 这一档）：前沿少列一条，条和条之间留得出空 */
 @media (min-width: 1150px) and (max-height: 780px) {
   .hm .k-items > :nth-child(4) { display: none; }
@@ -243,6 +256,7 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm[data-tab="more"] .hm-grid > :not(.hm-q, .hm-study) { display: none; }
 }
 @media (min-width: 821px) and (max-width: 1149px) and (min-height: 700px) {
+  .hm[data-tab="read"] .hm-grid:not(:has(> .hm-q), :has(> .hm-cs)) .hm-radar { align-self: start; height: 100%; max-height: 504px; } /* 没有这张卡时收高，六条不拉得太开 */
   .hm .k-item.more { display: flex; }
   .hm .k-items { --rows: var(--all) !important; }
 }
@@ -289,6 +303,7 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm .ro-n a { display: inline-block; padding: 14px 0; margin: -14px 0; }
   .hm[data-tab="more"] .hm-q { flex: 1 0 auto; }
   .hm[data-tab="more"] .hm-study { flex: 3 1 0; padding-bottom: 8px; }
+  .hm[data-tab="more"] .hm-grid:not(:has(> .hm-q)) .hm-study { max-height: 430px; } /* 没有这张卡时按内容收高，不把三门课拉得很开 */
   .hm .fr { justify-content: space-between; }
   .hm .cr .k-prog { justify-content: space-evenly; margin: 0; }
   .hm .fr .k-link { flex: none; }

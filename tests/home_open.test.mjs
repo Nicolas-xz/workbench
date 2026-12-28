@@ -175,7 +175,7 @@ test('隔了一天：计划、打卡、喝水不拿昨天的来显示，别的�
   clock = TUE; // 固定在一周中间，别跨到下一周
   await open(SIZES[0]);
   await done();
-  assert.equal(await ev(water), '3');
+  assert.equal(await ev(water), '1.5');
   clock += 24;
   lagAll = 2000;
   await open(SIZES[0], { keep: true });
@@ -288,7 +288,7 @@ test('窄电脑（900、860 宽）：可选的入口在不在，哪一页的顶�
 });
 
 // ===== 点过之后、换了天、一直不回：旧的回答和旧的日子都不能冒充新的 =====
-const later = "document.querySelector('.hm-today .k-check[aria-label^=\"阅读\"]')", CUP = "document.querySelector('.hm-act [aria-label=加一杯]')", water = `(${CUP}?.closest('.k-well').querySelector('.k-num').firstChild.data??'')`; // 一杯 500，目标 5 杯
+const later = "document.querySelector('.hm-today .k-check[aria-label^=\"阅读\"]')", CUP = "document.querySelector('.hm-act [aria-label=喝一瓶]')", water = `(${CUP}?.closest('.k-well').querySelector('.k-num').firstChild.data??'')`; // 一瓶 500 毫升，写成升
 // 每一帧记一次喝水的数和「阅读」的勾，中间闪过一下旧的也算
 const watch = () => ev(`(()=>{const S=window.__seq={water:[],read:[]},put=(a,v)=>{if(a.at(-1)!==v)a.push(v)};const f=()=>{put(S.water,${water});put(S.read,${later}?.getAttribute('aria-checked')??null);requestAnimationFrame(f)};f()})()`);
 const stored = u => ev(`JSON.parse(Object.entries({...localStorage}).find(([k])=>k.startsWith('wb_last:')&&k.endsWith('${u}'))?.[1]??'null')?.data??null`);
@@ -301,13 +301,13 @@ for (const keep of [true, false]) test(`首批还没回就点喝水、点打勾�
   slow = { '/api/week': 2500, '/api/log': 2500 }; // 点之前那份 2.5 秒后才齐；喝水的数不存本机，它自己先到
   await open(SIZES[0], { keep });
   if (keep) {
-    await until(`${later}&&${water}==='3'`, '上次的内容');
+    await until(`${later}&&${water}==='1.5'`, '上次的内容');
     slow = {}; // 点之后发的很快就回
     await watch();
     await ev(`${CUP}.click();${later}.click()`);
-    await until(`${water}==='4'&&${later}.getAttribute('aria-checked')==='true'`, '点了就变', 2000);
+    await until(`${water}==='2'&&${later}.getAttribute('aria-checked')==='true'`, '点了就变', 2000);
   } else { // 没有上次的：第一批到齐才有按钮，点了立刻又来一次实时更新，它比写的先发、比写的晚回
-    await until(`${later}&&${water}==='3'`, '画出来');
+    await until(`${later}&&${water}==='1.5'`, '画出来');
     slow = { '/api/week': 1500, '/api/log': 1500, '/api/body': 1500 };
     await watch();
     for (const s of streams) s.write('data: {"kind":"log"}\n\n');
@@ -318,7 +318,7 @@ for (const keep of [true, false]) test(`首批还没回就点喝水、点打勾�
   await back('/api/week', keep ? 2 : 3);
   await back('/api/log', keep ? 2 : 3);
   await done();
-  assert.deepEqual(await ev('__seq'), { water: ['3', '4'], read: ['false', 'true'] });
+  assert.deepEqual(await ev('__seq'), { water: ['1.5', '2'], read: ['false', 'true'] });
   assert.equal(await stored('/api/body'), null, '身体数据不进本机');
   assert.deepEqual((await stored('/api/log')).map(x => x.title), ['法语', '阅读']);
   assert.deepEqual(posts.map(x => x[0]).sort(), ['/api/body/water', '/api/log/done']);
@@ -333,11 +333,11 @@ test('连点两次喝水记两次，最后是两次后的量；喝水成功后�
   const n = await ev("__api.filter(x=>x[0]==='/api/body').length");
   await watch();
   await ev(`{const b=${CUP};b.click();b.click()}`);
-  await until(`${water}==='5'`, '两次后的量');
+  await until(`${water}==='2.5'`, '两次后的量');
   await back('/api/body', n + 1);
   await sleep(300);
   assert.equal(posts.length, 2);
-  assert.equal((await ev('__seq')).water.at(-1), '5');
+  assert.equal((await ev('__seq')).water.at(-1), '2.5');
 });
 
 test('打勾只作废今天安排那几份存货，别的卡的还在', { timeout: 60_000 }, async () => {
@@ -359,10 +359,10 @@ test('喝水、打勾没记上：说一声，数字和勾回到原样，还能�
   broken = new Set(['/api/body/water', '/api/log/done']);
   await ev(`${CUP}.click();${later}.click()`);
   await until("/没记上/.test(document.querySelector('.k-toast.open')?.textContent)", '说一声');
-  await until(`${water}==='3'&&${later}.getAttribute('aria-checked')==='false'`, '回到原样');
+  await until(`${water}==='1.5'&&${later}.getAttribute('aria-checked')==='false'`, '回到原样');
   broken = new Set();
   await ev(`${CUP}.click();${later}.click()`);
-  await until(`${water}==='4'&&${later}.getAttribute('aria-checked')==='true'`, '再点记上了');
+  await until(`${water}==='2'&&${later}.getAttribute('aria-checked')==='true'`, '再点记上了');
 });
 
 // 定时器快 50 倍、超时短到十分之一，记下要的是多少毫秒；__frozen = 手机在后台，定时器不走

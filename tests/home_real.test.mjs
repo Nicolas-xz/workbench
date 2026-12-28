@@ -176,12 +176,12 @@ for (const size of [PC, PHONE, [1366, 768]]) for (const unit of ['时长', '次�
 });
 T('喝水加一杯、撤销，都写进去', async () => {
   await home();
-  assert.match(await text('.hm-act'), /喝水\s*3\s*\/ 5 杯/);
-  await click('.hm-act [aria-label="加一杯"]');
-  await r.until("/喝水\\s*4/.test(document.querySelector('.hm-act').innerText)", '变 4 杯');
+  assert.match(await text('.hm-act'), /喝水\s*1\.5\s*\/ 2\.5 L/);
+  await click('.hm-act [aria-label="喝一瓶"]');
+  await r.until("/喝水\\s*2\\s*\\//.test(document.querySelector('.hm-act').innerText)", '变 2 L');
   await r.until("document.querySelector('.k-toast.open button')");
   await click('.k-toast.open button');
-  await r.until("/喝水\\s*3/.test(document.querySelector('.hm-act').innerText)", '撤销后 3 杯');
+  await r.until("/喝水\\s*1\\.5/.test(document.querySelector('.hm-act').innerText)", '撤销后 1.5 L');
   await posted(2);
   assert.deepEqual(r.posts.map(x => x[0]), ['/api/body/water', '/api/body/water/undo']);
 });
@@ -807,10 +807,10 @@ for (const [name, size, more] of [['平常', [1366, 768], {}], ['有警报', [13
   await home({}, size);
   if (size === PHONE) await click('.hm-views button:nth-of-type(2)');
   if (more.alerts) await r.until("document.querySelector('.q-bar')", '警报条');
-  const m = await r.ev("(()=>{const w=document.querySelector('.hm-act .k-well:has(.k-cells)'),b=w.getBoundingClientRect(),at=e=>{const r=e.getBoundingClientRect();return [r.top-b.top,r.bottom-b.top]},n=w.querySelector('.k-num'),g=document.createRange();g.selectNodeContents(n);return {h:b.height,head:at(w.querySelector('.k-well-h')),num:at(g),bar:at(w.querySelector('.k-cells')),text:n.innerText.replace(/\\s+/g,' '),plus:w.querySelector('[aria-label=\"加一杯\"]').checkVisibility(),pad:parseFloat(getComputedStyle(n).fontSize)*.36,page:document.documentElement.scrollHeight<=innerHeight}})()");
+  const m = await r.ev("(()=>{const w=document.querySelector('.hm-act .k-well:has(.k-cells)'),b=w.getBoundingClientRect(),at=e=>{const r=e.getBoundingClientRect();return [r.top-b.top,r.bottom-b.top]},n=w.querySelector('.k-num'),g=document.createRange();g.selectNodeContents(n);return {h:b.height,head:at(w.querySelector('.k-well-h')),num:at(g),bar:at(w.querySelector('.k-cells')),text:n.innerText.replace(/\\s+/g,' '),plus:w.querySelector('[aria-label=\"喝一瓶\"]').checkVisibility(),pad:parseFloat(getComputedStyle(n).fontSize)*.36,page:document.documentElement.scrollHeight<=innerHeight}})()");
   assert.ok(m.bar[1] - m.bar[0] > 0, '条的高度');
   assert.equal(Math.round(m.bar[1] - m.bar[0]), 6, '和别的尺寸一样高');
-  assert.match(m.text, /3 ?\/ 5 杯/);
+  assert.match(m.text, /1\.5 ?\/ 2\.5 L/);
   const mid = (m.num[0] + m.num[1]) / 2; // 数字的上下边：字身约 0.72 个字号
   assert.ok(m.plus && m.page && m.head[0] >= 0 && m.bar[1] <= m.h && m.head[1] <= mid - m.pad && mid + m.pad + 2 <= m.bar[0], JSON.stringify(m));
 }, more.alerts ? OWN : {});
@@ -986,7 +986,37 @@ for (const [when, hour] of [['标题两行、「接下来」有折行', 12], ['�
       }
     }
     assert.deepEqual(bad, []);
-  }, { timeout: 60_000 });
+  }, bar ? { ...OWN, timeout: 60_000 } : { timeout: 60_000 });
+
+// 学习卡最后一行（课程进度）离卡底至少 12：矮窗口、有没有警报条都算
+for (const bar of [false, true]) T(`电脑学习卡最后一行不贴下沿（1150 起，720～960 高，${bar ? '有' : '没有'}警报横条）`, async () => {
+  if (bar) r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: [{ id: 'h', kind: 'dd', text: '编：状态超线' }] };
+  await home({}, PC);
+  if (bar) await r.until("document.querySelector('.q-bar')", '警报横条');
+  const bad = [];
+  for (const width of [1150, 1280, 1440, 1912]) for (const height of [720, 760, 800, 830, 880, 914, 960]) {
+    await r.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await r.ev('new Promise(k=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(k)),60))');
+    const gap = await r.ev("(()=>{const c=document.querySelector('.hm-study'),w=document.createTreeWalker(c,4);let low=0;while(w.nextNode()){const n=w.currentNode;if(!n.data.trim()||!n.parentElement.checkVisibility()||n.parentElement.closest('.sr'))continue;const g=document.createRange();g.selectNodeContents(n);for(const x of g.getClientRects())low=Math.max(low,x.bottom)}for(const e of c.querySelectorAll('.k-prog i,.k-cells,.k-spark,.k-prog li'))if(e.checkVisibility())low=Math.max(low,e.getBoundingClientRect().bottom);return c.getBoundingClientRect().bottom-low})()");
+    if (gap < 11.9) bad.push(`${width}×${height} 只留 ${gap.toFixed(1)}`);
+  }
+  assert.deepEqual(bad, []);
+}, bar ? OWN : {});
+
+// 矮窗口、标题长：标题先让位，倒计时整个露在时间带上面
+for (const bar of [false, true]) T(`矮窗口长标题，主卡的时间看得见（${bar ? '有' : '没有'}警报横条）`, async () => {
+  const t = '园艺与盆景入门 自测：闭卷把一张草图画成施工图，并做一次修剪，再把今天画错的三处写进本子里';
+  r.api['/api/today'] = { rows: [['14:00', '15:30', t, 'must'], ['16:00', '17:10', t, 'must']] };
+  if (bar) r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: [{ id: 'h', kind: 'dd', text: '编：状态超线' }] };
+  const bad = [];
+  for (const size of [[1280, 720], [1280, 640], [1150, 620]]) {
+    await home({}, size);
+    if (bar) await r.until("document.querySelector('.q-bar')", '警报横条');
+    const over = await r.ev("(()=>{const R=s=>document.querySelector(s).getBoundingClientRect();return Math.max(R('.now-left b').bottom,R('.now-h').bottom)-Math.min(R('.now-top').bottom,R('.hm-now .k-band').top)})()");
+    if (over > .5) bad.push(`${size.join('×')} 出去 ${over.toFixed(1)}`);
+  }
+  assert.deepEqual(bad, []);
+}, bar ? OWN : {});
 
 // ===== 长数字不压字、不切字：量每个字的墨迹（左右取字框，上下按字形的升部降部），对每根刻度线和柱子的边 =====
 const GLYPHS = `const glyphs=el=>{const out=[],w=document.createTreeWalker(el,4),c=document.createElement('canvas').getContext('2d');while(w.nextNode()){const n=w.currentNode,s=getComputedStyle(n.parentElement);if(!n.parentElement.checkVisibility())continue;c.font=s.fontWeight+' '+s.fontSize+' '+s.fontFamily;[...n.data].forEach((ch,i)=>{if(!ch.trim())return;const g=document.createRange();g.setStart(n,i);g.setEnd(n,i+1);const r=g.getBoundingClientRect(),m=c.measureText(ch),base=r.top+(r.height-m.fontBoundingBoxAscent-m.fontBoundingBoxDescent)/2+m.fontBoundingBoxAscent;out.push({l:r.left,r:r.right,t:base-m.actualBoundingBoxAscent,b:base+m.actualBoundingBoxDescent,size:parseFloat(s.fontSize)})})}return out};`;

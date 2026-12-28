@@ -170,10 +170,10 @@ export async function render(root, alive) {
     return h('a', { class: first && label(first[2]).length > 10 ? 'now-next long' : 'now-next', href: '#/week' }, first ? [h('small', null, '明天第一件'), h('b', null, first[0]), h('span', null, label(first[2]), k.icon('go'))]
       : [h('small', null, '周计划'), h('b', { class: 'none' }, week ? '明天还没排' : '看看明天'), h('span', null, week ? '去排一件' : '打开', k.icon('go'))]);
   }
-  // 高度不够：先收「接下来」（右边「今天安排」里还有），从后往前少列一条，再整块不列；还压着才把倒计时排成一行、字小一档。标题和倒计时一直在
+  // 高度不够：先收「接下来」（右边「今天安排」里还有），从后往前少列一条，再整块不列；还压着才把倒计时排成一行、字小一档；再压着标题收成一行。时间一直看得见
   function fitNow(box) {
     const ul = box.querySelector('.now-n'), rows = ul ? [...ul.children].slice(1).reverse().concat(ul) : [], over = () => box.lastChild.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom + .5; // scrollHeight 把字形溢出也算进去，总多 3px
-    for (const cls of ['', 'tight', 'tight small']) {
+    for (const cls of ['', 'tight', 'tight small', 'tight small one']) {
       box.className = `now-top ${cls}`;
       rows.forEach(e => { e.hidden = false; });
       for (const e of rows) if (over()) e.hidden = true;
@@ -188,7 +188,7 @@ export async function render(root, alive) {
       const left = h('b'), row = next[0]?.[1].length > 10 ? next.slice(0, 1) : short;
       tick1 = () => { left.textContent = hms(Math.max(0, (on ? end(cur) : startOf(cur)) * 60 - secs())); };
       box.append(h('div', { class: 'now-h' }, h('span', null, `${on ? '现在' : '下一件'}，${cur[0]}${cur[1] ? ` 到 ${cur[1]}` : ''}`), k.button({ label: '完成', icon: 'check', onClick: () => mark(cur, true) })),
-        h('h2', { class: name.length > 17 ? 'now-t long' : 'now-t' }, name),
+        h('h2', { class: name.length > 17 ? 'now-t long' : 'now-t', title: name }, name),
         h('div', { class: 'now-m' }, h('p', { class: 'now-left' }, left, h('small', null, on ? '还剩' : '还有')),
           row.length ? h('ul', { class: 'now-n', 'aria-label': '接下来' }, row.map(([at, text]) => h('li', { class: text.length > 10 ? 'long' : null }, h('time', null, at), h('span', null, text)))) : null));
       new ResizeObserver(() => fitNow(box)).observe(box);
@@ -240,7 +240,7 @@ export async function render(root, alive) {
   // ===== 活动 =====
   const actP = frame('hm-act', 'active', '活动', { action: go('健身', '#/gym') });
   const say = (text, undo) => k.toast(text, undo && { undo });
-  const water = path => actP.write(() => post(path)).then(() => (path.endsWith('undo') ? say('撤销了') : say('记了一杯水', () => water('/api/body/water/undo'))), () => k.toast('没记上，稍后再点一次', { bad: true }));
+  const water = path => actP.write(() => post(path)).then(() => (path.endsWith('undo') ? say('撤销了') : say('记了一瓶水', () => water('/api/body/water/undo'))), () => k.toast('没记上，稍后再点一次', { bad: true }));
   // 离目标多远：到目标范围就算到，和健身页同一个算法。没目标、没称过、没读到就不画
   const aim = ({ goal: g, lost, progress, last_weight_date: day }) => (g && day && lost != null && progress != null ? k.progressList([{ label: '离目标', value: progress, max: 1, text: g.lo - lost >= 0.05 ? `差 ${fmtNum(g.lo - lost)} kg` : '到目标了' }]) : null);
   function weigh(b) {
@@ -251,7 +251,7 @@ export async function render(root, alive) {
     form.querySelector('input').focus();
   }
   const drawAct = guard(unread(actP, '身体数据'), b => {
-    const r = b.rings, [was, now = {}] = b.week.slice(-2), cup = b.goal?.bottle_ml, cups = r && cup ? [r.water.value / cup, r.water.target / cup].map(v => Math.round(v * 10) / 10) : null;
+    const r = b.rings, [was, now = {}] = b.week.slice(-2), cup = b.goal?.bottle_ml, cups = r && cup ? [r.water.value / cup, r.water.target / cup] : null, litre = ml => String(+(ml / 1000).toFixed(2)); // 和健身页一个写法：升；格子还是一瓶一格
     const move = r?.activity, slept = r ? r.sleep.value : now.sleep_min, more = slept != null && was?.sleep_min != null ? slept - was.sleep_min : null;
     const ago = b.last_weight_date ? Math.round((new Date(dateKey) - new Date(b.last_weight_date)) / 864e5) : Infinity, kg = ago <= SHOWN_WEIGHT && b.weights.at(-1)?.day === b.last_weight_date ? b.weights.at(-1).kg : null;
     actP.note.textContent = '今天';
@@ -259,7 +259,7 @@ export async function render(root, alive) {
       k.dial({ value: move?.value == null ? null : move.value / move.target, label: move ? (move.value == null ? '活动' : `${k.num(move.value)} / ${k.num(move.target)} 千卡`) : '还没定目标' }),
       k.well({ icon: 'moon', label: '昨晚睡眠', value: slept == null ? null : k.clock(slept), unit: '小时', foot: more ? k.delta(more, `${k.signed(more)} 分钟`) : null }),
       k.well({ icon: 'steps', label: '步数', value: now.steps == null ? null : k.num(now.steps), foot: was?.steps != null && h('p', { class: 'k-note' }, `昨天 ${k.num(was.steps)}`) }),
-      k.well({ icon: 'drop', label: '喝水', value: cups && fmtNum(cups[0]), unit: cups && `/ ${fmtNum(cups[1])} 杯`, empty: '没定目标', action: cups && k.iconButton({ icon: 'plus', label: '加一杯', onClick: () => water('/api/body/water') }),
+      k.well({ icon: 'drop', label: '喝水', value: cups && litre(r.water.value), unit: cups && `/ ${litre(r.water.target)} L`, empty: '没定目标', action: cups && k.iconButton({ icon: 'plus', label: '喝一瓶', onClick: () => water('/api/body/water') }),
         foot: cups && k.cells({ done: Math.floor(cups[0]), total: Math.max(1, Math.ceil(cups[1])), label: '喝水' }) }),
       k.well({ icon: 'scale', label: '体重', value: kg == null ? null : fmtNum(kg), unit: 'kg', empty: '近期没记', action: k.iconButton({ icon: 'plus', label: '记一次体重', onClick: () => weigh(b) }),
         foot: [aim(b), h('p', { class: 'k-note' }, b.last_weight_date ? (ago ? `上次 ${+b.last_weight_date.slice(5, 7)}/${+b.last_weight_date.slice(8)}` : '今天记的') : '还没记过')] })));
