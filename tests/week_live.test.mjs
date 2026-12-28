@@ -1045,7 +1045,7 @@ test('周计划接真数据',async t=>{
 
  await t.test('窄列的字离格子两边至少 2 像素，放不下的末尾淡出；宽列和手机不变',async()=>{
    const chain=(h,...names)=>names.map((n,i)=>[h+':'+String(i*15).padStart(2,'0'),h+':'+String(i*15+15).padStart(2,'0'),n,'must']);
-   const day=[...chain('08','称体重记下来','练字一页','看书十页'),['10:00','10:30','回邮件','flex'],['12:00','13:30','把阳台收拾干净再浇花最后拍照存进相册里','flex'],['15:00','15:45','写周报','proj'],['15:00','16:00','整理照片','flex'],...chain('17','浇花','倒垃圾','收衣服')];
+   const day=[...chain('08','把花盆擦干再摆好','练字一页','看书十页'),['10:00','10:30','回邮件','flex'],['12:00','13:30','把阳台收拾干净再浇花最后拍照存进相册里','flex'],['15:00','15:45','写周报','proj'],['15:00','16:00','整理照片','flex'],...chain('17','浇花','倒垃圾','收衣服')];
    plan({'-1':day,0:day,1:day},[[1,'10:00','回邮件']]);
    const LOOK=`[...document.querySelectorAll('.pg-week .event')].filter(e=>e.offsetWidth).flatMap(e=>{const s=e.querySelector('.title span'),r=document.createRange();if(!s.textContent||!s.checkVisibility())return [];r.selectNodeContents(s);const b=e.getBoundingClientRect(),k=[...r.getClientRects()].filter(x=>x.width>1);return [{name:e.item.title,shown:s.textContent,cut:s.textContent!==e.item.short,fade:getComputedStyle(s).maskImage!=='none',wide:!!e.closest('.wide,.phone'),left:+(Math.min(...k.map(x=>x.left))-b.left).toFixed(1),right:+(b.right-Math.max(...k.map(x=>x.right))).toFixed(1)}]})`;
    for(const size of SIZES){
@@ -1054,7 +1054,7 @@ test('周计划接真数据',async t=>{
      assert.deepEqual(narrow.filter(x=>x.left<2||x.right<2),[],size.join()+' 顶到边');
      assert.deepEqual(narrow.filter(x=>x.cut!==x.fade),[],size.join()+' 淡出和截短对不上');
      assert.deepEqual(all.filter(x=>x.wide&&x.fade),[],size.join()+' 宽列和手机不淡出');
-     if(size[0]>820)assert.ok(narrow.some(x=>x.cut&&x.name==='称体重记下来')&&narrow.some(x=>!x.cut),size.join()+' 两种都量到了');
+     if(size[0]>820)assert.ok(narrow.some(x=>x.cut&&x.name==='把花盆擦干再摆好')&&narrow.some(x=>!x.cut),size.join()+' 两种都量到了');
    }
  });
 
@@ -1075,7 +1075,7 @@ test('周计划接真数据',async t=>{
        shown:entries.length,
        tall:entries.map(e=>{const n=e.querySelector('.name');return Math.round(n.getBoundingClientRect().height/parseFloat(getComputedStyle(n).lineHeight))}).filter(k=>k>2),
        font:[...new Set(entries.map(e=>getComputedStyle(e.querySelector('.name')).fontSize))],
-       full:entries.every(e=>e.title===e.querySelector('.name').textContent&&e.getAttribute('aria-label').includes(e.title)),
+       full:entries.every(e=>/^【/.test(e.title)&&e.title.endsWith(e.querySelector('.name').textContent)&&!/^【/.test(e.querySelector('.name').textContent)&&e.getAttribute('aria-label').includes(e.title)),
        more:card.querySelector('.more')?.textContent??'',
        wrapped:[...document.querySelectorAll('.pg-week .live .remaining')].filter(e=>e.checkVisibility()).flatMap(e=>[...e.childNodes].filter(n=>n.nodeType===3||n.checkVisibility()).filter(n=>lines(n)>1).map(n=>n.textContent))}})()`;
    for(const n of [0,1,3,12]){
@@ -1312,9 +1312,10 @@ test('周计划接真数据',async t=>{
  const list=()=>ev('localStorage.'+MARKS);
 
  await t.test('主页勾了又撤：回周计划不再补回来；没撤成的、别的待补、没挪成的都原样留着',async()=>{
+   await owing();
    const other={id:7,from:{day:plus(today,-1),start:'12:00',title:'练琴'},note:'半小时',spots:[{day:today,start:'13:00',title:'练琴'}],at:1};
    const add=()=>ev('localStorage.'+MARKS+'=JSON.stringify([...JSON.parse(localStorage.'+MARKS+'),'+J(other)+'])');
-   await owing();await add();
+   await add();
    r.broken.clear();
    await home();
    let n=logs().length;
@@ -1348,5 +1349,29 @@ test('周计划接真数据',async t=>{
    await tickHome(true,++n);await tickHome(false,++n);
    assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']]);
    assert.equal(await list(),kept0);
+ });
+
+ // ---- 看不清的几处 ----
+ await t.test('【…】前缀：格子、主卡、过期卡、手机列表先露正文；详情、悬停、读屏仍是全名；只有前缀的照旧',async()=>{
+   const A='【单盆单午·花艺课】修剪月季',B='【阳台课】复习 换盆',C='【只有前缀】',D='【灯光课】布光；第一步；第二步',E='【阳台课】早上浇水';
+   plan({'-1':[['09:00','10:30',A,'proj']],0:[['09:00','10:30',C,'proj'],['14:00','15:30',B,'proj'],['17:00','18:30',D,'proj']],1:[['09:00','10:30',A,'proj'],['11:00','12:30',C,'proj']],2:[['09:00','10:30',E,'class']]});
+   for(const size of [[1912,914],[1440,900],[1280,800]]){
+     await go(size);
+     const see=await ev(`[...document.querySelectorAll('.pg-week .weekTrack .event')].map(e=>[e.querySelector('.title span').textContent,e.item.title,e.querySelector('.sr').textContent.includes(e.item.title),e.matches('.live')])`),at=size.join()+' '+J(see);
+     const body={[A]:'修剪月季',[B]:'复习 换盆',[C]:C,'【灯光课】布光':'布光',[E]:'早上浇水'};
+     assert.equal(see.length,7,at);
+     for(const [shown,title,read] of see){assert.ok(shown.length>1&&body[title].startsWith(shown),shown+'：'+at);assert.ok(read,at)}
+     assert.deepEqual(see.filter(x=>x[3]).map(x=>x[0]),['复习 换盆'],'主卡：'+at);
+     assert.deepEqual((await ev(`[...document.querySelectorAll('.pg-week .backlog .entry')].map(e=>[e.querySelector('.name').textContent,e.title,e.getAttribute('aria-label').includes(e.title)])`)).sort(),[['修剪月季',A,true],[C,C,true]].sort(),size.join());
+   }
+   const b=await rect(find(A,'.wide ~ .column .weekTrack .event'));
+   await mouse('mouseMoved',b.x+b.w/2,b.y+b.h/2,{buttons:0});await until('document.body.innerText.includes('+J(A)+')');
+   await tap(D.slice(0,7));
+   assert.ok((await box()).includes('【灯光课】布光'),await box());
+   await key('Escape');await until('!document.querySelector("dialog.pg-week")');await rest();
+   await click('.pg-week .backlog .late');
+   assert.ok((await box()).includes(A),'过期明细里是全名');
+   await go(PHONE);
+   assert.deepEqual(await ev(`[...document.querySelectorAll('.pg-week .phone .event')].map(e=>[e.querySelector('.title span').textContent,e.querySelector('.sr').textContent.includes(e.item.title)])`),[[C,true],['复习 换盆',true],['布光',true]]);
  });
 });
