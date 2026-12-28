@@ -1,7 +1,7 @@
 // 本周页（#/week）与学习页（#/learn）无障碍、交互样式与数据边界自测：
 // 1. 本周页交互样式（不依赖 axe）：过去/做完日程保留选中环与拖动阴影、三餐不加环、详情按钮高度 <= 48px 且图标与字同行（未做完/已做完/改过未保存，1440 与 390）、不使用整块 opacity。
 // 2. 本周页对比度（依赖 axe，缺 axe 时显式跳过）：固定页面时间为白天 15:00 确保测到 .wks-nowpill / .mnowt / .mnx，覆盖 6 分类、超长标题、15 分钟、全天、空日及全 past / 全 done。
-// 3. 学习页读屏名与悬停（不依赖 axe）：第 1 周、最后一周、0 步、全做完 ✓、无当前周；390 宽读屏含周标题与已过课数，1440 宽不重复念标题，可见字连续排在最前；.ln-btn.go 悬停为更深紫而非 #E8432A。
+// 3. 学习页读屏名与悬停（不依赖 axe）：第 1 周、最后一周、0 步、全做完 ✓、无当前周；390 宽读屏含周标题与已过课数，1440 宽不重复念标题，可见字连续排在最前；主卡按钮 悬停为更深紫而非 #E8432A。
 // 4. 390 宽下本周页、学习页全边界 axe 无障碍检查（依赖 axe，缺 axe 时显式跳过）。
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,7 +36,7 @@ const dayAt = offset => {
 };
 
 // 颜色可能是 oklab() 写法：画一个像素换成 rgb()
-const GO_COLORS = `(() => { const cs = getComputedStyle(document.querySelector('.ln-btn.go')), px = document.createElement('canvas').getContext('2d'), rgb = c => { px.clearRect(0, 0, 1, 1); px.fillStyle = c; px.fillRect(0, 0, 1, 1); return 'rgb(' + [...px.getImageData(0, 0, 1, 1).data].slice(0, 3).join(', ') + ')'; }; return { bg: rgb(cs.backgroundColor), fg: rgb(cs.color) }; })()`;
+const GO_COLORS = `(() => { const cs = getComputedStyle(document.querySelector('.pg-learn .next a.k-btn')), px = document.createElement('canvas').getContext('2d'), rgb = c => { px.clearRect(0, 0, 1, 1); px.fillStyle = c; px.fillRect(0, 0, 1, 1); return 'rgb(' + [...px.getImageData(0, 0, 1, 1).data].slice(0, 3).join(', ') + ')'; }; return { bg: rgb(cs.backgroundColor), fg: rgb(cs.color) }; })()`;
 // WCAG 2.1 相对亮度与对比度计算（用于不依赖 axe 的悬停对比度断言）
 function parseRgb(str) {
   const m = String(str || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
@@ -101,12 +101,12 @@ function makeLogData() {
 function makeRouteData(noCurrent = false) {
   const mkSteps = (w, n, doneCnt) => Array.from({ length: n }, (_, i) => ({
     id: `w${w}s${i + 1}`,
-    kind: ['code', 'ai', 'wf', 'iv'][i % 4],
+    kind: ['ai', 'wf', 'iv'][i % 3],
     title: `W${w} 步骤 ${i + 1}`,
     min: 30,
     done: i < doneCnt,
     ready: true,
-    href: i % 2 === 0 ? `#/code?id=py0${i + 1}` : `#/lesson?id=l0${i + 1}`,
+    href: ['#/lesson?id=l0' + (i + 1), '#/project?id=pj0' + (i + 1), ''][i % 3],
   }));
   const weeks = [
     { n: 1, title: '起点与基础机制', start: '2026-11-02', goal: '打好基础', done: 4, total: 4, min_done: 120, min_plan: 120, steps: mkSteps(1, 4, 4) },
@@ -121,8 +121,11 @@ function makeRouteData(noCurrent = false) {
     done,
     total,
     weeks,
-    next: noCurrent ? null : weeks[2].steps[1], // 编码步骤没有页面可去，也就没有主按钮；取一节普通课
+    next: noCurrent ? null : weeks[2].steps[0],
     today: noCurrent ? [] : weeks[2].steps.slice(0, 2),
+    today_done: false,
+    core_done: done,
+    core_total: total,
     code: {
       passed: 12,
       total: 40,
@@ -339,15 +342,15 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
     }
   });
 
-  test('学习页：读屏名（390 含标题与课数、1440 不重复、可见字连续在前）与 .ln-btn.go 悬停深砖红（不依赖 axe）', async () => {
+  test('学习页：读屏名（390 含标题与课数、1440 不重复、可见字连续在前）与 主卡按钮 悬停深砖红（不依赖 axe）', async () => {
     const weekTitles = ['起点与基础机制', '语义空间与检索', '工作流与评测', '收官与公开验证'];
     for (const noCur of [false, true]) {
       noCurrentWeek = noCur;
       for (const vp of [{ width: 1440, height: 900, mobile: false }, { width: 390, height: 844, mobile: true }]) {
-        await openRoute('#/learn', vp, "document.body.classList.contains('settled') && !!document.querySelector('.ln')");
+        await openRoute('#/learn', vp, "document.body.classList.contains('settled') && !!document.querySelector('.pg-learn .route')");
 
         const { root } = await cdp.send('DOM.getDocument', { depth: -1 });
-        const sels = noCur ? ['.ln-st'] : ['.ln-st', '.ln-mini'];
+        const sels = noCur ? ['.pg-learn .wk'] : ['.pg-learn .wk', '.pg-learn .next .k-btn'];
         for (const sel of sels) {
           const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: sel });
           assert.ok(nodeIds.length > 0, `缺少 ${sel}`);
@@ -374,7 +377,7 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
             });
             const vis = result.value;
             assert.ok(name.startsWith(vis), `${sel} (${vp.width}, noCur=${noCur}) 读屏名「${name}」未以可见字「${vis}」开头`);
-            if (sel === '.ln-st') {
+            if (sel === '.pg-learn .wk') {
               const title = weekTitles[idx];
               const count = name.split(title).length - 1;
               assert.equal(count, 1, `${sel}[${idx}] (${vp.width}) 读屏名「${name}」中周标题「${title}」出现 ${count} 次，应恰好 1 次`);
@@ -382,21 +385,21 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
           }
         }
 
-        // 1440 下检查 .ln-btn.go 正常态与真实鼠标悬停态（不能变回 #E8432A，且白字对比度 >= 4.5）
+        // 1440 下检查 主卡按钮 正常态与真实鼠标悬停态（不能变回 #E8432A，且白字对比度 >= 4.5）
         if (!vp.mobile && !noCur) {
-          const box = await evalJs("(() => { const r = document.querySelector('.ln-btn.go')?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
-          assert.ok(box, '找不到 .ln-btn.go');
+          const box = await evalJs("(() => { const r = document.querySelector('.pg-learn .next a.k-btn')?.getBoundingClientRect(); return r && { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
+          assert.ok(box, '找不到 主卡按钮');
           const normal = await evalJs(GO_COLORS);
-          assert.ok(contrastRatio(parseRgb(normal.fg), parseRgb(normal.bg)) >= 4.5, `.ln-btn.go 正常态对比度不足：${JSON.stringify(normal)}`);
+          assert.ok(contrastRatio(parseRgb(normal.fg), parseRgb(normal.bg)) >= 4.5, `主卡按钮 正常态对比度不足：${JSON.stringify(normal)}`);
           await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
           await sleep(120);
           const hovered = await evalJs(GO_COLORS);
           await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
-          const [r, g, b] = parseRgb(hovered.bg);
-          assert.notEqual(hovered.bg, 'rgb(232, 67, 42)', `.ln-btn.go 悬停变成了错误的橙红 #E8432A`);
-          assert.ok(r > g && r > b, `.ln-btn.go 悬停不是砖红：${hovered.bg}`);
-          const hoverCr = contrastRatio(parseRgb(hovered.fg), [r, g, b]);
-          assert.ok(hoverCr >= 4.5, `.ln-btn.go 悬停对比度 ${hoverCr.toFixed(2)} < 4.5（${hovered.bg}）`);
+          const [r, g, b] = parseRgb(hovered.fg), bg = parseRgb(hovered.bg); // 主卡是砖红底，按钮反过来：白底砖红字
+          assert.ok(![hovered.fg, hovered.bg].includes('rgb(232, 67, 42)'), `主卡按钮 悬停变成了错误的橙红 #E8432A`);
+          assert.ok(r > g && r > b, `主卡按钮 悬停字不是砖红：${hovered.fg}`);
+          const hoverCr = contrastRatio([r, g, b], bg);
+          assert.ok(hoverCr >= 4.5, `主卡按钮 悬停对比度 ${hoverCr.toFixed(2)} < 4.5（${hovered.bg}）`);
         }
       }
     }
@@ -407,7 +410,7 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
     for (const noCur of [false, true]) {
       noCurrentWeek = noCur;
       for (const vp of [{ width: 1440, height: 900, mobile: false }, { width: 390, height: 844, mobile: true }]) {
-        await openRoute('#/learn', vp, "document.body.classList.contains('settled') && !!document.querySelector('.ln')");
+        await openRoute('#/learn', vp, "document.body.classList.contains('settled') && !!document.querySelector('.pg-learn .route')");
         const violations = await runAxe();
         assert.deepEqual(violations, [], `learn(noCur=${noCur}) ${vp.width} 违规：${JSON.stringify(violations)}`);
       }

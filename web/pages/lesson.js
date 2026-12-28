@@ -634,7 +634,7 @@ async function labs(l, upgraded = false) {
   if (!mine.length) return null;
   const cards = mine.map((x, i) => card(x, i, false, { tutor: true }));
   if (upgraded) return [el('h4', '动手微实验', { className: 'ls-sub' }), el('p', '在练习场里亲手跑通、看测试变绿，刚学的原理才落得下来。点开一个开始。', { className: 'ls-muted' }), ...cards];
-  const s = sec('可选：动手练', el('p', '做不做都不影响过关，做对了算进编码能力', { className: 'ls-muted' }));
+  const s = sec('可选：动手练', el('p', '做不做都不影响过关', { className: 'ls-muted' }));
   s.append(...cards);
   return s;
 }

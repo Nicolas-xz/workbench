@@ -60,6 +60,8 @@ export async function rig(prefix) {
       if (me.why[p]) return json({ detail: me.why[p] }, 422);
       const body = post != null && JSON.parse(post);
       if (post != null) me.posts.push([p, body]);
+      const own = await me.hook?.(p, post != null ? body : undefined); // 某页自己的假接口：回 [状态码, 内容]，不归它管就回空
+      if (own) return json(own[1], own[0]);
       const radar = p.match(/^\/api\/radar\/items\/([^/]+)(\/state)?$/);
       if (radar) { const x = radarItem(radar[1]); if (!x) return json({}, 404); if (radar[2]) Object.assign(x, body); return json({ ...x, deep_dive: x.has_deep_dive ? DIVE : null }); }
       if (post != null) return POST[p] ? json(POST[p](body)) : json({}, 404);
@@ -72,7 +74,7 @@ export async function rig(prefix) {
   const base = me.base = `http://127.0.0.1:${server.address().port}`, br = await launchHeadlessBrowser(prefix), cdp = me.cdp = br.cdp;
   await installReadOnlyFetchGuard(cdp, { expectedOrigin: base, allowedFontOrigins: getAllowedFontOrigins(), onBlocked() {} });
   me.weekday = d => { shift = d - ((new Date().getDay() + 6) % 7 + 1); me.api = full(); }; // 1 是周一：和星期有关的测试固定在这一天跑
-  me.reset = () => { shift = 0; me.api = full(); me.broken = new Set(); me.hung = new Set(); me.posts.length = 0; me.files = {}; me.slow = {}; me.why = {}; };
+  me.reset = () => { shift = 0; me.api = full(); me.broken = new Set(); me.hung = new Set(); me.posts.length = 0; me.files = {}; me.slow = {}; me.why = {}; me.hook = null; };
   me.ev = async e => {
     const r = await cdp.send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);

@@ -1,12 +1,10 @@
-// 知识球（学习页「下一步」卡，Atelier Optique 光学玻璃 3D 神经星云球升级版）：
-// 零第三方库、零布局改动：保留原有 spiral(n) 与 mountSphere(box, opts) 完整接口与交互（拖拽惯性、悬停减速、点选周高亮、卡片提示、点火入场、流淌光丝），
-// 视觉升级为真实光学玻璃球外壳（暖顶冷底内部折射 + 边缘 RGB 色散菲涅尔高光 + 弧面镜面反光 + 悬浮底影 + 鼠标光斑微跟）
-// 搭配双世界星核对比（未学哑光素描灰 vs 已学四色发光泛光精灵 + 白点高光核心 + 点火全息冲击波）。
-// 性能：静态渐变在 Resize 时缓存、四色光晕预烘为 48px 离屏精灵，每帧 0 渐变分配；切页 / 后台标签 / 滚出视口自动停帧；遵守 prefers-reduced-motion。
+// 知识球（学习页，单色砖红）：零第三方库。spiral(n) 排点，mountSphere(box, opts) 画球：拖拽惯性、悬停减速、点一个点出提示、点火入场、流淌光丝。
+// 性能：渐变只在尺寸变时算、光晕预烘成离屏精灵；切页、后台标签、滚出视口自动停帧；遵守 prefers-reduced-motion。
+// keep() 给出不许压字的地方；stop() 只停动画，不移除画布。
 const TAU = Math.PI * 2;
-const DIM = [148, 157, 176]; // 未学节点：冷素描灰（双世界对比更干净）
-const LIT_EDGE = [124, 58, 237]; // 学过连线：光学紫
-const PULSE_CYAN = [56, 189, 248]; // 脉冲光尾：折射青
+const DIM = [158, 150, 147]; // 未学节点：冷素描灰（双世界对比更干净）
+const LIT_EDGE = [184, 58, 45]; // 学过连线：砖红
+const PULSE_CYAN = [232, 150, 138]; // 脉冲光尾：浅砖红
 
 const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a.toFixed(3)})`;
@@ -54,7 +52,7 @@ export function spiral(n) {
   return { pts, edges };
 }
 
-export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .12, onTip }) {
+export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .12, onTip, keep }) {
   const cv = document.createElement('canvas');
   cv.className = 'ks-cv';
   box.prepend(cv);
@@ -63,7 +61,7 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
   const calm = () => rm.matches;
   const rgb = nodes.map(n => hex(n.color));
   const sprites = nodes.map((n, i) => glowSprite(n.color, rgb[i]));
-  const cometSprite = glowSprite('__comet', [139, 92, 246]);
+  const cometSprite = glowSprite('__comet', [184, 58, 45]);
 
   let W = 0, H = 0, R = 0, cx = 0, cy = 0, dpr = 1;
   let yaw = yaw0, pitch = tilt, vYaw = 0, vPitch = 0;
@@ -104,25 +102,47 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
     if (!R) { floorShadow = glassDome = outerAura = causticGrad = null; return; }
     // 1. 悬浮底座柔光影
     floorShadow = ctx.createRadialGradient(cx, cy + R * 0.99, R * 0.08, cx, cy + R * 0.99, R * 0.86);
-    floorShadow.addColorStop(0, 'rgba(91,52,201,0.16)');
-    floorShadow.addColorStop(.55, 'rgba(124,58,237,0.06)');
-    floorShadow.addColorStop(1, 'rgba(124,58,237,0)');
+    floorShadow.addColorStop(0, 'rgba(120,36,28,0.16)');
+    floorShadow.addColorStop(.55, 'rgba(184,58,45,0.06)');
+    floorShadow.addColorStop(1, 'rgba(184,58,45,0)');
     // 2. 玻璃球外圈极浅光学气晕（到框边正好散完，不留切口）
     outerAura = ctx.createRadialGradient(cx, cy, R * 0.86, cx, cy, R + 11);
-    outerAura.addColorStop(0, 'rgba(139,92,246,0.12)');
-    outerAura.addColorStop(.55, 'rgba(56,189,248,0.05)');
-    outerAura.addColorStop(1, 'rgba(139,92,246,0)');
+    outerAura.addColorStop(0, 'rgba(184,58,45,0.12)');
+    outerAura.addColorStop(.55, 'rgba(232,150,138,0.05)');
+    outerAura.addColorStop(1, 'rgba(184,58,45,0)');
     // 3. 暖顶冷底水晶球内腔底衬
     glassDome = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.34, R * 0.08, cx, cy, R);
     glassDome.addColorStop(0, 'rgba(255,255,255,0.92)');
-    glassDome.addColorStop(.56, 'rgba(244,246,255,0.74)');
-    glassDome.addColorStop(.86, 'rgba(227,232,253,0.78)');
-    glassDome.addColorStop(1, 'rgba(206,216,250,0.88)');
+    glassDome.addColorStop(.56, 'rgba(253,248,247,0.74)');
+    glassDome.addColorStop(.86, 'rgba(249,235,232,0.78)');
+    glassDome.addColorStop(1, 'rgba(244,220,215,0.88)');
     // 4. 右下角冷色二次焦散反射
     causticGrad = ctx.createRadialGradient(cx + R * 0.36, cy + R * 0.42, R * 0.02, cx + R * 0.36, cy + R * 0.42, R * 0.56);
-    causticGrad.addColorStop(0, 'rgba(165,243,252,0.34)');
-    causticGrad.addColorStop(.6, 'rgba(196,181,253,0.14)');
-    causticGrad.addColorStop(1, 'rgba(196,181,253,0)');
+    causticGrad.addColorStop(0, 'rgba(255,222,214,0.34)');
+    causticGrad.addColorStop(.6, 'rgba(240,190,180,0.14)');
+    causticGrad.addColorStop(1, 'rgba(240,190,180,0)');
+  }
+
+  // 字放哪：转到背面的不画；正面的在点的四周找一处空的，不压正面的点、别的字和 keep() 给的地方，找不到就不画。
+  // 上一帧的位置还空着就不换，免得字跳来跳去。cv.dots、cv.labels 留给检查用
+  const spot = nodes.map(() => -1), SIDES = [[0, -1], [0, 1], [1, 0], [-1, 0], [.8, -.8], [-.8, -.8], [.8, .8], [-.8, .8]];
+  let keeps = [];
+  const cross = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
+  function placeLabels() {
+    const unit = R / 110 + .42, h = 19;
+    cv.dots = P.map(([x, y, depth, s], i) => ({ x, y, depth, r: 2.65 * s * unit * (nodes[i].cur ? 1.7 : 1.28) }));
+    const front = cv.dots.filter(d => d.depth >= .5).map(d => [d.x - d.r, d.y - d.r, 2 * d.r, 2 * d.r]);
+    cv.labels = [];
+    for (const i of nodes.map((_, k) => k).filter(k => nodes[k].label).sort((a, b) => !!nodes[b].cur - !!nodes[a].cur || P[b][2] - P[a][2])) {
+      const { x, y, r, depth } = cv.dots[i], w = ctx.measureText(nodes[i].label).width + 12, was = spot[i];
+      spot[i] = -1;
+      if (depth < (was < 0 ? .7 : .62)) continue;
+      const boxOf = k => { const [sx, sy] = SIDES[k % 8], gap = r + 3 + 7 * (k >> 3); return [x - w / 2 + sx * (w / 2 + gap), y - h / 2 + sy * (h / 2 + gap), w, h]; };
+      const free = (b, m) => { const g = [b[0] - m, b[1] - m, b[2] + 2 * m, b[3] + 2 * m]; return b[0] >= 2 && b[1] >= 2 && b[0] + w <= W - 2 && b[1] + h <= H - 2 && ![...front, ...keeps, ...cv.labels.map(l => l.box)].some(o => cross(g, o)); };
+      let k = was >= 0 && free(boxOf(was), 0) ? was : -1;
+      for (let j = 0; k < 0 && j < (nodes[i].cur ? 48 : 16); j++) if (free(boxOf(j), 3)) k = j;
+      if ((spot[i] = k) >= 0) cv.labels.push({ i, text: nodes[i].label, depth, alpha: 1, box: boxOf(k) });
+    }
   }
 
   function paint(now = performance.now()) {
@@ -155,7 +175,7 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
     if (glassDome) { ctx.fillStyle = glassDome; ctx.fillRect(cx - R, cy - R, R * 2, R * 2); }
 
     // 极细 3D 经纬刻度线（随球旋转的光学仪器纵深感）
-    ctx.strokeStyle = 'rgba(124,58,237,0.055)';
+    ctx.strokeStyle = 'rgba(184,58,45,0.055)';
     ctx.lineWidth = 0.85;
     for (let m = 0; m < 3; m++) {
       const a = yaw + (m * Math.PI) / 3;
@@ -168,7 +188,7 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
     ctx.ellipse(cx, cy, R * 0.96, Math.max(2, Math.abs(Math.sin(pitch)) * R * 0.96), 0, 0, TAU);
     ctx.stroke();
 
-    // Pass 3: 双世界连线（暗灰细网 + 学过光学紫亮线）
+    // Pass 3: 双世界连线（暗灰细网 + 学过砖红亮线）
     for (const front of [false, true]) for (const strong of [false, true]) {
       ctx.beginPath();
       for (const [a, b, st] of edges) {
@@ -263,7 +283,7 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
       }
     }
 
-    // Pass 5: 信号流光（5 颗白热核心 + 紫青渐变光尾沿学过路线流向当前课）
+    // Pass 5: 信号流光（5 颗白热核心 + 深浅砖红渐变光尾沿学过路线流向当前课）
     if (!calm() && end > 0 && ms > IGNITE) {
       const L = end, run = (ms - IGNITE) / 6800;
       for (let k = 0; k < 5; k++) {
@@ -297,7 +317,7 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
         ctx.beginPath();
         ctx.arc(cx, cy, R * (0.18 + ease * 0.92), 0, TAU);
         ctx.lineWidth = 2.2 * (1 - q);
-        ctx.strokeStyle = `rgba(124,58,237,${(0.32 * (1 - q)).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(184,58,45,${(0.32 * (1 - q)).toFixed(3)})`;
         ctx.stroke();
       }
     }
@@ -317,13 +337,13 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
     ctx.ellipse(sx, sy, R * 0.44, R * 0.25, -0.58, 0, TAU);
     ctx.fill();
 
-    // 7c. RGB 色散边缘厚玻璃折射环（内圈青色偏折 + 外圈紫色偏折 + 菲涅尔高光边）
+    // 7c. RGB 色散边缘厚玻璃折射环（内圈浅红偏折 + 外圈砖红偏折 + 菲涅尔高光边）
     ctx.lineWidth = 2.2;
-    ctx.strokeStyle = 'rgba(56,189,248,0.22)';
+    ctx.strokeStyle = 'rgba(232,150,138,0.22)';
     ctx.beginPath(); ctx.arc(cx - 0.8, cy - 0.6, R - 1.6, 0, TAU); ctx.stroke();
 
     ctx.lineWidth = 1.6;
-    ctx.strokeStyle = 'rgba(139,92,246,0.28)';
+    ctx.strokeStyle = 'rgba(184,58,45,0.28)';
     ctx.beginPath(); ctx.arc(cx + 0.7, cy + 0.7, R - 1.2, 0, TAU); ctx.stroke();
 
     // 顶部暖白菲涅尔弧线高光
@@ -335,25 +355,21 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
 
     // 球体最外层 1px 精密玻璃轮廓
     ctx.lineWidth = 1.1;
-    ctx.strokeStyle = 'rgba(124,58,237,0.22)';
+    ctx.strokeStyle = 'rgba(184,58,45,0.22)';
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.stroke();
 
     // Pass 8: 球面上的小字（画在玻璃壳最顶层，确保锐利易读）
     if (R > 76) {
-      ctx.font = `600 ${R > 125 ? 11.5 : 10.5}px Inter, "Noto Sans SC", sans-serif`;
+      ctx.font = `400 ${R > 125 ? 11.5 : 10.5}px "Kit Num", "Kit Hei", sans-serif`;
       ctx.textBaseline = 'middle';
-      for (const i of order) {
+      placeLabels();
+      for (const { i, box: [lx, ly, w, h] } of cv.labels) {
         const n = nodes[i];
-        if (!n.label || P[i][2] < .62) continue;
-        const a = n.cur ? 1 : Math.min(1, (P[i][2] - .62) / .2), [x, y] = P[i], w = ctx.measureText(n.label).width + 12, h = 19;
-        const lx = n.cur ? (x + 12 + w > W - 2 ? x - 12 - w : x + 12) : Math.min(Math.max(x - w / 2, 2), W - w - 2), ly = n.cur ? y - h / 2 : y - 22;
-        ctx.globalAlpha = a;
         ctx.beginPath(); ctx.roundRect(lx, ly, w, h, 9.5);
-        ctx.fillStyle = n.cur ? '#12141B' : 'rgba(255,255,255,.94)'; ctx.fill();
-        if (!n.cur) { ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(124,58,237,.16)'; ctx.stroke(); }
-        ctx.fillStyle = n.cur ? '#fff' : '#3F4452';
+        ctx.fillStyle = n.cur ? '#2A1F1E' : 'rgba(255,255,255,.94)'; ctx.fill();
+        if (!n.cur) { ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(184,58,45,.16)'; ctx.stroke(); }
+        ctx.fillStyle = n.cur ? '#fff' : '#54494A';
         ctx.textAlign = 'left'; ctx.fillText(n.label, lx + 6, ly + h / 2 + .5);
-        ctx.globalAlpha = 1;
       }
     }
 
@@ -446,8 +462,9 @@ export function mountSphere(box, { nodes, edges, tilt = 1, yaw0 = .4, speed = .1
     dpr = Math.min(devicePixelRatio || 1, 2);
     W = b.width; H = b.height;
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    R = Math.max(0, Math.min(W, H) / 2 - 12);
+    cv.radius = R = Math.max(0, Math.min(W, H) / 2 - 12);
     cx = W / 2; cy = H / 2 - 2;
+    keeps = keep?.() || [];
     rebuildCache();
     paint();
   });

@@ -1,797 +1,597 @@
-import { el, getJson, postJson, openModal, closeModal, failNote, fmtNum } from '../ui.js';
-import { live, onLeave, retryLater } from '../app.js';
+import { shown, getJson, postJson, openModal, closeModal } from '../ui.js';
+import { every, live, onLeave, retryLater } from '../app.js';
+import { h, icon, card, button, iconButton, segmented, toast, fitList, emptyState, errorState, loadingState, tip, hideTip } from '../kit.js';
 import { mountSphere, spiral } from '../knowsphere.js';
-import { openBtn } from '../practice-card.js';
 
-// 学习页 #/learn（11-30 照定稿 docs/mockups/2026-11-30-claude/learn.html 落代码）：
-// 四块：路线卡（双环 + W1–W8 航线）、下一步卡（浅紫底 + 三步 + 知识球 + 今天清单）、这周卡（四类同心环 + 百分比图例）、编码能力卡（双环 + 要回头看）。
-// 中文为主、关键词标法语；电脑和手机（含 375×667）一屏不滚。
-const NS = 'http://www.w3.org/2000/svg';
-const KIND = {
-  code: { zh: '编码', fr: 'Code', c: 'var(--k-code)', hex: '#0891B2' },
-  ai: { zh: '原理', fr: 'Théorie', c: 'var(--k-ai)', hex: '#7C3AED' },
-  wf: { zh: '项目', fr: 'Projet', c: 'var(--k-wf)', hex: '#4D7C0F' },
-  iv: { zh: '面试', fr: 'Entretien', c: 'var(--k-iv)', hex: '#B45309' },
-};
-const KIND_KEYS = ['code', 'ai', 'wf', 'iv'];
-const STEPS = { code: ['看视频', '先猜后看', '做实验'], ai: ['看视频', '读讲解', '过关题'] };
-const SUBS = {
-  code: d => [
-    d ? (d.video ? d.video.title || '视频片段' : '没有视频就跳过') : '讲给十五岁的你',
-    '电脑一步步怎么跑',
-    d ? (d.exps?.length ? `${d.exps.length} 个实验` : '在练习场里跑通') : '在练习场里跑通',
-  ],
-  ai: d => [
-    d ? (d.video ? d.video.title || '视频片段' : '没有视频就跳过') : '核心直觉片段',
-    '讲给十岁的你 + 流程图',
-    d ? `${d.quiz?.length || 0} 道点选题` : '过关点选题',
-  ],
-};
+// 学习页 #/learn（定稿样页 12-27）：主卡「下一步」、路线、知识球、今天、这周学了哪几类、要回头看。手机上主卡常驻，下面五个页签。
+// 今天的清单、学完没有、下一步、总进度都用后端 /api/route 给的，这里不算；打勾以后重取一遍。
 
-const hrs = m => fmtNum(m / 60);
-const ymd = s => { const [y, m, d] = s.split('-'); return new Date(Number(y), Number(m) - 1, Number(d)); };
-const pctInt = (a, b) => (b ? Math.round((a / b) * 100) : 0);
-const core = r => [r.core_done ?? r.done, r.core_total ?? r.total]; // 总进度不算选学周，和主页同一个数；旧服务没有这两个字段
-const kw = (zh, fr, tag = 'span') => {
-  const e = el(tag, zh);
-  if (fr) e.append(el('i', fr, { className: 'fr', lang: 'fr' }));
+const KINDS = { ai: { name: '原理', icon: 'book' }, wf: { name: '项目', icon: 'cube' }, iv: { name: '面试', icon: 'mic' } };
+const kindOf = s => KINDS[s.kind] || { name: '课', icon: 'book' };
+const INTERVALS = [1, 3, 7, 14, 30]; // 答对几次后隔几天再问，和后端 spaced_review.py 一样
+const ROUND = 6; // 一轮回测几张
+const div = (cls, ...kids) => h('div', { class: cls }, ...kids);
+const txt = v => (typeof v === 'string' && v.trim() ? v : typeof v === 'number' ? String(v) : ''); // 接口给的字：缺了、null、空白都当没有
+const num = (v, or = 0) => (Number.isFinite(v) ? v : or);
+const nameOf = s => (!s.id && !s.title ? '题目还没定' : s.title === s.id ? `题目还没定（${s.id}）` : s.title); // 还没写好的课，接口给的标题就是课号
+const FENCE = /```\w*\n?/; // 题干里的代码块：按它切开，单数段是代码
+// 题目里的双链写成字；反引号里的和 [[1, 2]] 这种列表是代码，不动
+const prose = t => (t || '').replace(/`[^`]*`|\[\[[^\]]+\]\]/g, m => (/^`|^\[\[[\d\s,.'"-]/.test(m) ? m : shown(m)));
+const hours = m => String(Math.round(m / 6) / 10);
+const sum = (xs, f) => xs.reduce((n, x) => n + f(x), 0);
+const dayKey = () => new Date().toDateString();
+const dayName = k => { const d = new Date(k); return `${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
+const mins = s => (s.min ? `约 ${s.min} 分钟` : '');
+
+const GLYPHS = {
+  play: 'M8 5.500l10.500 6.500L8 18.500z',
+  book: 'M12 7c-2-1.600-4.800-2-8-2v13c3.200 0 6 .4 8 2 2-1.600 4.800-2 8-2V5c-3.200 0-6 .4-8 2zM12 7v13',
+  quiz: 'M4 7l1.500 1.500L8.500 5.500M12 7h8M4 16.500l1.500 1.500L8.500 15M12 17h8',
+  cube: 'M12 3.500l7.500 4.200v8.600L12 20.500l-7.500-4.200V7.700zM4.500 7.700L12 12l7.500-4.300M12 12v8.500',
+  mic: 'M12 3.500a3 3 0 0 1 3 3V11a3 3 0 0 1-6 0V6.500a3 3 0 0 1 3-3zM5.500 11a6.500 6.500 0 0 0 13 0M12 17.500v3',
+};
+function glyph(name) {
+  if (!GLYPHS[name]) return icon(name);
+  const e = icon('check');
+  e.firstChild.setAttribute('d', GLYPHS[name]);
   return e;
-};
-const shut = () => {
-  const x = el('button', '×', { type: 'button', className: 'x', ariaLabel: '关闭' });
-  x.onclick = closeModal;
-  return x;
-};
-
-// 平涂同心圆环（照定稿 & 首页「Cette semaine」）：一圈一件事，外圈在前，圆头，暖灰轨道 #EEEAE4
-function concentric({ rings, size = 116, w = 11, gap = 3, big = '', sub = '' }) {
-  const box = el('div', null, { className: 'ln-ring' });
-  box.style.width = size + 'px';
-  box.style.height = size + 'px';
-  const s = document.createElementNS(NS, 'svg');
-  s.setAttribute('viewBox', `0 0 ${size} ${size}`);
-  s.setAttribute('width', String(size));
-  s.setAttribute('height', String(size));
-  s.setAttribute('fill', 'none');
-  s.setAttribute('stroke-width', String(w));
-  s.setAttribute('stroke-linecap', 'round');
-  s.setAttribute('aria-hidden', 'true');
-  const cx = size / 2;
-  rings.forEach((g, i) => {
-    const rr = cx - w / 2 - i * (w + gap);
-    const C = 2 * Math.PI * rr;
-    const p = Math.min(Math.max(g.pct || 0, 0), 100) / 100;
-    const bg = document.createElementNS(NS, 'circle');
-    bg.setAttribute('cx', String(cx));
-    bg.setAttribute('cy', String(cx));
-    bg.setAttribute('r', rr.toFixed(2));
-    bg.setAttribute('stroke', 'var(--track)');
-    s.append(bg);
-    if (p > 0) {
-      const fg = document.createElementNS(NS, 'circle');
-      fg.setAttribute('cx', String(cx));
-      fg.setAttribute('cy', String(cx));
-      fg.setAttribute('r', rr.toFixed(2));
-      fg.setAttribute('stroke', g.color);
-      fg.setAttribute('stroke-dasharray', `${Math.max(C * p, 0.01).toFixed(2)} ${C.toFixed(2)}`);
-      if (g.label) {
-        const tt = document.createElementNS(NS, 'title');
-        tt.textContent = `${g.label} ${Math.round(g.pct || 0)}%`;
-        fg.append(tt);
-      }
-      s.append(fg);
-    }
-  });
-  const inner = el('div', null, { className: 'in' });
-  if (big !== '') inner.append(el('b', String(big)));
-  if (sub !== '') inner.append(el('span', String(sub)));
-  box.append(s, inner);
-  return box;
 }
 
-// 编码课的页面拿掉了：接口里指向它的地址去掉，那一步还在、只是不能点（只有这一页，别处用 golinks.js 的 noCode）
-const load = async url => JSON.parse(JSON.stringify(await getJson(url)), (k, v) => k === 'href' && /^#\/code\b/.test(v) ? '' : v);
+// 分段刻度盘：一类一段，一格 per 分钟，粗的是做完的，细的是没做的；段中间放这一类的图标
+function splitDial({ groups, per, big, unit, label }) {
+  const NS = 'http://www.w3.org/2000/svg', make = (n, a) => { const e = document.createElementNS(NS, n); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e; };
+  const segs = groups.filter(g => g.plan).map(g => ({ ...g, n: Math.max(1, Math.round(g.plan / per)) }));
+  const slots = sum(segs, g => g.n) + segs.length * 1.4, svg = make('svg', { viewBox: '0 0 200 200', 'aria-hidden': 'true' }), marks = [];
+  let at = .7;
+  for (const g of segs) {
+    const did = Math.round(g.done / g.plan * g.n), angle = k => (k + .5) / slots * 2 * Math.PI - Math.PI / 2;
+    for (let i = 0; i < g.n; i++) {
+      const a = angle(at + i), p = r => [100 + r * Math.cos(a), 100 + r * Math.sin(a)].map(v => v.toFixed(1)), [x1, y1] = p(76), [x2, y2] = p(96);
+      svg.append(make('line', { x1, y1, x2, y2, class: i < did ? 'on' : 'off' }));
+    }
+    const a = angle(at + (g.n - 1) / 2);
+    marks.push(h('i', { vars: { x: 50 + 31 * Math.cos(a) + '%', y: 50 + 31 * Math.sin(a) + '%' } }, glyph(g.icon)));
+    at += g.n + 1.4;
+  }
+  return h('div', { class: 'split', role: 'img', 'aria-label': label }, svg, marks, div('split-n', h('b', null, big), h('span', null, unit)));
+}
+
+// ---------- 打勾：放在模块里，切走再回来也记得。接口是「切换」，所以排成一队，同一步没存完不发第二次 ----------
+const saving = new Map(); // 课号 → 正在存成什么
+let writes = 0, line = Promise.resolve(), pulled = null, view = null; // view：现在画着的页面
+const failed = { at: -Infinity, names: new Map() }; // 刚说过的「没打上」（课号 → 名字）：成功的提示别把它盖掉
+
+// 手快连点的第二下不算。两道：一样东西刚做完半秒内不认（calm 里按名字记，键盘也管）；同一个位置半秒内的第二下不认，不管底下换成了什么
+const REST = 500, calm = new Map();
+const rest = k => calm.set(k, performance.now() + REST), resting = k => performance.now() < (calm.get(k) ?? 0);
+
+// 后台现在记的是不是 to；读不到返回 null
+async function already(id, to) {
+  try { return (await getJson('/api/route', { signal: AbortSignal.timeout(5000) })).weeks.flatMap(w => w.steps).find(x => x.id === id)?.done === to; } catch { return null; }
+}
+async function send(s, to) {
+  if (await already(s.id, to)) return; // 别处已经打过勾：再切一次反而切没了
+  // 读完到发出去之间别处又动了一下：回来的不是想要的就再切一次
+  for (let i = 0; i < 2; i++) {
+    const res = await postJson('/api/route/check/' + encodeURIComponent(s.id), {});
+    if (!res.ok) throw new Error('check ' + res.status);
+    if ((await res.json()).done === to) return;
+  }
+}
+// 返回存上没有；没轮到（同一步还在存、刚存完）返回 null
+function flip(s) {
+  if (saving.has(s.id) || resting(s.id)) return Promise.resolve(null);
+  const to = !s.done;
+  saving.set(s.id, to);
+  writes++;
+  view?.draw();
+  return line = line.then(async () => {
+    let ok = true;
+    try { await send(s, to); } catch { ok = await already(s.id, to); } // 没等到回包，后台可能其实记上了：看一眼再说
+    writes++;
+    if (ok) view?.commit(s.id, to);
+    saving.delete(s.id);
+    rest(s.id);
+    rest('toast'); // 撤销钮刚换新：连点的第二下不算，也别把新的提示关掉
+    if (performance.now() - failed.at > 5000) failed.names.clear();
+    if (ok) failed.names.delete(s.id);
+    else { failed.at = performance.now(); failed.names.set(s.id, nameOf(s)); }
+    view?.draw();
+    pulled = view?.pull();
+    if (!ok) (view?.say || toast)(missed(), { bad: true });
+    return ok;
+  });
+}
+const missed = () => `${[...failed.names.values()].map(n => `「${n}」`).join('')}没打上勾，稍后再试`;
+
+const rerun = () => dispatchEvent(new HashChangeEvent('hashchange'));
+// 标题、目标里的双链只在显示时写成字
+// 少一个字段、坏一条记录，只影响它自己：缺的数从步里数出来，缺的字写「没写」
+const readable = r => {
+  if (!Array.isArray(r.weeks)) throw new Error('weeks');
+  const step = s => { const id = txt(s.id), href = txt(s.href); return { ...s, id, title: shown(txt(s.title) || id), note: shown(txt(s.note)), clip: txt(s.clip), video_url: txt(s.video_url), min: num(s.min), done: s.done === true, ready: s.ready !== false, href: /^#\/code\b/.test(href) ? '' : href }; }; // 编码课不要了：接口里还有也不给入口
+  const list = xs => (Array.isArray(xs) ? xs : []).filter(Boolean).map(step);
+  let n = 0;
+  const weeks = r.weeks.filter(Boolean).map(w => {
+    const steps = list(w.steps), did = steps.filter(s => s.done);
+    n = num(w.n, n + 1);
+    return { ...w, n, title: shown(txt(w.title)) || '还没写标题', goal: shown(txt(w.goal)), short: shown(txt(w.short)), start: txt(w.start), steps, done: num(w.done, did.length), total: num(w.total, steps.length), min_plan: num(w.min_plan, sum(steps, s => s.min)), min_done: num(w.min_done, sum(did, s => s.min)) };
+  });
+  const flat = weeks.flatMap(w => w.steps.map(s => ({ ...s, week: w.n }))), today = list(r.today), done = num(r.done, flat.filter(s => s.done).length), total = num(r.total, flat.length), core = Number.isFinite(r.core_done) && Number.isFinite(r.core_total);
+  const next = r.next ? step(r.next) : [...today, ...flat].find(s => s.ready && !s.done) || null;
+  return { ...r, weeks, today, next, done, total, core_done: core ? r.core_done : done, core_total: core ? r.core_total : total,
+    week: next ? num(r.week, flat.find(s => s.id === next.id)?.week ?? null) : null, stuck: typeof r.stuck === 'boolean' ? r.stuck && !next : !next && flat.some(s => !s.done), today_done: typeof r.today_done === 'boolean' ? r.today_done : today.length > 0 && today.every(s => s.done) };
+};
+// 一张回测卡问不问得成：题干、选项、答案缺一样就跳过
+const askable = c => !!c && !!txt(c.id) && !!txt(c.q) && (c.mode === 'mcq' ? Array.isArray(c.choices) && c.choices.length > 1 && c.choices.every(txt) && !!c.choices[c.correct_idx] : !!txt(c.answer));
 
 export async function render(root, alive) {
-  let r, dueData = { due_total: 0, cards: [] };
-  try {
-    [r, dueData] = await Promise.all([
-      load('/api/route'),
-      load('/api/learn/due?limit=6').catch(() => ({ due_total: 0, cards: [] })),
-    ]);
-  } catch { if (alive()) { root.append(failNote('学习路线')); retryLater(); } return; }
-  if (!alive()) return;
-  // 法语页挂在「学习」下面却没有入口（12-01 审核）：页头右边放一个，离开这页时摘掉
-  const frA = el('a', null, { href: '#/french', className: 'ln-fr' });
-  frA.append(el('span', '法语'), ' →');
-  document.getElementById('nav').append(frA);
-  onLeave(() => frA.remove());
-
-  const page = el('div', null, { className: 'ln fit' });
+  if (history.state?.learn) history.back(); // 开着弹层刷新，弹层没了，它占的那一步还在：退掉，不然第一次按后退没反应
+  const page = div('pg-learn k-app fit'), body = div('ln-board');
+  page.append(body);
   root.append(page);
+  const note = h('small', { class: 'pg-learn-note' });
+  const wip = h('a', { class: 'k-link', href: '#/review' }, h('span', null, '主攻课'), icon('go'));
+  const nav = h('div', { class: 'pg-learn-nav k-app' }, wip, h('a', { class: 'k-link', href: '#/french' }, h('span', null, '法语'), icon('go')));
+  document.getElementById('ptitle').after(note);
+  document.getElementById('nav').append(nav);
+  onLeave(() => { note.remove(); nav.remove(); });
 
-  // 下一步那一课的视频/题数/实验数缓存
-  const info = {};
-  const lessonInfo = async n => {
-    try {
-      const res = await fetch((n.kind === 'code' ? '/api/code/' : '/api/lesson/') + encodeURIComponent(n.id));
-      if (res.ok) info[n.id] = await res.json();
-    } catch { /* 留默认副标题 */ }
-    return info[n.id] || null;
-  };
+  const tabs = segmented({ label: '看哪一块', options: ['路线', '知识球', '今天', '这周', '回头看'].map(x => ({ id: x, label: x })), value: '路线', onChange: x => { body.dataset.tab = x; squeezeAll(); } });
+  body.dataset.tab = '路线';
+  body.append(card({ className: 'next', solid: true, body: [h('p', null, '正在取学习路线'), loadingState()] }), tabs,
+    ...Object.entries({ route: '路线', globe: '知识球', today: '今天', kinds: '这周学了哪几类', due: '要回头看' }).map(([className, title]) => card({ className, title, state: 'loading' })));
 
-  let openWeekNo = null;
-  const reload = async () => {
-    try {
-      [r, dueData] = await Promise.all([
-        load('/api/route'),
-        load('/api/learn/due?limit=6').catch(() => dueData),
-      ]);
-    } catch { return; }
-    if (!alive()) return;
-    draw();
-    if (openWeekNo != null && document.getElementById('scrim')?.classList.contains('on')) {
-      const wk = r.weeks?.find(x => x.n === openWeekNo);
-      if (wk) weekModal(wk);
+  // 读的时候有勾在存，读到的可能是旧的：重读
+  const read = async () => {
+    for (;;) {
+      const before = writes, got = await getJson('/api/route');
+      if (before === writes) return got.error ? got : readable(got);
     }
   };
+  const alone = c => { body.className = 'ln-board alone'; body.replaceChildren(card({ body: c })); retryLater(); };
+  let r;
+  try { r = await read(); } catch { if (alive()) alone(errorState({ text: '读不到学习路线，稍后会自动再试', onRetry: rerun })); return; }
+  if (!alive()) return;
+  if (r.error) return alone(emptyState({ text: r.error, action: button({ label: '写好了，再读一次', icon: 'sync', onClick: rerun }) }));
+  if (!r.weeks.length) return alone(emptyState({ text: '学习路线里还没有课', action: button({ label: '再读一次', icon: 'sync', onClick: rerun }) }));
 
-  // 每日 10 分钟跨章间隔回测弹窗（Rohrer 跨章混考：答完才揭晓出处，按 D+1/3/7/14 排期）
-  async function openDueModal() {
-    openWeekNo = null;
-    try { dueData = await load('/api/learn/due?limit=6'); } catch { /* 沿用现有 */ }
+  const lessons = {}; // 一课的详情：没取到前是 undefined，读不到是 null
+  let now, flat, total, day = dayKey(), readDay = day, open = null, from = null, drawnNext = null;
+
+  const doneOf = s => saving.get(s.id) ?? s.done;
+  // 弹层里的链接顶掉弹层占的那一步历史，后退直接回学习页
+  const visit = href => ({ href, onclick: e => {
+    if (!open || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    location.replace(e.currentTarget.href);
+  } });
+
+  // ===== 弹层：站里共用的 openModal；压一条历史，手机后退先关它 =====
+  const scrim = document.getElementById('scrim');
+  let backing = false; // 正在退那一步，还没退完
+  const hold = () => { if (!backing && !history.state?.learn) history.pushState({ ...history.state, learn: true }, ''); };
+  const onpop = () => { if (backing) { backing = false; if (open) hold(); } else if (open && !history.state?.learn) closeModal(); };
+  addEventListener('popstate', onpop);
+  function popup(title, box, redraw) {
+    const fresh = !open;
+    if (fresh) from = spotOf(document.activeElement);
+    open = { redraw };
+    openModal([h('div', { class: 'pg-learn k-app pg-learn-sheet' }, h('header', null, h('h2', null, title), iconButton({ icon: 'close', label: '关上', plain: true, onClick: closeModal })), box)], false);
+    scrim.ariaLabel = title;
+    hold();
+    if (fresh) scrim.addEventListener('closed', () => {
+      open = null;
+      scrim.ariaLabel = '详情';
+      placeToast();
+      if (history.state?.learn) { backing = true; history.back(); }
+      if (scrim.contains(document.activeElement)) document.activeElement.blur(); // 打开它的钮重画过，浏览器还不回去，焦点就留在关掉的弹层里：那不算人走到别处
+      if (alive()) focusOn(from);
+    }, { once: true });
+  }
+
+  // 焦点：重画会换掉按钮，记下是哪张卡的哪一个，画完找回来（先认课，再认名字，再认第几个）
+  const label = e => (e.getAttribute('aria-label') || e.textContent).trim(), stops = c => [...c.querySelectorAll('button, a[href]')];
+  const spotOf = e => { if (!e || !body.contains(e)) return null; const c = e.closest('.k-card'); return c ? { e, card: '.' + c.className.match(/next|route|globe|today|kinds|due/)[0], id: e.dataset.id, name: label(e), i: stops(c).indexOf(e) } : { e }; };
+  function focusOn(at) {
+    if (!at || open || (document.activeElement !== document.body && document.activeElement?.isConnected)) return; // 人已经走到别处，不抢
+    let xs = at.e.isConnected ? [at.e] : stops(body.querySelector(at.card));
+    if (!xs.length && body.querySelector(at.card + ' .k-load')) return; // 还在取，取到了再说
+    if (!xs.length) xs = stops(body);
+    (xs.find(x => at.id && x.dataset.id === at.id) || xs.find(x => label(x) === at.name) || xs[at.i] || xs[0])?.focus({ preventScroll: true });
+  }
+
+  // 提示：公共的 toast 换个地方放，搁在页头空处不压卡片。弹层在最上层，提示要跟进去才看得见
+  let bubbleBox = null;
+  function placeToast() { const to = open ? scrim : document.body; if (bubbleBox && bubbleBox.parentNode !== to) to.append(bubbleBox); }
+  function say(text, opts) {
+    toast(text, opts);
+    const e = bubbleBox = document.querySelector('.k-toast') || bubbleBox, a = (note.offsetWidth ? note : document.getElementById('ptitle')).getBoundingClientRect(), b = nav.getBoundingClientRect(), wide = innerWidth > 820;
+    e.classList.add('pg-learn');
+    e.style.setProperty('--mid', wide ? (a.right + b.left) / 2 + 'px' : '50%');
+    e.style.setProperty('--wide', wide ? b.left - a.right - 24 + 'px' : 'calc(100vw - 16px)');
+    placeToast();
+  }
+
+  // ===== 一步一行：今天、那一周共用 =====
+  // back：撤销以后把焦点放回打勾的地方
+  async function flipAndSay(s, back = () => {}) {
+    const to = !s.done, ok = await flip(s);
+    if (!ok || !alive()) return;
+    if (!to) { // 检查是绿的项目步，勾去掉了后台也还算它做完
+      await pulled;
+      if (!alive()) return;
+      if (flat.find(x => x.id === s.id)?.done) { back(); return say(`「${nameOf(s)}」的检查是绿的，还算做完`); }
+    }
+    back();
+    const old = performance.now() - failed.at < 5000 && failed.names.size;
+    say((old ? missed() + '；' : '') + `「${nameOf(s)}」${to ? '打上勾了' : '勾去掉了'}`, { bad: !!old, undo: () => {
+      const s2 = flat.find(x => x.id === s.id);
+      if (s2 && s2.done === to) { document.activeElement?.blur(); flipAndSay(s2, back); }
+    } });
+  }
+  const brief = s => kindOf(s).name + (s.min ? ` ${s.min} 分` : '');
+  function row(s, inSheet) {
+    const manual = s.id && (s.kind === 'wf' || s.kind === 'iv'), link = s.ready && s.href, done = doneOf(s);
+    const mark = manual
+      ? h('button', { class: 'k-check', type: 'button', role: 'checkbox', 'aria-checked': String(done), 'aria-busy': saving.has(s.id) ? 'true' : null, 'aria-label': `${nameOf(s)}，做完了`, 'data-id': s.id, onclick: e => {
+        const at = spotOf(e.currentTarget);
+        flipAndSay(s, () => { if (open) scrim.querySelector(`[data-id="${CSS.escape(s.id)}"]`)?.focus(); else focusOn(at || from); });
+      } }, h('i', null, icon('check')))
+      : tip(h('span', { class: 'auto', role: 'img', 'aria-label': done ? '过关了' : '过关后自动打勾' }, done && icon('check')), done ? '过关了' : '过关后自动打勾');
+    return h('div', { class: 'row' + (done ? ' done' : '') }, mark,
+      h(link ? 'a' : 'span', { class: 'row-t', title: s.note || null, ...(link && visit(s.href)) }, nameOf(s)),
+      !s.ready && h('small', { class: 'mark' }, '还没写好'),
+      h('small', inSheet ? null : { 'data-spare': 0 }, brief(s)));
+  }
+  // 弹层里的清单：数据变了整份重画，焦点留在原来那一个上
+  function listSheet(title, build) {
+    const box = div('list'), redraw = () => {
+      const i = stops(box).indexOf(document.activeElement);
+      box.replaceChildren(...build().filter(Boolean));
+      if (i >= 0) stops(box)[i]?.focus({ preventScroll: true });
+    };
+    redraw();
+    popup(title, box, redraw);
+  }
+  const weekSheet = n => {
+    const w = r.weeks.find(x => x.n === n);
+    listSheet(`第 ${n} 周，${w.title}`, () => {
+      const w = r.weeks.find(x => x.n === n);
+      if (!w) return [emptyState({ text: '这一周从路线里拿掉了' })];
+      return [w.goal && h('p', { class: 'k-note' }, `目标：${w.goal}`),
+        h('p', { class: 'k-note' }, `已走 ${w.done} / ${w.total} 步，${hours(w.min_done)} / ${hours(w.min_plan)} 小时${w.optional ? '，选学，不算进总进度' : ''}`),
+        w.steps.length ? div('rows', w.steps.map(s => row(s, true))) : emptyState({ text: '这周没有要学的' })];
+    });
+  };
+  const todaySheet = () => listSheet('今天', () => [div('rows', r.today.map(s => row(s, true)))]);
+  function catalog() {
+    const box = div('all');
+    popup('全部课', box);
+    const load = async again => {
+      box.replaceChildren(loadingState());
+      try {
+        const groups = await getJson('/api/lessons/catalog');
+        box.replaceChildren(h('p', { class: 'k-note' }, `不在 ${total} 周路线里的课也从这里进`), ...groups.map(g => div('group', h('h3', null, shown(txt(g.name) || '没写栏目'), h('small', null, `学过 ${g.lessons.filter(l => l.done).length} / ${g.lessons.length}`)),
+          div('rows', g.lessons.map(l => h('div', { class: 'row' + (l.done ? ' done' : '') }, h('span', { class: 'auto', role: 'img', 'aria-label': l.done ? '学过了' : '还没学' }, l.done && icon('check')), h('a', { class: 'row-t', ...visit('#/lesson?id=' + encodeURIComponent(l.id)) }, shown(txt(l.title) || txt(l.id) || '没写课名'))))))));
+      } catch { box.replaceChildren(errorState({ text: '读不到课程目录，等一下再试', onRetry: () => load(true) })); }
+      if (again && box.isConnected) box.querySelector('button, a')?.focus();
+    };
+    load();
+  }
+
+  // 放不下就少写一行：带 data-spare 的说明按号从大到小收起，直到卡里放得下；字不缩、不截
+  const squeeze = b => {
+    const notes = [...b.querySelectorAll('[data-spare]')], list = b.querySelector('.k-fit'), over = () => b.scrollHeight > b.clientHeight + 1 || (list && list.scrollHeight > list.clientHeight && list.firstElementChild.offsetHeight + 44 > list.clientHeight); // 清单至少露出一行，44 是「还有几步」那一行
+    notes.forEach(x => { x.hidden = false; });
+    // 学完的三格：名字都两行内放得下才写名字，有一个放不下就一起写类别和分钟，全名在「今天」卡里看
+    const flow = b.querySelector('.flow.names'), names = flow ? [...flow.querySelectorAll('b')] : [];
+    flow?.classList.remove('brief');
+    b.classList.remove('tight');
+    if (names.some(x => x.offsetHeight > 41)) flow.classList.add('brief');
+    for (const k of [...new Set(notes.map(x => x.dataset.spare))].sort().reverse()) if (over()) notes.forEach(x => { if (x.dataset.spare === k) x.hidden = true; });
+    if (names.length && over()) flow.classList.add('brief');
+    b.classList.toggle('tight', over()); // 小字都收了还差一点：手机主卡标题小一档、行距收紧
+  };
+  const fit = new ResizeObserver(es => es.forEach(e => squeeze(e.target)));
+  const squeezeAll = () => body.querySelectorAll('.k-card-b').forEach(squeeze); // 手机上主卡和页签卡分一屏高：画完、切页签、改窗口时先排好
+  addEventListener('resize', squeezeAll);
+  onLeave(() => removeEventListener('resize', squeezeAll));
+
+  // ===== 主卡：下一步 =====
+  // 三步：[名字, 一句说明, 图标, 说明不能收]。做到第几步没有记录，所以都不标，不猜
+  function steps(n) {
+    if (n.kind === 'wf' && !n.video_url) return { list: [['读任务', '给谁用、要防住什么', 'book'], ['动手做', '卡住了问 AI 老师', 'cube'], ['检查变绿', '绿了自动打勾', 'check']] };
+    if (n.video_url) return { list: [['看片段', n.clip || '核心那几分钟', 'play', !!n.clip], ['复述三句', '合上视频，用自己的话讲', 'mic'], ['打勾', '讲得出来就算过', 'check']] };
+    if (n.kind === 'iv') return { list: [['先开口自答', '不看稿，讲一遍', 'mic'], ['对照要点', '漏了哪条补哪条', 'book'], ['打勾', '讲顺了就算过', 'check']] };
+    const l = lessons[n.id], none = l && !l.video, quiz = l?.quiz?.length;
+    return { skip: none, list: [['看视频', none ? '这课没有视频' : shown(l?.video?.title || '视频片段'), 'play'], ['读讲解', '大白话加流程图', 'book'], ['过关题', quiz ? `${quiz} 道点选题` : '点选题', 'quiz']] };
+  }
+  const flow = ({ skip, done, list }) => h('ol', { class: 'flow' + (done ? ' names' : ''), vars: { n: list.length } }, list.map(([name, text, ic, stay, short], i) => {
+    const st = done ? 'done' : i === 0 && skip ? 'skip' : 'plain';
+    return h('li', { class: `step ${st}` }, h('i', { 'data-spare': 0, ...(st !== 'plain' && { role: 'img', 'aria-label': done ? '做完了' : '跳过' }) }, glyph(done ? 'check' : ic)), h('b', null, name), short && h('b', { class: 'short' }, short), h('small', stay ? { class: 'stay' } : { 'data-spare': 1 }, text));
+  }));
+  const stale = (d = readDay) => d !== dayKey(); // 断线又过了半夜：手上还是那天的
+  function nextCard() {
+    const n = now.next, cur = now.cur, all = button({ label: '全部课', onClick: catalog });
+    const shell = (meta, title, inner, ...acts) => card({ solid: true, className: 'next', body: [div('next-h', h('p', null, meta), div('btns', acts)), h('h2', null, title), inner] });
+    const week = h('button', { class: 'k-btn ghost', type: 'button', onclick: () => weekSheet(cur.n) }, n?.video_url && !n.href && !r.today_done ? '本周全部' : `本周全部 ${cur.total} 步`); // 视频步有三个按钮，字短一点才排得下一行
+    if (!n && r.stuck) return shell('路线', '剩下的课还没写好', h('p', { class: 'lead' }, `还没写好的：${r.weeks.map(w => [w.n, w.steps.filter(s => !s.ready && !s.done).length]).filter(x => x[1]).map(([k, c]) => `第 ${k} 周 ${c} 课`).join('，')}`), all, week);
+    if (!n) return shell('路线', `${total} 周路线全部走完了`, h('p', { class: 'lead' }, '每一周的课、项目和面试都做完了。'), all);
+    const go = text => h('a', { class: 'k-btn', ...visit(n.href) }, h('span', null, text), icon('go'));
+    if (r.today_done) return shell(`第 ${cur.n} 周`, `${stale() ? dayName(readDay) : '今天'}的 ${r.today.length} 步学完了`, [h('p', { class: 'lead' }, [`${stale() ? '接着' : '明天'}从这里开始：${nameOf(n)}`, mins(n)].filter(Boolean).join('，')), flow({ done: true, list: r.today.slice(0, 3).map(s => [nameOf(s), kindOf(s).name, 'check', false, brief(s)]) })], n.href ? go('提前学') : button({ label: '提前学', onClick: () => weekSheet(cur.n) }), week);
+    const did = text => {
+      const b = button({ label: doneOf(n) ? '正在记' : text, icon: 'check', onClick: e => { const at = spotOf(e.currentTarget); flipAndSay(n, () => focusOn(at)); } });
+      b.disabled = doneOf(n); // 存着、或存好了还没读到下一步：再点就成了取消
+      return b;
+    };
+    const acts = n.href ? [go('开始学习')] : n.video_url ? [h('a', { class: 'k-btn', href: n.video_url, target: '_blank', rel: 'noopener' }, glyph('play'), h('span', null, '去看片段')), did('看完打勾')] : n.id && n.kind in KINDS ? [did('做完了')] : [];
+    return shell([acts.length < 2 && '下一步', `第 ${cur.n} 周`, kindOf(n).name, mins(n)].filter(Boolean).join('，'), nameOf(n), flow(steps(n)), ...acts, week);
+  }
+
+  // ===== 路线：一周一摞，做完几步就从下往上堆几格（不管是哪几步） =====
+  function routeCard() {
+    const last = new Date(r.weeks.at(-1).start + 'T00:00'), t = new Date();
+    last.setDate(last.getDate() + 6);
+    const left = Math.max(0, Math.round((last - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 864e5)), most = Math.max(1, ...r.weeks.map(w => w.total)), named = r.weeks.some(w => w.short);
+    return card({ className: 'route', title: `${total} 周路线`, note: isNaN(last) ? null : `还剩 ${left} 天，${last.getMonth() + 1} 月 ${last.getDate()} 日收官`, action: h('button', { class: 'k-link', type: 'button', onclick: catalog }, h('span', null, '全部课'), icon('go')), body: [
+      h('div', { class: 'wks', vars: { most } }, r.weeks.map(w => {
+        const here = w.n === r.week;
+        return tip(h('button', { class: 'wk', type: 'button', 'aria-current': here ? 'step' : null, 'aria-label': `${w.n}${named && w.short ? ` ${w.short}` : ''}，第 ${w.n} 周，${w.title}，已走 ${w.done} / ${w.total} 步${here ? '，这一周' : ''}`, onclick: () => weekSheet(w.n) },
+          h('span', { class: 'stack' }, w.steps.map((_, i) => h('i', { class: 'c' + (i < w.done ? ' on' : i === w.done && now.next?.week === w.n ? ' at' : '') }))), h('b', null, String(w.n)), named && h('small', null, w.short)), { title: `第 ${w.n} 周`, big: w.title, rows: [{ label: '已走', value: `${w.done} / ${w.total} 步` }] });
+      })),
+      h('p', { class: 'aim' }, h('b', null, `${r.week == null ? '最后一周' : '这周'}：${now.cur.title}`), now.cur.goal && h('span', { 'data-spare': 0 }, `目标：${now.cur.goal}`)),
+    ] });
+  }
+
+  // ===== 知识球：课没增减就只装一次，打勾时改点的状态，不重画整颗 =====
+  const pct = div('pct');
+  let stage, nodes = [], edges, sphere = null, order = '';
+  function globe() {
+    const same = flat.map(s => s.id).join() === order;
+    if (!same) {
+      order = flat.map(s => s.id).join();
+      sphere?.stop();
+      sphere = null;
+      const bubble = div('bubble'), web = spiral(flat.length);
+      let on = null;
+      bubble.hidden = true;
+      stage = div('stage', bubble);
+      edges = web.edges;
+      nodes = flat.map((s, i) => ({ p: web.pts[i], color: '#B83A2D', group: s.week, fresh: s.done, step: s }));
+      stage.onTip = (n, p) => {
+        bubble.hidden = !n;
+        if (!n) { on = null; return; }
+        if (on !== n) {
+          on = n;
+          const s = n.step;
+          bubble.replaceChildren(h('b', null, nameOf(s)), h('span', null, `${kindOf(s).name}，第 ${s.week} 周，${s.done ? '学过了' : s.ready ? '还没学' : '还没写好'}`), s.ready && s.href ? h('a', { class: 'k-link', ...visit(s.href) }, h('span', null, '去学'), icon('go')) : '');
+        }
+        bubble.style.setProperty('--x', Math.min(Math.max(p[0], 108), stage.clientWidth - 108) + 'px');
+        bubble.style.setProperty('--y', p[1] + 'px');
+        bubble.classList.toggle('below', p[1] < 100);
+      };
+    }
+    nodes.forEach((n, i) => { const s = n.step = flat[i], me = s === now.next; Object.assign(n, { done: s.done, cur: me, group: s.week, label: me || (s.week !== now.next?.week && (!i || flat[i - 1].week !== s.week)) ? `第 ${s.week} 周` : '' }); });
+  }
+  function spin() {
+    if (sphere || !stage.isConnected || !nodes.length) return;
+    const here = nodes.find(n => n.cur)?.p, lat = here ? Math.asin(here[1]) : 0; // 一打开就把「下一步」转到正面；靠两头的课要多点头或抬头才看得见
+    sphere = mountSphere(stage, { yaw0: here ? Math.atan2(-here[0], here[2]) - .3 : .4, nodes, edges, onTip: stage.onTip, tilt: here ? Math.max(lat - .5, Math.min(.5, lat + .3)) : .5, speed: .1, keep: () => { const s = stage.getBoundingClientRect(), all = pct.getBoundingClientRect(); return [[all.x - s.x, all.y - s.y, all.width, all.height], ...[...pct.children].map(e => { const p = e.getBoundingClientRect(); return [p.x - s.x - 8, p.y - s.y - 8, p.width + 24, p.height + 16]; })]; } });
+  }
+  const more = () => r.total - r.core_total; // 选学几步
+  function globeCard() {
+    pct.replaceChildren(h('p', { class: 'k-num' }, `${r.core_total ? Math.round(r.core_done / r.core_total * 100) : 0}%`), h('span', null, `${r.core_done} / ${r.core_total} 步`), ...(more() ? [h('span', null, `选学 ${more()} 步`)] : []));
+    const core = r.weeks.filter(w => !w.optional).flatMap(w => w.steps);
+    return card({ className: 'globe', title: '知识球', note: '点一个点，看是哪一课', body: [
+      pct, stage,
+      h('ul', { class: 'lit' }, Object.entries(KINDS).map(([k, v]) => { const xs = core.filter(s => s.kind === k); return xs.length > 0 && h('li', null, glyph(v.icon), h('span', null, v.name), h('b', null, `${xs.filter(s => s.done).length} / ${xs.length}`)); })),
+    ] });
+  }
+
+  // ===== 今天 =====
+  function todayCard() {
+    if (!r.today.length) return card({ className: 'today', title: '今天', body: emptyState({ text: r.stuck ? '剩下的课还没写好' : '路线走完了，今天没有新课' }) });
+    const did = r.today.filter(s => s.done).length;
+    return card({ className: 'today', title: '今天', note: `${stale() ? `${dayName(readDay)}的清单，` : ''}${r.today.length} 步，${hours(sum(r.today, s => s.min))} 小时${did ? `，做完 ${did} 步` : ''}`, body: [
+      h('div', { class: 'band', 'data-spare': 1, 'aria-hidden': 'true' }, r.today.map(s => h('i', { class: s.done ? 'on' : null, vars: { m: s.min } }, h('span', null, glyph(kindOf(s).icon))))),
+      fitList(r.today.map(s => row(s)), { unit: '步', onMore: todaySheet }),
+    ] });
+  }
+
+  // ===== 这周三类 =====
+  function kindsCard() {
+    const cur = now.cur, groups = Object.entries(KINDS).map(([k, v]) => { const xs = cur.steps.filter(s => s.kind === k); return { ...v, xs, plan: sum(xs, s => s.min), done: sum(xs, s => (s.done ? s.min : 0)), up: xs.find(s => !s.done) }; });
+    return card({ className: 'kinds', title: '这周学了哪几类', note: `第 ${cur.n} 周`, body: div('split-row',
+      splitDial({ groups, per: 10, big: hours(cur.min_done), unit: `/ ${hours(cur.min_plan)} 小时`, label: `这周学了 ${hours(cur.min_done)} 小时，共 ${hours(cur.min_plan)} 小时` }),
+      h('ul', null, groups.map((g, i) => h('li', null, glyph(g.icon), h('span', null, g.name), h('b', null, g.xs.length ? `${g.xs.filter(s => s.done).length} / ${g.xs.length}` : '没有'), g.xs.length > 0 && h('small', { 'data-spare': i }, g.up ? `下一个：${nameOf(g.up)}` : '这周的做完了'))))) });
+  }
+
+  // ===== 要回头看：按隔几天问一次分格，一张卡一小片，这一轮答过的变实心 =====
+  let due, dueDay = day, dueBad = false, round = [], grades = 0; // due：接口给的；round：这一轮答过的
+  const sent = new Map(); // 答了、回包还没到的：不再问，免得记两次
+  const todo = () => (due?.cards || []).filter(c => !sent.has(c.id)).slice(0, Math.max(0, ROUND - round.length - sent.size));
+  const later = () => (due ? Math.max(0, due.due_total - due.broken - sent.size - todo().length) : 0); // 接口一次最多给 20 张，总数以 due_total 为准
+  function dueCard() {
+    if (!due) return card({ className: 'due', title: '要回头看', state: dueBad ? 'error' : 'loading', message: '读不到回测卡，稍后会自动再试', onRetry: () => { dueBad = false; draw(); loadDue(); } });
+    const left = todo(), cards = [...[...round, ...sent.values()].map(c => ({ ...c, answered: true })), ...left], lost = due.broken > 0 && `有 ${due.broken} 张读不出来`, old = stale(dueDay) ? dayName(dueDay) : '';
+    if (!cards.length) return card({ className: 'due', title: '要回头看', body: emptyState({ text: lost || (old ? `${old}没有要回头看的，今天的还没读到` : '没有要回头看的') }) });
+    return card({ className: 'due', title: '要回头看', note: left.length ? `${old ? `${old}读到` : '今天'} ${left.length} 张${later() ? `，后面还有 ${later()} 张` : ''}` : sent.size ? '正在记' : `${old || '今天'}的答完了`, body: [
+      h('div', { class: 'box', role: 'img', 'aria-label': INTERVALS.map((d, k) => `隔 ${d} 天的 ${cards.filter(c => c.stage === k).length} 张`).join('，') }, INTERVALS.map((d, k) => h('div', null, h('span', null, cards.filter(c => c.stage === k).map(c => h('i', { class: 'bit' + (c.answered ? ' on' : '') }))), h('small', null, `隔 ${d} 天`)))),
+      lost && h('p', { class: 'lost' }, lost),
+      left.length ? h('p', { class: 'ask', 'data-spare': 0 }, prose(left[0].q.split(FENCE).filter((_, k) => k % 2 === 0).join(' '))) : h('p', { class: 'ask' }, '答对的隔更久再问，答错的明天再来。'),
+      left.length > 0 && button({ label: '开始回测', icon: 'sync', onClick: () => quiz(todo()) }),
+    ] });
+  }
+  async function loadDue() {
+    let got;
+    try {
+      for (;;) { // 读的时候又记了一张，读到的可能还带着它：重读
+        const before = grades;
+        got = await getJson('/api/learn/due?limit=20');
+        if (before === grades) break;
+      }
+    } catch { got = null; }
     if (!alive()) return;
-    const wrap = el('div', null, { className: 'ln-dr ln-sr' });
-    const cards = (dueData.cards || []).slice();
-    let idx = 0, doneCnt = 0;
-    const stage = el('div', null, { className: 'ln-sr-stage' });
-    const head = el('div', null, { className: 'ln-dr-top' });
-    const sub = el('p', '', { className: 'ln-dr-goal' });
-    head.append(el('h3', '🔁 今日跨章间隔回测'), sub);
-    wrap.append(shut(), head, stage);
-
-    function showCard() {
-      if (idx >= cards.length) {
-        sub.textContent = cards.length ? `本轮已完成 ${doneCnt} / ${cards.length} 题，答对的已拉长间隔，答错的明天继续。` : '今天没有到期的错题或待重写实验，继续推进新任务！';
-        const again = el('button', '回到学习页', { type: 'button', className: 'ln-btn go' });
-        again.onclick = () => { closeModal(); reload(); };
-        stage.replaceChildren(el('p', cards.length ? '🎉 10 分钟间隔扫雷完成！' : '✓ 当前到期回测已清空', { className: 'ln-sr-done' }), again);
+    if (!got) { if (!due) { dueBad = true; draw(); } return; } // 旧的留着，下次再读
+    const all = (Array.isArray(got.cards) ? got.cards : []), good = all.filter(askable);
+    got = { ...got, cards: good.map(c => ({ ...c, stage: num(c.stage) })), broken: all.length - good.length, due_total: num(got.due_total, all.length) };
+    const again = round.length >= ROUND && good.length > 0, fresh = stale(dueDay); // 这一轮满了还有到期的：开下一轮
+    dueDay = dayKey();
+    if (again) round = [];
+    if (!again && !fresh && JSON.stringify(got) === JSON.stringify(due)) return;
+    due = got;
+    draw();
+  }
+  function quiz(list) {
+    let i = 0, right = 0, refill = null;
+    const box = div('quiz'), end = () => {
+      const rest = todo();
+      box.replaceChildren(h('p', { class: 'q' }, `这一轮做完了，${list.length} 张里稳过 ${right} 张`), h('p', { class: 'k-note' }, `稳过的隔更久再问，卡壳的明天再来。${rest.length ? '后面还有到期的。' : ''}`),
+        div('btns', ...(rest.length ? [button({ label: '接着答', icon: 'sync', kind: 'primary', onClick: () => { list = rest; i = right = 0; ask(); } })] : []), button({ label: '回到学习页', kind: rest.length ? 'secondary' : 'primary', onClick: closeModal })));
+      box.querySelector('button').focus();
+    }, ask = () => {
+      if (i >= list.length) {
+        end();
+        refill?.then(() => box.isConnected && i >= list.length && end());
         return;
       }
-      const c = cards[idx];
-      sub.textContent = `第 ${idx + 1} / ${cards.length} 题（共 ${dueData.due_total} 题到期） · 故意隐藏出处，先自己判断再揭晓`;
-      const body = el('div', null, { className: 'ln-sr-card' });
-      const kindTag = el('span', c.mode === 'lab' ? '实验闭卷回忆' : c.mode === 'mcq' ? '跨章混考题' : '错题闭卷提取', { className: 'ln-sr-tag' });
-      const qParts = String(c.q || '').split(/```\w*\n?/).map((part, k) =>
-        k % 2 ? el('pre', part.replace(/\n$/, ''), { className: 'ln-sr-code' }) : el('p', part.trim(), { className: 'ln-sr-q' })
-      ).filter(n => n.textContent);
-      const fb = el('div', null, { className: 'ln-sr-fb' });
-      body.append(kindTag, ...qParts);
-
-      const finishCard = async ok => {
-        doneCnt++;
-        let msg = ok ? '已记为掌握' : '已排入明天重测';
+      const c = list[i], after = div('after'), src = shown(txt(c.source_title)).split(' · ').pop() || '没写是哪一课'; // 费曼卡的标题带前缀
+      const settle = async ok => {
+        after.querySelector('.miss')?.remove();
+        let g;
+        sent.set(c.id, c);
+        if (alive()) draw();
         try {
-          const g = await postJson('/api/learn/due/grade', { id: c.id, ok });
-          if (g && g.ok) msg = ok ? `稳过 ✓ · 下次回测：${g.days} 天后（${g.next_due}）` : `已重置 · 明天（${g.next_due}）再测一次`;
-        } catch { /* ignore */ }
-        const src = el('div', null, { className: 'ln-sr-src' });
-        src.append(el('span', `出处揭晓：${c.source_title}`), ...(c.href ? [el('a', '回原课 →', { href: c.href, onclick: closeModal })] : []));
-        const nextBtn = el('button', idx + 1 < cards.length ? '下一题 →' : '完成本轮', { type: 'button', className: 'ln-btn go' });
-        nextBtn.onclick = () => { idx++; showCard(); };
-        fb.append(el('p', msg, { className: 'ln-sr-res ' + (ok ? 'ok' : 'bad') }), src, nextBtn);
-        nextBtn.focus();
-      };
-
-      if (c.mode === 'mcq' && Array.isArray(c.choices)) {
-        const opts = el('div', null, { className: 'ln-sr-opts' });
-        c.choices.forEach((txt, k) => {
-          const b = el('button', txt, { type: 'button', className: 'ln-sr-opt' });
-          b.onclick = () => {
-            opts.querySelectorAll('button').forEach(x => { x.disabled = true; });
-            const ok = k === c.correct_idx;
-            b.classList.add(ok ? 'ok' : 'bad');
-            if (!ok && opts.children[c.correct_idx]) opts.children[c.correct_idx].classList.add('ok');
-            if (c.explain) fb.append(el('p', (ok ? '答对了。' : '又踩坑了。') + c.explain, { className: 'ln-sr-exp' }));
-            finishCard(ok);
-          };
-          opts.append(b);
-        });
-        body.append(opts, fb);
-      } else {
-        const revealBtn = el('button', '先在脑中想 10 秒 → 揭晓答案', { type: 'button', className: 'ln-btn ghost' });
-        revealBtn.onclick = () => {
-          revealBtn.remove();
-          const ansBox = el('div', null, { className: 'ln-sr-ans' });
-          if (c.wrong_before) ansBox.append(el('small', `你上次错选了：「${c.wrong_before}」`));
-          ansBox.append(el('b', `正确答案：${c.answer}`));
-          if (c.explain) ansBox.append(el('p', c.explain));
-          if (c.mode === 'lab') {  // 实验题：答案就是「去重写」，得真给出去的路和文件
-            const res = el('div', null, { className: 'px-res', role: 'status' });
-            const go = el('div', null, { className: 'ln-sr-lab' });
-            go.append(...(c.href ? [el('a', '去空白重写 →', { href: c.href, className: 'ln-btn ghost', onclick: closeModal })] : []), ...(c.files || []).map(f => openBtn(c.lab, f, res)));
-            ansBox.append(go, el('small', '文件里还是你上次照答案写的版本：到实验页先点「恢复原样」，再不看答案写一遍，检查跑绿就算过。', { className: 'ln-sr-hint' }), res);
-          }
-          const acts = el('div', null, { className: 'ln-sr-gacts' });
-          const bOk = el('button', '稳过 ✓（拉长间隔）', { type: 'button', className: 'ln-btn go' });
-          const bNo = el('button', '卡壳 / 忘了（明天重测）', { type: 'button', className: 'ln-btn ghost' });
-          bOk.onclick = () => { acts.remove(); finishCard(true); };
-          bNo.onclick = () => { acts.remove(); finishCard(false); };
-          acts.append(bOk, bNo);
-          fb.append(ansBox, acts);
-        };
-        body.append(revealBtn, fb);
-      }
-      stage.replaceChildren(body);
-    }
-
-    showCard();
-    openModal([wrap], true);
-  }
-  live(['map'], reload);
-
-  // 打勾失败提示：浮在底上，抽屉开着也看得见
-  const err = el('p', null, { className: 'ln-err', role: 'status' });
-  let errT = 0, busy = false;
-  const oops = () => { err.textContent = '没打上勾，稍后再试'; clearTimeout(errT); errT = setTimeout(() => { err.textContent = ''; }, 5000); };
-
-  const check = async s => {
-    if (busy) return;
-    busy = true;
-    try {
-      const res = await postJson('/api/route/check/' + encodeURIComponent(s.id), {});
-      if (!res.ok) throw new Error('check failed');
-    } catch {
-      busy = false;
-      oops();
-      return;
-    }
-    err.textContent = '';
-    await reload();
-    busy = false;
-  };
-
-  const tick = s => {
-    const manual = s.kind === 'wf' || s.kind === 'iv';
-    if (!manual) return el('span', s.done ? '✓' : '', { className: 'ln-ck' + (s.done ? ' on' : '') });
-    const b = el('button', s.done ? '✓' : '', {
-      type: 'button',
-      className: 'ln-ck btn' + (s.done ? ' on' : ''),
-      ariaLabel: s.title,
-      ariaPressed: String(!!s.done),
-    });
-    b.onclick = e => { e.preventDefault(); e.stopPropagation(); check(s); };
-    return b;
-  };
-
-  // 抽屉里的单行步骤
-  const drawerRow = s => {
-    const go = s.href && s.ready;
-    const a = el(go ? 'a' : 'div', null, {
-      className: 'ln-r' + (s.done ? ' done' : '') + (r.next && s.id === r.next.id ? ' now' : ''),
-    });
-    if (go) a.href = s.href;
-    a.style.setProperty('--c', KIND[s.kind]?.c || 'var(--ln-p)');
-    a.append(el('span', null, { className: 'dot' }), el('span', s.title, { className: 't', title: s.note || s.title }));
-    if (s.tag) a.append(el('span', s.tag, { className: 'tag' }));
-    if (!s.ready) a.append(el('span', '还没写好', { className: 'tag off' }));
-    a.append(el('span', `${s.min} 分`, { className: 'm' }), tick(s));
-    return a;
-  };
-
-  function weekModal(w) {
-    if (!w) return;
-    openWeekNo = w.n;
-    const wrap = el('div', null, { className: 'ln-dr' });
-    const list = el('div', null, { className: 'ln-mlist' });
-    list.append(...w.steps.map(drawerRow));
-    const headRow = el('div', null, { className: 'ln-dr-top' });
-    headRow.append(el('h3', `第 ${w.n} 周 · ${w.title}`));
-    const catBtn = el('button', '全部课', { type: 'button', className: 'ln-dr-cat' });
-    catBtn.onclick = catalog;
-    const sub = el('div', null, { className: 'ln-dr-meta' });
-    sub.append(el('span', `已走 ${w.done} / ${w.total} 步 · ${hrs(w.min_done)} / ${hrs(w.min_plan)} 小时`), catBtn);
-    wrap.append(shut(), headRow, el('p', w.goal, { className: 'ln-dr-goal' }), sub, list);
-    openModal([wrap], true);
-  }
-
-  async function catalog() {
-    openWeekNo = null;
-    let cat;
-    try { cat = await getJson('/api/lessons/catalog'); } catch {
-      if (alive()) {
-        const w = el('div', null, { className: 'ln-dr' });
-        w.append(shut(), el('h3', '全部课'), failNote('课程目录'));
-        openModal([w], true);
-      }
-      return;
-    }
-    if (!alive()) return;
-    const wrap = el('div', null, { className: 'ln-dr' });
-    const box = el('div', null, { className: 'ln-cat' });
-    for (const g of cat) {
-      box.append(el('h4', g.name));
-      const ul = el('div', null, { className: 'ln-cat-g' });
-      for (const l of g.lessons) {
-        const a = el('a', null, { href: '#/lesson?id=' + encodeURIComponent(l.id), className: l.done ? 'done' : '' });
-        a.append(el('span', l.title), el('small', l.done ? '✓' : l.id));
-        ul.append(a);
-      }
-      box.append(ul);
-    }
-    wrap.append(shut(), el('h3', '全部课'), el('p', `不在 ${r.weeks.length} 周路线里的课也从这里进`, { className: 'ln-dr-goal' }), box);
-    openModal([wrap], true);
-  }
-
-  // ① 路线卡：同心双环（全程 + 这周）+ W1–W8 航线
-  function routeCard(cur) {
-    const box = el('section', null, { className: 'solid ln-route' });
-    const weeks = r.weeks || [];
-    const totalPct = pctInt(...core(r));
-    const curPct = cur ? pctInt(cur.done, cur.total) : totalPct;
-
-    const sum = el('div', null, { className: 'ln-sum' });
-    sum.append(concentric({
-      size: 116, w: 11, gap: 3,
-      rings: [
-        { pct: totalPct, color: 'var(--ln-pd)', label: '路线' },
-        { pct: curPct, color: 'var(--ln-pl)', label: '这周' },
-      ],
-      big: `${totalPct}%`,
-      sub: 'parcours',
-    }));
-
-    const sx = el('div', null, { className: 'ln-sx' });
-    const title = kw(`${weeks.length || 8} 周路线`, 'parcours', 'div');
-    title.className = 'ln-l';
-    const kl = el('div', null, { className: 'ln-kl' });
-    const s1 = el('span'), d1 = el('i'); d1.style.background = 'var(--ln-pd)'; s1.append(d1, `路线 ${core(r).join('/')} 步`);
-    const s2 = el('span'), d2 = el('i'); d2.style.background = 'var(--ln-pl)'; s2.append(d2, `这周 ${curPct}%`);
-    kl.append(s1, s2);
-    const wipA = el('a', '🎯 主攻课', { href: '#/review', className: 'ln-wip-pill', title: '双线 WIP ≤ 2 聚焦：点这里直达当前主攻课' });
-    const paintWip = name => { if (name) { wipA.textContent = `🎯 主攻：${name}`; wipA.href = '#/review?c=' + encodeURIComponent(name); } };
-    const pinned = localStorage.getItem('wb-wip-course');
-    // 没选过就当权重最高的那门，和课程页一致；读不到就只留通往课程页的链接
-    if (pinned) paintWip(pinned); else getJson('/api/review/weights').then(ws => paintWip([...ws].sort((a, b) => b.weight - a.weight)[0]?.name)).catch(() => {});
-
-    const meta = el('div', null, { className: 'ln-m' });
-    if (weeks.length) {
-      const last = weeks[weeks.length - 1];
-      const end = ymd(last.start);
-      end.setDate(end.getDate() + 6);
-      const now = new Date();
-      const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const left = Math.max(0, Math.round((end - today0) / 864e5));
-      meta.append('还剩 ', el('em', `${left} 天`), el('br'), el('span', ' · ', { className: 'sep' }), `${end.getMonth() + 1}月${end.getDate()}日 收官`);
-    }
-    sx.append(title, kl, meta, wipA);
-    sum.append(sx);
-
-    const track = el('div', null, { className: 'ln-track' });
-    const line = el('div', null, { className: 'ln-line' });
-    const nW = Math.max(1, weeks.length);
-    line.style.setProperty('--nw', String(nW));
-    const rail2 = el('span', null, { className: 'ln-rail2' });
-    const fill = el('span', null, { className: 'ln-fill' });
-    let fillPct = 0;
-    if (nW > 1) {
-      const curIdx = cur ? Math.max(0, weeks.findIndex(x => x.n === cur.n)) : nW - 1;
-      const frac = cur && cur.total ? cur.done / cur.total : 1;
-      fillPct = Math.min(1, (curIdx + frac) / (nW - 1)) * 100 * ((nW - 1) / nW);
-    }
-    fill.style.width = fillPct.toFixed(2) + '%';
-    line.append(rail2, fill);
-
-    for (const w of weeks) {
-      const isNow = cur && w.n === cur.n;
-      const isPast = cur ? w.n < cur.n : true;
-      const full = w.total > 0 && w.done >= w.total;
-      const doneAll = isPast && full;
-      const st = el('button', null, {
-        type: 'button',
-        className: 'ln-st' + (isNow ? ' now' : isPast || full ? ' done' : ''),
-      });
-      st.append(
-        el('span', doneAll ? '✓' : `W${w.n}`, { className: 'nd' }),
-        el('span', w.title, { className: 't', title: w.title }),
-        el('span', `${w.done}/${w.total}`, { className: 'c' }),
-        el('span', ` 步，第 ${w.n} 周${doneAll ? '已完成' : ''}${isNow ? '（当前周）' : ''}`, { className: 'sr' }),
-        el('span', `：${w.title}`, { className: 'sr ln-sr-m' }),
-        el('span', '，查看全部步骤', { className: 'sr' }),
-      );
-      st.onclick = () => weekModal(w);
-      line.append(st);
-    }
-    track.append(line);
-    box.append(sum, track);
-    return box;
-  }
-
-  // 知识球（11-30 用户挑的「线团球」）：整条路线 160 步按顺序绕成一根线，学过的亮；左边是总进度和四类点亮了几个
-  let sphere = null, litBefore = null, pctBefore = 0;
-  function sphereBox() {
-    const steps = (r.weeks || []).flatMap(w => w.steps.map(s => ({ ...s, week: w.n })));
-    const box = el('div', null, { className: 'ks' });
-    if (!steps.length) return box;
-    const pct = pctInt(...core(r));
-    const num = el('b', String(pct));
-    const big = el('div', null, { className: 'ks-pct' });
-    big.append(num, el('small', '%'));
-    const lg = el('ul', null, { className: 'ks-lg' });
-    for (const k of KIND_KEYS) {
-      const xs = steps.filter(s => s.kind === k);
-      if (!xs.length) continue;
-      const li = el('li'), d = el('i');
-      d.style.background = KIND[k].c;
-      li.append(d, KIND[k].zh, el('em', `${xs.filter(s => s.done).length}/${xs.length}`));
-      lg.append(li);
-    }
-    const info = el('div', null, { className: 'ks-info' });
-    info.append(big, el('span', `必学已点亮 ${core(r).join(' / ')} 步`, { className: 'ks-sub' }), lg);
-
-    const stage = el('div', null, { className: 'ks-stage', role: 'img', ariaLabel: `知识球：全部 ${r.total} 步（必学加选学），已点亮 ${r.done} 步。拖动可以转，点一个点看是哪一课` });
-    const tip = el('div', null, { className: 'ks-tip' });
-    tip.hidden = true;
-    stage.append(tip);
-    box.append(info, stage);
-
-    // 第一次画时学过的全部点火；之后（打勾、自动刷新）只点火新学的
-    const fresh = s => s.done && (!litBefore || !litBefore.has(s.id));
-    const { pts, edges } = spiral(steps.length);
-    const nodes = steps.map((s, i) => ({
-      p: pts[i], done: !!s.done, fresh: fresh(s), cur: !!r.next && s.id === r.next.id, group: s.week,
-      // 球面小字：每周第一步标 Wn，当前课标短名（截短防撞到左侧百分比）
-      label: r.next && s.id === r.next.id ? s.title.split(/[：，]/)[0].slice(0, 10) : i === 0 || steps[i - 1].week !== s.week ? `W${s.week}` : '',
-      color: (KIND[s.kind] || KIND.ai).hex, title: s.title,
-      sub: `${(KIND[s.kind] || KIND.ai).zh} · 第 ${s.week} 周 · ${s.done ? '学过了' : '还没学'}`,
-      href: s.href && s.ready ? s.href : '',
-    }));
-    litBefore = new Set(steps.filter(s => s.done).map(s => s.id));
-    let tipFor = null;
-    box.append(miniBox());
-    sphere = mountSphere(stage, {
-      nodes, edges,
-      onTip(n, p) {
-        if (!n) { tip.hidden = true; tipFor = null; return; }
-        if (tipFor !== n) { // 换了点才重建内容，跟着走时只挪位置
-          tipFor = n;
-          tip.replaceChildren(el('b', n.title), el('span', n.sub));
-          if (n.href) tip.append(el('a', '去学 →', { href: n.href }));
-          tip.hidden = false;
+          const res = await postJson('/api/learn/due/grade', { id: c.id, ok });
+          if (!res.ok) throw new Error('grade ' + res.status);
+          g = await res.json();
+        } catch {
+          sent.delete(c.id);
+          if (alive()) draw();
+          if (!box.isConnected) return (alive() ? say : toast)(`「${src}」那张回测没记上，下次还会问`, { bad: true });
+          after.append(h('div', { class: 'miss', role: 'alert' }, h('p', null, '这张没记上，答案还在。'), button({ label: '再记一次', icon: 'sync', onClick: () => settle(ok) })));
+          return;
         }
-        tip.style.left = Math.min(Math.max(p[0], 100), stage.clientWidth - 100) + 'px';
-        tip.style.top = p[1] + 'px';
-        tip.classList.toggle('below', p[1] < 80);
-      },
-    });
-    // 百分比跟着点火从上次的数涨上去（减少动效时直接是终值）
-    const from = pctBefore;
-    pctBefore = pct;
-    if (from !== pct && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const t0 = performance.now();
-      const step = now => {
-        if (!num.isConnected && now - t0 > 100) return;
-        const q = Math.min(1, (now - t0) / 1600);
-        num.textContent = String(Math.round(from + (pct - from) * (1 - Math.pow(1 - q, 3))));
-        if (q < 1) requestAnimationFrame(step);
+        sent.delete(c.id);
+        grades++;
+        if (ok) right++;
+        round.push(c);
+        if (due) due = { ...due, due_total: due.due_total - 1, cards: due.cards.filter(x => x.id !== c.id) };
+        const [, mm, dd] = txt(g.next_due).split('-').map(Number), when = dd ? `（${mm} 月 ${dd} 日）` : '';
+        after.append(h('p', { class: 'verdict' }, !ok ? `记下了，明天${when}再问一次` : g.days ? `稳过，${g.days} 天后${when}再问` : '稳过，隔更久再问'),
+          h('p', { class: 'k-note' }, `出处：${src} `, c.href && h('a', { class: 'k-link', ...visit(c.href) }, h('span', null, '回原课'), icon('go'))),
+          button({ label: i + 1 < list.length ? '下一张' : '完成这一轮', kind: 'primary', onClick: () => { rest('sheet'); i++; ask(); } }));
+        if (alive()) { draw(); refill = loadDue(); }
+        if (box.isConnected) after.querySelector('.primary').focus();
       };
-      num.textContent = String(from);
-      requestAnimationFrame(step);
-    }
-    return box;
-  }
-
-  // 手机上不放会转的球（11-30 用户：手机简化但要好看，在点阵和静态缩略球里挑了点阵）
-  function miniBox() {
-    const box = el('div', null, { className: 'ks-mini' });
-    // 点阵（像贡献图）：每周一块，块里按顺序竖着排、7 个一列；学过的是它那类的颜色，当前课是白心圈带波纹
-    const weeks = r.weeks || [], ROWS = 7, C = 10, GAP = 6;
-    let x0 = 0, g = '';
-    for (const w of weeks) {
-      w.steps.forEach((s, k) => {
-        const x = x0 + Math.floor(k / ROWS) * C + C / 2, y = (k % ROWS) * C + C / 2, kc = (KIND[s.kind] || KIND.ai).hex;
-        if (r.next && s.id === r.next.id) g += `<circle cx="${x}" cy="${y}" r="4" class="cur" style="--c:${kc}"/><circle cx="${x}" cy="${y}" r="3.1" fill="#fff" stroke="${kc}" stroke-width="1.8"/>`;
-        else g += `<rect x="${x - 3.6}" y="${y - 3.6}" width="7.2" height="7.2" rx="2" fill="${s.done ? kc : '#E4DED5'}"/>`;
-      });
-      x0 += Math.ceil(w.steps.length / ROWS) * C + GAP;
-    }
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${x0 - GAP} ${ROWS * C}`);
-    svg.setAttribute('preserveAspectRatio', 'xMinYMid meet');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.innerHTML = g;
-    box.append(svg);
-    return box;
-  }
-
-  // ② 下一步卡：浅紫底 + 标题 + 3 胶囊 + 3 步 + 知识球 + 今天清单 + 行动钮
-  function todayCard(cur) {
-    const box = el('section', null, { className: 'solid ln-today' });
-    const kEl = kw('下一步', 'prochaine étape', 'div');
-    kEl.className = 'ln-k';
-    box.append(kEl);
-
-    const n = r.next;
-    if (r.stuck) {
-      box.append(el('h2', '剩下的课还没写好'), el('p', '还没写好的：' + (r.missing || []).join('、'), { className: 'ln-notew' }));
-      const acts = el('div', null, { className: 'ln-acts' });
-      const catBtn = el('button', '全部课', { type: 'button', className: 'ln-btn ghost' });
-      catBtn.onclick = catalog;
-      acts.append(catBtn);
-      box.append(acts);
-      return box;
-    }
-    if (!n) {
-      box.append(el('h2', `${r.weeks.length} 周路线全部走完了`), el('p', '每一周的课、项目和面试步都完成了。', { className: 'ln-notew' }));
-      const acts = el('div', null, { className: 'ln-acts' });
-      const catBtn = el('button', '全部课', { type: 'button', className: 'ln-btn ghost' });
-      catBtn.onclick = catalog;
-      acts.append(catBtn);
-      box.append(acts);
-      return box;
-    }
-
-    const kind = KIND[n.kind] || KIND.ai;
-    box.append(el('h2', n.title));
-
-    const meta = el('div', null, { className: 'ln-meta' });
-    const c1 = el('span', null, { className: 'ln-chip' });
-    const dot = el('i'); dot.style.background = kind.c;
-    c1.append(dot, `${kind.zh} · ${n.id}`);
-    if (n.tag) c1.append(` · ${n.tag}`);
-    const c2 = el('span', (n.clip ? `${n.clip} · ` : '') + `约 ${n.min} 分钟`, { className: 'ln-chip' });
-    meta.append(c1, c2);
-    if (cur) meta.append(el('span', `第 ${cur.n} 周 · ${cur.title}`, { className: 'ln-chip' }));
-    box.append(meta);
-
-    const mid = el('div', null, { className: 'ln-mid' });
-    if (STEPS[n.kind]) {
-      const s3 = el('div', null, { className: 'ln-steps3' });
-      const subs = SUBS[n.kind](info[n.id] || null).map(t => el('small', t));
-      STEPS[n.kind].forEach((label, i) => {
-        const sp = el('span');
-        sp.append(el('b', String(i + 1)), label, subs[i]);
-        s3.append(sp);
-      });
-      mid.append(s3);
-      if (!info[n.id]) {
-        lessonInfo(n).then(d => {
-          if (!d || !alive()) return;
-          SUBS[n.kind](d).forEach((t, i) => {
-            if (subs[i].isConnected) { subs[i].textContent = t; subs[i].title = t; }
-          });
-        });
-      }
-    } else {
-      // 项目步 / 视频步 / 面试步：展示 3 步实操闭环，不再重复大标题造成冗余和挤压
-      const flow = n.video_url
-        ? [['看核心片段', '点下方直达精确时间点'], ['合上复述三句', '用自己的话讲清底层机制'], ['回工作台打勾', '进入架构课或项目实战']]
-        : n.kind === 'iv'
-          ? [['先开口自答', '不看稿用法语/中文讲一遍'], ['对照核心要点', '查漏补缺，抓住边界取舍'], ['讲顺了打勾', '转去法语页继续练口语']]
-          : [['点开项目任务', '读清业务场景与防翻车目标'], ['改代码并检查', '离线假模型验证，卡住问 AI 老师'], ['绿灯自动打勾', '顺手用 1 句话总结产品价值']];
-      const s3 = el('div', null, { className: 'ln-steps3' });
-      flow.forEach(([label, subTxt], i) => {
-        const sp = el('span');
-        sp.append(el('b', String(i + 1)), label, el('small', subTxt));
-        s3.append(sp);
-      });
-      mid.append(s3);
-    }
-    mid.append(sphereBox());
-    box.append(mid);
-
-    const q = r.today || [];
-    if (q.length) {
-      const qBox = el('div', null, { className: 'ln-q' });
-      const qHd = el('div', null, { className: 'ln-hd' });
-      qHd.append(el('b', '今天'), el('i', "aujourd'hui", { className: 'fr', lang: 'fr' }),
-        el('span', `${q.length} 步 · ${hrs(q.reduce((a, s) => a + s.min, 0))} 小时`, { className: 'sub' }));
-      qBox.append(qHd);
-
-      q.forEach((s, i) => {
-        const sk = KIND[s.kind] || KIND.ai;
-        const manual = s.kind === 'wf' || s.kind === 'iv';
-        const go = s.href && s.ready;
-        const row = el(go ? 'a' : 'div', null, { className: 'ln-row' + (i === 0 ? ' first' : '') });
-        if (go) row.href = s.href;
-        let bx;
-        if (manual) {
-          bx = el('button', s.done ? '✓' : '', {
-            type: 'button',
-            className: 'bx btn' + (s.done ? ' on' : ''),
-            ariaLabel: s.title,
-            ariaPressed: String(!!s.done),
-          });
-          bx.onclick = e => { e.preventDefault(); e.stopPropagation(); check(s); };
-        } else {
-          bx = el('span', s.done ? '✓' : '', { className: 'bx' + (s.done ? ' on' : '') });
-        }
-        const kd = el('span', null, { className: 'ln-kd' });
-        const kdDot = el('i'); kdDot.style.background = sk.c;
-        kd.append(kdDot, sk.zh);
-        row.append(bx, el('span', s.title, { className: 'tt', title: s.title }), kd, el('span', `${s.min} 分`, { className: 'mn' }));
-        qBox.append(row);
-      });
-      box.append(qBox);
-    }
-
-    const acts = el('div', null, { className: 'ln-acts' });
-    if (n.href) {
-      acts.append(el('a', '开始学习 →', { href: n.href, className: 'ln-btn go' }));
-    } else if (n.video_url) {
-      acts.append(el('a', '去看片段 ↗', { href: n.video_url, target: '_blank', rel: 'noopener', className: 'ln-btn go' }));
-      const b = el('button', '看完打勾 ✓', { type: 'button', className: 'ln-btn ghost' });
-      b.onclick = () => check(n);
-      acts.append(b);
-    } else if (n.kind !== 'code') { // 编码步骤靠实验过关，不能手动勾
-      const b = el('button', '做完了 ✓', { type: 'button', className: 'ln-btn go' });
-      b.onclick = () => check(n);
-      acts.append(b);
-    }
-    if (cur) {
-      const allW = el('button', `本周全部 ${cur.total} 步`, { type: 'button', className: 'ln-btn ghost wk' });
-      allW.onclick = () => weekModal(cur);
-      acts.append(allW);
-    }
-    const dueToday = Math.min(dueData.due_total || 0, 6);
-    const dueBtn = el('button', dueToday ? `🔁 今日回测 · ${dueToday} 题` : '🔁 回测清空 ✓', {
-      type: 'button',
-      className: 'ln-btn due' + (dueToday ? ' has' : ''),
-      title: dueData.due_total > 6
-        ? `每日 10 分钟只需做 6 题（待清总库 ${dueData.due_total} 题，自动跨章抽题）`
-        : '每日 10 分钟跨章间隔回测（自动汇总错题与看过答案的实验）',
-    });
-    dueBtn.onclick = openDueModal;
-    acts.append(dueBtn);
-    const catBtn = el('button', '全部课', { type: 'button', className: 'ln-btn cat' });
-    catBtn.onclick = catalog;
-    acts.append(catBtn);
-    box.append(acts);
-    return box;
-  }
-
-  // ③ 这周卡：四类同心环 + 百分比图例 + 下一个
-  function weekCard(cur) {
-    const box = el('section', null, { className: 'solid ln-wk' });
-    const hd = el('div', null, { className: 'ln-hd' });
-    const dot = el('i', null, { className: 'hdot' }); dot.style.background = 'var(--k-ai)';
-    hd.append(dot, el('b', '这周'), el('i', 'cette semaine', { className: 'fr', lang: 'fr' }));
-    if (cur) {
-      hd.append(el('span', `第 ${cur.n} 周 · ${hrs(cur.min_done)} / ${hrs(cur.min_plan)} 小时`, { className: 'sub' }));
-    }
-    box.append(hd);
-
-    if (!cur) {
-      box.append(el('p', `${r.weeks.length} 周都走完了`, { className: 'ln-goal' }));
-      return box;
-    }
-
-    const goal = el('div', null, { className: 'ln-goal' });
-    goal.append(kw('目标', 'objectif'), `：${cur.goal}`);
-    box.append(goal);
-
-    const byK = KIND_KEYS.map(k => {
-      const st = cur.steps.filter(x => x.kind === k);
-      return { k, st, passed: st.filter(x => x.done).length, total: st.length, next: st.find(x => !x.done) };
-    });
-
-    const wkb = el('div', null, { className: 'ln-wkb' });
-    const mini = el('button', null, { type: 'button', className: 'ln-mini' });
-    mini.append(concentric({
-      size: 148, w: 9, gap: 3,
-      rings: byK.map(x => ({ label: KIND[x.k].zh, pct: x.total ? (x.passed / x.total) * 100 : 0, color: KIND[x.k].c })),
-      big: `${pctInt(cur.done, cur.total)}%`,
-      sub: `${cur.done}/${cur.total} 步`,
-    }), el('span', `，查看第 ${cur.n} 周全部 ${cur.total} 步`, { className: 'sr' }));
-    mini.onclick = () => weekModal(cur);
-
-    const wr = el('div', null, { className: 'ln-wr' });
-    const lgs = el('div', null, { className: 'ln-lgs' });
-    for (const x of byK) {
-      const km = KIND[x.k];
-      const row = el('div', null, { className: 'ln-lgw' + (x.total ? '' : ' none') });
-      const d = el('i'); d.style.background = km.c;
-      const nm = el('span', null, { className: 'nm' });
-      nm.append(km.zh, el('i', km.fr, { className: 'fr', lang: 'fr' }));
-      const ct = el('span', null, { className: 'ct' });
-      if (x.total) {
-        ct.append(el('small', `${x.passed} / ${x.total}`), el('b', `${pctInt(x.passed, x.total)}%`));
-      } else {
-        ct.append(el('b', '—'));
-      }
-      const nxText = x.next ? `下一个：${x.next.title}` : x.total ? '这周的都做完了' : '';
-      const nx = el('span', nxText, { className: 'nx', title: nxText });
-      row.append(d, nm, ct, nx);
-      lgs.append(row);
-    }
-    wr.append(lgs);
-    wkb.append(mini, wr);
-    box.append(wkb);
-    return box;
-  }
-
-  // ④ 编码能力卡：双环（全部 + 正在做的级）+ 三行图例 + 要回头看
-  function codeCard() {
-    const box = el('section', null, { className: 'solid ln-cd' });
-    const C = r.code || { passed: 0, total: 0, levels: [] };
-    const levels = C.levels || [];
-    const CL = levels.find(l => l.passed < l.total) || levels[levels.length - 1] || null;
-    const allPct = pctInt(C.passed, C.total);
-    const clPct = CL ? pctInt(CL.passed, CL.total) : 100;
-    const doneLevels = levels.filter(l => l.total > 0 && l.passed >= l.total).length;
-
-    const left = el('div', null, { className: 'ln-cd-main' });
-    const hd = el('div', null, { className: 'ln-hd' });
-    const dot = el('i', null, { className: 'hdot' }); dot.style.background = 'var(--k-code)';
-    hd.append(dot, el('b', '编码能力'), el('i', 'niveau en code', { className: 'fr', lang: 'fr' }));
-    left.append(hd);
-
-    const cring = el('div', null, { className: 'ln-cring' });
-    cring.append(concentric({
-      size: 124, w: 12, gap: 3,
-      rings: [
-        { pct: allPct, color: 'var(--k-code)', label: '全部' },
-        { pct: clPct, color: 'var(--c-l)', label: CL ? `第 ${CL.n} 级` : '当前级' },
-      ],
-      big: `${allPct}%`,
-      sub: `${C.passed}/${C.total} 课`,
-    }));
-
-    const lgs = el('div', null, { className: 'ln-lgs cl' });
-    const mkRow = (color, name, val, sub) => {
-      const row = el('div', null, { className: 'ln-lgw' });
-      const d = el('i'); d.style.background = color;
-      const ct = el('span', null, { className: 'ct' });
-      ct.append(el('b', val));
-      row.append(d, el('span', name, { className: 'nm' }), ct, el('span', sub, { className: 'nx' }));
-      return row;
+      const mcq = c.mode === 'mcq';
+      const answer = mcq
+        ? div('opts', c.choices.map((t, k) => h('button', { class: 'opt', type: 'button', onclick: e => {
+          const ok = k === c.correct_idx;
+          [...e.currentTarget.parentNode.children].forEach((b, j) => { b.disabled = true; if (j === c.correct_idx) { b.classList.add('right'); b.prepend(icon('check')); } });
+          if (!ok) { e.currentTarget.classList.add('wrong'); e.currentTarget.prepend(icon('close')); }
+          after.append(h('p', null, `${ok ? '答对了。' : '答错了。'}${prose(c.explain)}`));
+          settle(ok);
+        } }, h('span', null, prose(t)))))
+        : button({ label: '先在脑中想 10 秒，再揭晓答案', onClick: e => {
+          e.currentTarget.remove();
+          const acts = div('btns', button({ label: '稳过，拉长间隔', icon: 'check', kind: 'primary', onClick: () => { acts.remove(); settle(true); } }), button({ label: '卡壳了，明天再问', onClick: () => { acts.remove(); settle(false); } }));
+          after.append(...[h('p', null, `正确答案：${prose(c.answer)}`), c.explain && h('p', { class: 'k-note' }, prose(c.explain)), c.wrong_before && h('p', { class: 'k-note' }, `上次你答的是「${prose(c.wrong_before)}」`), acts].filter(Boolean));
+          acts.querySelector('button').focus();
+        } });
+      box.replaceChildren(h('p', { class: 'k-note' }, `第 ${i + 1} / ${list.length} 张，${mcq ? '选择题' : c.kind === 'feynman' ? '讲给别人听' : '问答题'}，答完再告诉你是哪一课`), div('q', c.q.split(FENCE).map((x, k) => (k % 2 ? h('pre', null, x.trimEnd()) : x.trim() && h('p', null, prose(x.trim()))))), answer, after);
+      if (box.isConnected) box.querySelector('button')?.focus();
     };
-    lgs.append(
-      mkRow('var(--k-code)', '全部', `${allPct}%`, `${C.passed} / ${C.total} 课`),
-      mkRow('var(--c-l)', CL ? `第 ${CL.n} 级` : '全部级', `${clPct}%`, CL ? `正在做 · ${CL.passed} / ${CL.total} 课` : '已全部完成'),
-      mkRow('var(--track)', '已过完', `${doneLevels} 级`, `共 ${levels.length} 级`),
-    );
-    cring.append(lgs);
-    left.append(
-      cring,
-      el('span', `，已过 ${C.passed} / ${C.total} 课`, { className: 'sr ln-sr-m' }),
-    );
-
-    const rv = el('div', null, { className: 'ln-rv' });
-    const rhd = el('div', null, { className: 'ln-hd' });
-    rhd.append(el('b', '要回头看'), el('i', 'à revoir', { className: 'fr', lang: 'fr' }));
-    rv.append(rhd);
-    const hard = r.feedback?.hard || [];
-    if (hard.length) {
-      const ul = el('ul');
-      for (const x of hard) {
-        const li = el('li');
-        const a = el('a', null, { title: x.title });
-        a.append(el('span', x.title), el('em', `错 ${x.wrong} 题`));
-        li.append(a);
-        ul.append(li);
-      }
-      rv.append(ul);
-    } else {
-      rv.append(el('p', '还没有需要回头看的错题', { className: 'ln-rv-empty' }));
-    }
-
-    box.append(left, rv);
-    return box;
+    ask();
+    popup('今天的回测', box);
+    box.querySelector('button')?.focus();
   }
 
+  // ===== 拼起来 =====
+  // 主卡打完勾就换成下一课、弹层换到下一题：连点的第二下会落在新的按钮上，或落到遮罩上把弹层关掉
+  let tapped = { x: -99, y: -99, until: 0 };
+  const guard = e => {
+    const t = performance.now(), ours = e.target.closest('.pg-learn, #scrim'), same = e.detail > 0 && t < tapped.until && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < 20;
+    if (same || (resting('next') && e.target.closest('.next')) || (resting('sheet') && scrim.contains(e.target)) || (resting('toast') && e.target.closest('.k-toast'))) { e.preventDefault(); e.stopPropagation(); return; }
+    if (ours && e.detail > 0) tapped = { x: e.clientX, y: e.clientY, until: t + REST };
+  };
+  document.addEventListener('click', guard, true);
+  onLeave(() => document.removeEventListener('click', guard, true));
   function draw() {
-    if (r.error) {
-      page.replaceChildren(el('p', r.error, { className: 'note' }));
-      return;
+    flat = r.weeks.flatMap(w => w.steps.map(s => Object.assign(s, { week: w.n })));
+    total = r.weeks.at(-1).n; // 周号可能跳号，不数个数
+    now = { next: r.next && (flat.find(s => s.id === r.next.id) || r.next), cur: r.weeks.find(w => w.n === r.week) || r.weeks.at(-1) };
+    const n = now.next, id = n?.id ?? '';
+    if (drawnNext != null && drawnNext !== id) rest('next');
+    drawnNext = id;
+    if (n?.kind === 'ai' && n.ready && !r.today_done && n.id && !(n.id in lessons)) {
+      lessons[n.id] = undefined;
+      getJson('/api/lesson/' + encodeURIComponent(n.id)).then(l => { lessons[n.id] = l; }, () => { lessons[n.id] = null; }).then(() => alive() && draw());
     }
-    const cur = (r.weeks || []).find(x => x.n === r.week) || (r.weeks || [])[r.weeks.length - 1] || null;
-    const side = el('div', null, { className: 'ln-side' });
-    side.append(weekCard(cur), codeCard());
-    sphere?.stop();
-    sphere = null;
-    page.replaceChildren(routeCard(cur), todayCard(cur), side, err);
+    note.textContent = r.week == null ? '' : `第 ${r.week} 周，共 ${total} 周`;
+    const at = spotOf(document.activeElement);
+    hideTip();
+    globe();
+    body.replaceChildren(nextCard(), tabs, routeCard(), globeCard(), todayCard(), kindsCard(), dueCard());
+    spin();
+    const cv = stage.querySelector('canvas'); // 读屏名写在画布上，气泡里的「去学」才念得到
+    cv?.setAttribute('role', 'img');
+    cv?.setAttribute('aria-label', `知识球：全部 ${r.total} 步，已点亮 ${r.done} 步${more() ? `，其中选学 ${more()} 步` : ''}。拖动能转，点一个点看是哪一课`);
+    open?.redraw?.();
+    focusOn(at);
+    fit.disconnect();
+    squeezeAll();
+    body.querySelectorAll('.k-card-b').forEach(b => fit.observe(b));
   }
+  async function pull() {
+    let got;
+    try { got = await read(); } catch { return; } // 断线：旧内容留着，下次再读
+    if (!alive()) return;
+    if (got.error) { if (!open) rerun(); return; }
+    if (!got.weeks.length) return;
+    const fresh = stale();
+    readDay = dayKey();
+    if (!fresh && JSON.stringify(got) === JSON.stringify(last)) return;
+    last = structuredClone(got);
+    r = got;
+    draw();
+  }
+  let last = structuredClone(r); // 接口上次给的原样；r 会被本地打的勾改动
+  const commit = (id, done) => {
+    for (const s of [...flat, ...r.today]) if (s.id === id) s.done = done;
+    last = null; // 重取回来的不管一不一样都重画
+  };
+  view = { draw, commit, pull, say };
+
+  let wipKnown = false;
+  const paintWip = async () => {
+    let name = localStorage.getItem('wb-wip-course');
+    try { name ||= [...await getJson('/api/review/weights')].sort((a, b) => b.weight - a.weight)[0]?.name; } catch { return; } // 读不到就先只留去课程页的链接
+    wipKnown = true;
+    if (name) { wip.firstChild.textContent = `主攻：${name}`; wip.href = '#/review?c=' + encodeURIComponent(name); }
+  };
 
   draw();
+  paintWip();
+  loadDue();
+  live(['map'], () => { pull(); loadDue(); });
+  every(() => { // 事件流断了时的后备；没读到的几样也在这里再读
+    if (day !== dayKey()) { day = dayKey(); round = []; draw(); } // 先照实写成那天的，下面读到今天的再换
+    for (const id in lessons) if (lessons[id] === null) { delete lessons[id]; draw(); }
+    if (!wipKnown) paintWip();
+    pull();
+    loadDue();
+  }, 60000);
+  onLeave(() => {
+    view = null;
+    sphere?.stop();
+    fit.disconnect();
+    removeEventListener('popstate', onpop);
+    if (bubbleBox) {
+      if (!bubbleBox.classList.contains('bad')) { bubbleBox.classList.remove('open'); bubbleBox.inert = true; }
+      bubbleBox.classList.remove('pg-learn');
+      document.body.append(bubbleBox);
+    }
+  });
 }
