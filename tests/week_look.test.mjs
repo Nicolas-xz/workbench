@@ -156,3 +156,27 @@ test('晚上小卡：和白天块左右对齐、窄格标题占一行时间在�
   }
   assert.deepEqual(bad, []);
 });
+
+test('fitNight 试放时焦点停在「另有 N 件」上不丢：改两次窗口大小仍停在它或那一格最后一件', async () => {
+  await openWeek({
+    0: [['20:30', '22:00', '今晚主卡', 'proj']],
+    1: [['20:00', '20:30', '晚事一', 'flex'], ['20:30', '21:00', '晚事二', 'flex'], ['21:00', '21:30', '晚事三', 'flex']],
+  }, { size: [1440, 900], hour: 21 });
+  // 用 Tab 走到那一格的「另有 N 件」
+  const hit = await r.ev(`(async()=>{const cols=[...document.querySelectorAll('.pg-week .board .column')],n=cols[cols.findIndex(c=>c.classList.contains('today'))+1].querySelector('.night'),more=n.querySelector('.link');
+    const prev=[...n.querySelectorAll('.nightList .event')].filter(e=>!e.hidden).at(-1);
+    prev.focus(); return !!more?.checkVisibility();})()`);
+  assert.equal(hit, true, '先得有「另有 N 件」');
+  await r.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  await r.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  const focused = () => r.ev(`(()=>{const cols=[...document.querySelectorAll('.pg-week .board .column')],n=cols[cols.findIndex(c=>c.classList.contains('today'))+1].querySelector('.night'),more=n.querySelector('.link'),evs=[...n.querySelectorAll('.nightList .event')].filter(e=>!e.hidden);
+    const a=document.activeElement; return {onMore:a===more,onLast:a===evs.at(-1),tag:a?.tagName,cls:a?.className||'',moreHidden:!!more?.hidden};})()`);
+  const f0 = await focused();
+  assert.equal(f0.onMore, true, `Tab 后应停在另有按钮: ${JSON.stringify(f0)}`);
+  for (const [w, h] of [[1280, 800], [1912, 914]]) {
+    await r.cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+    await r.ev('new Promise(k=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(k)),120))');
+    const f = await focused();
+    assert.ok(f.moreHidden ? f.onLast : f.onMore, `${w}×${h} 焦点丢了: ${JSON.stringify(f)}`);
+  }
+});

@@ -998,7 +998,8 @@ export async function render(host,alive,query=new URLSearchParams()){
    for(const night of root.querySelectorAll('.board .night')){
      const box=night.querySelector('.nightList'),more=night.querySelector(':scope>.link')
      if(!box||!more||!night.clientHeight)continue
-     const evs=[...box.querySelectorAll('.event')]
+     const evs=[...box.querySelectorAll('.event')],was=document.activeElement,held=evs.indexOf(was),onMore=more===was
+     const ring=(onMore||held>=0)&&was.matches(':focus-visible')
      const show=n=>{
        evs.forEach((e,i)=>e.hidden=i>=n)
        const left=evs.length-n
@@ -1008,6 +1009,8 @@ export async function render(host,alive,query=new URLSearchParams()){
      let n=evs.length
      show(n)
      while(n>1&&(night.scrollHeight>night.clientHeight+1||box.scrollHeight>box.clientHeight+1))show(--n)
+     // 试放时会把停着焦点的按钮或小卡藏一下，浏览器就把焦点摘了：放回去；不用显示了就落到这一格最后一件
+     if(held>=n||onMore)(more.hidden?evs[n-1]:more).focus({preventScroll:true,focusVisible:ring})
    }
  }
  function fit(){
