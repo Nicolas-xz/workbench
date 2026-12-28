@@ -1200,4 +1200,30 @@ test('周计划接真数据',async t=>{
      assert.deepEqual(ticks(),both.slice(+undo),undo?'只撤原来那件的':'过一分钟再读');
    }
  });
+
+ await t.test('新位置已经有勾：旧备注并过去才撤旧的，两句都在、不重复；中途断在哪一步都能接着补',async()=>{
+   const at10=note=>log=[...log,{kind:'done',day:today,start:'10:00',title:'写周报',note}];
+   const cases=[['补了图',[],'写了两页；补了图'],[null,[],'写了两页'],['写了两页，又补了图',[],'写了两页，又补了图'],
+     ...[['drop'],['ok','drop'],['ok','ok','drop'],['lost','lost','lost']].map(how=>['补了图',how,'写了两页；补了图'])];
+   for(const [note,how,want] of cases)for(const reopen of [false,true]){
+     const name=J([note,how,reopen]);
+     await owing();at10(note);
+     r.broken.clear();await fault(DONE,...how);
+     await sync();await rest(500);
+     if(reopen)await go(PC,{keep:true});else await sync();
+     await paid(name);
+     assert.deepEqual(ticks(),[[today,'10:00','写周报',want]],name);
+   }
+   // 同样的事，接着又挪了一次
+   await owing();at10('补了图');r.broken.clear();
+   const m=await perMin();
+   await pull('写周报',p=>[p.x,p.y+60*m]);
+   await until(find('写周报 11:00')+'?.classList.contains("done")');await paid();
+   assert.deepEqual(ticks(),[[today,'11:00','写周报','写了两页；补了图']]);
+   // 自己在框里改过的，以改过的为准，旧的那句不再拼回来
+   await owing();r.broken.clear();
+   await tap('写周报');await write('改成三页');await click('#wksEdDone');
+   await until(find('写周报 10:00')+'?.classList.contains("done")');await paid();
+   assert.deepEqual(ticks(),[[today,'10:00','写周报','改成三页']]);
+ });
 });

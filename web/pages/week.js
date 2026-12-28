@@ -466,6 +466,7 @@ export async function render(host,alive,query=new URLSearchParams()){
  const recall=()=>stored?loose=readLoose():loose
  function keep(list){loose=list;try{localStorage.setItem(LOOSE,JSON.stringify(list))}catch{stored=false}}
  const settle=o=>keep(recall().filter(y=>y.id!==o.id))
+ const noted=(o,note)=>keep(recall().map(y=>y.id===o.id?{...y,note}:y))
  // 同一件事只记一条：还没补完又动了，就在那一条上添一个新位置
  function owe(s,spot,drop){
    if(!s.owe&&!s.mark)return
@@ -473,16 +474,26 @@ export async function render(host,alive,query=new URLSearchParams()){
    s.owe={...was,at:Date.now(),drop,spots:spot?[...was.spots,spot]:was.spots}
    keep([...loose.filter(y=>y.id!==o.id),s.owe])
  }
+ // 几句备注合成一句：一样的、已经包在里面的不重复
+ const blend=notes=>notes.filter(Boolean).reduce((a,b)=>a.includes(b)?a:b.includes(a)?b:a+'；'+b,'')
  // 只有一条规矩：新位置写成了才撤旧的，没有新位置就一条不动、回 false。
  // 旧位置上都没有记录了，就是主人撤了勾，或者别的页面补完了，不再写
  async function follow(o,to,seen){
-   const old=mine(o,to,seen),span=[o.from,...o.spots].map(k=>k.day).sort()
+   const span=[o.from,...o.spots].map(k=>k.day).sort()
    const records=await load('/api/log?start='+span[0]+'&end='+span.at(-1))
    if(!Array.isArray(records))throw Error('读不到完成记录')
-   const had=old.filter(k=>records.some(r=>isRecord(r,k)))
+   const had=mine(o,to,seen).filter(k=>records.some(r=>isRecord(r,k)))
    if(had.length&&!to&&!o.drop)return false
-   if(had.length&&to&&!records.some(r=>isRecord(r,to)))await record(to,true,o.note)
-   for(const k of had)if(!to||!sameKey(k,to))await record(k,false)
+   const old=had.filter(k=>!to||!sameKey(k,to)),there=to&&records.find(r=>isRecord(r,to))
+   if(to&&old.length){
+     // 打勾那处的备注以清单里的为准：主人补勾时可能改过
+     const own=recall().find(y=>y.id===o.id)?.note??o.note
+     const note=blend([own,...old.filter(k=>!sameKey(k,o.from)).map(k=>records.find(r=>isRecord(r,k)).note),there?.note])
+     // 后端不改已有那条的备注，只能撤了重写。先把合好的存进清单，断在中间下次还接得上
+     if(there&&note!==(there.note||'')){noted(o,note);await record(to,false)}
+     if(!there||note!==(there.note||''))await record(to,true,note)
+   }
+   for(const k of old)await record(k,false)
    settle(o)
    return true
  }
@@ -570,7 +581,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    const s=stateOf(x)
    if(x.done)return forget(s)
    await record(placeOf(s),true,note)
-   if(s.owe){await carrying;await follow(s.owe,placeOf(s))}
+   if(s.owe){noted(s.owe,note);await carrying;await follow(s.owe,placeOf(s))} // 框里预填过旧备注，留下的就是主人要的
  },x.done?'已撤销完成':'已完成',{item:x})}
  // 同一天、同一开始、同名的两件，后端只认得排在前面那件：先给它改个名字，两件才分得开
  function twins(x){
