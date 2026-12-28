@@ -1310,4 +1310,43 @@ test('周计划接真数据',async t=>{
  const CHECK='[...document.querySelectorAll(".hm-today .k-row")].find(e=>e.textContent.includes("10:00"))?.querySelector(".k-check")';
  const tickHome=async(on,n)=>{await until(CHECK+'.getAttribute("aria-checked")==='+J(String(!on)));await ev(CHECK+'.click()');for(let i=0;i<200&&logs().length<n;i++)await rest(25);await rest(300)};
  const list=()=>ev('localStorage.'+MARKS);
+
+ await t.test('主页勾了又撤：回周计划不再补回来；没撤成的、别的待补、没挪成的都原样留着',async()=>{
+   const other={id:7,from:{day:plus(today,-1),start:'12:00',title:'练琴'},note:'半小时',spots:[{day:today,start:'13:00',title:'练琴'}],at:1};
+   const add=()=>ev('localStorage.'+MARKS+'=JSON.stringify([...JSON.parse(localStorage.'+MARKS+'),'+J(other)+'])');
+   await owing();await add();
+   r.broken.clear();
+   await home();
+   let n=logs().length;
+   await tickHome(true,++n);
+   assert.equal(log.length,2);
+   // 撤勾没存上：清单一个字不变
+   const was=await list();
+   r.broken.add(DONE);
+   await ev(CHECK+'.click()');await until('/没改成/.test(document.querySelector(".k-toast.open")?.textContent)');await rest();
+   assert.equal(await list(),was,'没存上却动了清单');
+   assert.equal(log.length,2);
+   r.broken.clear();
+   await tickHome(false,++n);await wiped();
+   assert.deepEqual(ticks(),[],'老位置上那份一起撤');
+   assert.deepEqual(JSON.parse(await list()),[other],'别的待补不动');
+   await go(PC,{keep:true});await rest(600);
+   assert.deepEqual(ticks(),[],'又补回来了');
+   assert.equal(await count('.event.done'),0);
+   // 没挪成，10:00 是后来新建的另一件：在主页勾了又撤，原来那件和它那条都不动
+   plan({0:DAY},WEEKLY);
+   await go();
+   const m=await perMin();
+   r.broken.add(EDIT);
+   await pull('写周报',p=>[p.x,p.y+60*m]);
+   await until('/时间没改成/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
+   r.broken.clear();
+   days[6].rows.push(['10:00','11:00','写周报','flex']);
+   const kept0=await list();
+   await home();
+   n=logs().length;
+   await tickHome(true,++n);await tickHome(false,++n);
+   assert.deepEqual(ticks(),[[today,'09:00','写周报','写了两页']]);
+   assert.equal(await list(),kept0);
+ });
 });

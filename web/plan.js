@@ -1,6 +1,7 @@
 // 主页（今天）和本周计划共用：读完成记录、打勾、改日程、弹窗里的「去做」链接和健身动作单
 import { el, getJson, postJson } from './ui.js';
 import { goLinks } from './golinks.js';
+import { norm } from './calendar.js';
 
 export const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 export const load = (url, opt) => getJson(url, opt).catch(() => null);
@@ -51,6 +52,18 @@ async function gymDetail(day) {
     el('span', '怎么算做完', { className: 'lbl' }), el('p', `${g.pairs.length} 组动作每组都在「开始训练」页记下重量和次数并保存`)];
 }
 
+// 周计划页记在本机的「挪了、勾还没跟上」（wb_week_marks）：在这里撤了勾，挪到这个位置的那条就不再补，老位置上那份一起撤。
+// 原位置那件还在就是没挪成，这里撤的是另外一件，不动它；读不到日程时分不清，只划掉、不撤
+async function unowe(day, row) {
+  const KEY = 'wb_week_marks', read = () => { try { return JSON.parse(localStorage.getItem(KEY)).filter(o => Array.isArray(o?.spots)); } catch { return []; } };
+  const here = k => k?.day === day.date && (k.start || '') === row[0] && norm(k.title) === norm(row[2]);
+  if (!read().some(o => o.spots.some(here))) return;
+  const days = (await load('/api/week?back=6'))?.days, there = k => days?.find(d => d.date === k.day)?.rows.some(r => r[0] === k.start && norm(r[2]) === norm(k.title));
+  const mine = o => o.spots.some(here) && !there(o.from), all = read();
+  try { localStorage.setItem(KEY, JSON.stringify(all.filter(o => !mine(o)))); } catch { return; }
+  if (days) for (const o of all.filter(mine)) for (const k of [o.from, ...o.spots]) if (!here(k) && !there(k)) await post('/api/log/done', { ...k, done: false }).catch(() => {});
+}
+
 // after：写完之后重读（日程、完成记录）并重画。主页自己排写的先后，给 write 代替它；marking：点下去就叫一声，它回一个函数，写完再告诉它成没成
 export function kit({ getWeek, weights, after, write = async job => { await job(); await after(); }, marking = () => () => {} }) {
   const setDone = (day, row, on, note) => {
@@ -58,6 +71,7 @@ export function kit({ getWeek, weights, after, write = async job => { await job(
     return write(async () => {
       try { await post('/api/log/done', { day: day.date, start: row[0], title: row[2], done: on, note }); } catch (e) { told(false); throw e; }
       told(true);
+      if (!on) await unowe(day, row);
     });
   };
   const onEdit = op => write(() => post('/api/schedule/edit', op));
