@@ -1,6 +1,8 @@
 """tools/check_quick.py：没过要非 0 并说清哪一步；少跑了什么、认不出什么都要写出来。"""
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -201,9 +203,13 @@ def test_real_syntax_error_is_caught_with_file_and_line(quick, repo, name, text)
     assert name in out and "SyntaxError" in out and re.search(r"line 2|:2\b", out)
 
 
+PUBLIC_EXCLUDED_SLOW = {"tests/test_autostart.py"}
+
+
 def test_names_in_the_slow_lists_still_exist(quick):
+    optional = set() if (ROOT / "tools/publish-exclude.txt").exists() else PUBLIC_EXCLUDED_SLOW
     for f in quick.SLOW:
-        assert (ROOT / f).exists()
+        assert f in optional or (ROOT / f).exists(), f
     f, name = quick.END_TO_END.split("::")
     assert f"def {name}(" in (ROOT / f).read_text(encoding="utf-8")
 
@@ -213,3 +219,74 @@ def test_python_test_with_a_bom_or_that_cannot_be_parsed_is_not_missed(quick, re
         (repo / "tests" / name).write_text(text, encoding="utf-8")
     assert quick.match_tests(str(repo), {"src/workbench/a.py"}) == ({f"tests/test_{x}.py" for x in ("a", "autostart", "b", "c")}, [])
     assert quick.match_tests(str(repo), {"web/没人用.js"}) == ({"tests/test_c.py"}, ["web/没人用.js"])  # 读不懂的不算认出了谁在用
+
+
+def _make_public_copy(dest: Path) -> None:
+    """在临时目录放一份公开版仓库副本：按 tools/publish-exclude.txt 去掉文件。"""
+    exclude_file = ROOT / "tools/publish-exclude.txt"
+    raw_rules = [
+        ln.strip() for ln in exclude_file.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    exact = {r for r in raw_rules if not r.endswith("/")}
+    dirs = tuple(r for r in raw_rules if r.endswith("/"))
+    tracked = subprocess.run(
+        ["git", "-C", str(ROOT), "-c", "core.quotePath=false", "ls-files"],
+        check=True, capture_output=True, text=True, encoding="utf-8",
+    ).stdout.splitlines()
+    for rel in tracked:
+        if rel in exact or rel.startswith(dirs):
+            continue
+        src = ROOT / rel
+        if not src.is_file():
+            continue
+        dst = dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+    for args in (
+        ["init", "-q", "-b", "french-rules"],
+        ["config", "user.name", "T"],
+        ["config", "user.email", "t@example.com"],
+        ["add", "."],
+        ["commit", "-q", "-m", "public"],
+    ):
+        subprocess.run(["git", "-C", str(dest), *args], check=True, capture_output=True)
+
+
+def test_public_copy_passes_check_quick_and_still_catches_other_missing_slow(tmp_path):
+    """公开版去掉 publish-exclude.txt 里的文件（含 tests/test_autostart.py）后：本文件全部测试应通过；再缺别的慢测试或本机有清单时缺 autostart 仍要红。"""
+    if not (ROOT / "tools/publish-exclude.txt").exists():
+        pytest.skip("仅本机含排除清单时构建公开版副本")
+    pub = tmp_path / "public"
+    pub.mkdir()
+    _make_public_copy(pub)
+    assert not (pub / "tools/publish-exclude.txt").exists()
+    assert not (pub / "tests/test_autostart.py").exists()
+
+    env = {**os.environ, "PYTHONPATH": str(pub)}
+    run_all = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=", str(pub / "tests/test_check_quick.py")],
+        cwd=pub, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert run_all.returncode == 0, run_all.stdout + run_all.stderr
+
+    # 公开版里再删别的慢测试（tests/test_testmode.py），照样必须红
+    testmode_path = pub / "tests/test_testmode.py"
+    saved_testmode = testmode_path.read_bytes()
+    testmode_path.unlink()
+    run_missing_other = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=",
+         f"{pub / 'tests/test_check_quick.py'}::test_names_in_the_slow_lists_still_exist"],
+        cwd=pub, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert run_missing_other.returncode == 1, run_missing_other.stdout + run_missing_other.stderr
+
+    # 恢复 test_testmode.py，但补回 publish-exclude.txt（本机形态）而仍缺 test_autostart.py，照样必须红
+    testmode_path.write_bytes(saved_testmode)
+    (pub / "tools/publish-exclude.txt").write_text("tests/test_autostart.py\n", encoding="utf-8")
+    run_local_missing = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=",
+         f"{pub / 'tests/test_check_quick.py'}::test_names_in_the_slow_lists_still_exist"],
+        cwd=pub, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert run_local_missing.returncode == 1, run_local_missing.stdout + run_local_missing.stderr
