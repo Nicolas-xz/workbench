@@ -952,3 +952,135 @@ test('电脑版三行高度：全部章节放得下时只占内容高度、剩�
   }
   assert.deepEqual(bad, []);
 });
+
+test('1280×720 老师的话：无问题时并成一行让高度、至少完整两行无滚动条；更长露整行加看全文、不留半行', async () => {
+  const waitStable = () => me.ev(`new Promise(res=>{let last='',since=performance.now();const sig=()=>{const t=document.querySelector('.pg-review .rv-tips');const q=document.querySelector('.pg-review .questions');const b=document.querySelector('.pg-review .rv-board');return [t?.getBoundingClientRect().height,q?.getBoundingClientRect().height,b?.getBoundingClientRect().height,t?.querySelector('.k-card-b')?.scrollHeight,t?.querySelector('.full-note')?.hidden].join('|');};last=sig();const step=()=>{const n=sig();if(n!==last){last=n;since=performance.now();}if(performance.now()-since>=500)return res();requestAnimationFrame(step);};requestAnimationFrame(step);})`);
+  const note2 = '第一行：考试重点是前面讲过的三个推导。第二行：带一页手写公式纸和计算器。这里再加几个字让它稳稳占满两行。';
+  const noteLong = '考前要把所有章节的推导重新走一遍，尤其是带英文术语的 Stochastic Calculus 和时间序列部分。'.repeat(6);
+  const bad = [];
+  for (const [size, hasQ, chN, nName, note] of [
+    [[1280, 720], false, 12, '2行', note2],
+    [[1280, 720], false, 40, '2行', note2],
+    [[1280, 720], false, 12, '很长', noteLong],
+    [[1280, 720], true, 12, '2行', note2],
+    [[1280, 720], true, 12, '很长', noteLong],
+    [[1912, 948], false, 12, '2行', note2],
+    [[1912, 948], false, 12, '很长', noteLong],
+    [[1440, 900], false, 12, '2行', note2],
+  ]) {
+    me.api['/api/review'] = [file('课程甲', Array.from({ length: chN }, (_, i) => item(i + 1, i < 1)), { days_left: 9, exam_note: note }), file('课程乙', [item(1, false)], { days_left: 20 })];
+    me.api['/api/review/weights'] = [{ name: '课程甲', code: '', weight: 3, where: '', project: false }, { name: '课程乙', code: '', weight: 1, where: '', project: false }];
+    me.api['/api/log/questions'] = hasQ ? [{ id: 1, title: '编的问题', note: '编', day: '2026-01-02', course: '课程甲' }] : [];
+    await open(size);
+    await waitStable();
+    const m = await me.ev(`(()=>{
+      const R=e=>e.getBoundingClientRect();
+      const q=document.querySelector('.pg-review .questions');
+      const tips=document.querySelector('.pg-review .rv-tips');
+      const tb=tips.querySelector('.k-card-b');
+      const p=tb.querySelector('.teacher');
+      const full=tips.querySelector('.full-note');
+      const lh=parseFloat(getComputedStyle(p).lineHeight);
+      const tbr=R(tb);
+      const pr=p?R(p):{top:0,bottom:0,height:0};
+      const pClip=p&&getComputedStyle(p).overflowY==='hidden';
+      const clipTop=pClip?Math.max(tbr.top,pr.top):tbr.top;
+      const clipBot=pClip?Math.min(tbr.bottom,pr.bottom):tbr.bottom;
+      const fullLines=(()=>{
+        if(!p)return 0;
+        const r=document.createRange();r.selectNodeContents(p);
+        const ys=[...r.getClientRects()].filter(x=>x.width>1).map(x=>({t:x.top,b:x.bottom}));
+        const rows=[];for(const y of ys){const g=rows.find(a=>Math.abs(a.t-y.t)<lh*.4);if(g){g.b=Math.max(g.b,y.b);}else rows.push({t:y.t,b:y.b});}
+        return rows.length;
+      })();
+      const visLines=(()=>{
+        if(!p||p.hidden)return {whole:0,half:0,tops:0};
+        const r=document.createRange();r.selectNodeContents(p);
+        const ys=[...r.getClientRects()].filter(x=>x.width>1).map(x=>({t:x.top,b:x.bottom}));
+        const rows=[];for(const y of ys){const g=rows.find(a=>Math.abs(a.t-y.t)<lh*.4);if(g){g.b=Math.max(g.b,y.b);}else rows.push({t:y.t,b:y.b});}
+        let whole=0,half=0;
+        for(const row of rows){
+          if(row.t>=clipTop-1 && row.b<=clipBot+1) whole++;
+          else if(row.t<clipBot-1 && row.b>clipTop+1) half++;
+        }
+        return {whole,half,total:rows.length};
+      })();
+      const tipsClip=R(p).height>0 && R(p).bottom>R(tips).bottom+1;
+      return {
+        qH:R(q).height, tipsH:R(tips).height, tbH:R(tb).height,
+        pH:pr.height, clamped:!!p?.classList.contains('clamped'),
+        tbOver:tb.scrollHeight-tb.clientHeight,
+        lh, fullLines, visLines, tipsClip,
+        hasFull:!!full && !full.hidden && full.checkVisibility(),
+        pHidden:p?.hidden,
+      };
+    })()`);
+    const tag = `${size.join('×')} q=${hasQ?1:0} ch=${chN} ${nName}`;
+    if (!hasQ && size[0] === 1280 && m.qH > 32) bad.push(`${tag} 无问题时没压成一行小字: qH=${m.qH.toFixed(1)}`);
+    if (nName === '2行' && m.fullLines <= 2) {
+      if (m.tbOver > 1) bad.push(`${tag} 2行有滚动条: +${m.tbOver.toFixed(1)}px (tbH=${m.tbH.toFixed(1)})`);
+      if (m.visLines.whole < Math.min(2, m.fullLines)) bad.push(`${tag} 完整行不足2行: whole=${m.visLines.whole} total=${m.fullLines} tbH=${m.tbH.toFixed(1)} lh=${m.lh}`);
+      if (m.visLines.half > 0) bad.push(`${tag} 有半行: half=${m.visLines.half} whole=${m.visLines.whole} tbH=${m.tbH.toFixed(1)}`);
+    } else {
+      // 放不下（含窄栏折成多行）：露整行 + 「看全文」，不许有滚动条也不许留半行
+      if (m.tbOver > 1) bad.push(`${tag} 放不下有滚动条: +${m.tbOver.toFixed(1)}px`);
+      if (m.visLines.half > 0) bad.push(`${tag} 放不下有半行: half=${m.visLines.half} whole=${m.visLines.whole} tbH=${m.tbH.toFixed(1)}`);
+      if (!m.hasFull) bad.push(`${tag} 放不下没露「看全文」`);
+      if (m.visLines.whole < 2) bad.push(`${tag} 放不下至少应露 2 个整行: whole=${m.visLines.whole}`);
+    }
+    if (m.tipsClip) bad.push(`${tag} 正文溢出卡片底`);
+    if (size[0] === 1280 && !hasQ && chN === 12 && nName === '很长' && m.hasFull) {
+      await click('.pg-review .full-note');
+      await me.until("document.getElementById('scrim').open", '看全文打开弹层');
+      const modalText = await text('#modal');
+      assert.ok(modalText.includes('Stochastic Calculus'), '看全文弹层要有全部内容');
+      await me.ev("dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+      await me.until("!document.getElementById('scrim').open", 'Esc 关掉');
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('1280×720 项目进度可滚到底、四个笔记链接都点得到；同时有老师的话时看全文和链接都保留', async () => {
+  const step = '先检查小组实验报告中的数据和公式，再把修改意见整理成表，发给组员确认有没有遗漏。最后检查参考文献。';
+  const notes = ['2026-01-01｜笔记｜资料一', '2026-01-02｜笔记｜资料二', '2026-01-03｜笔记｜资料三', '2026-01-04｜笔记｜资料四'];
+  const waitStable = () => me.ev(`new Promise(res=>{let last='',since=performance.now();const sig=()=>{const tb=document.querySelector('.pg-review .rv-tips .k-card-b');return [tb?.clientHeight,tb?.scrollHeight,tb?.className].join('|');};last=sig();const step=()=>{const n=sig();if(n!==last){last=n;since=performance.now();}if(performance.now()-since>=500)return res();requestAnimationFrame(step);};requestAnimationFrame(step);})`);
+  const bad = [];
+  for (const [label, examNote] of [['只有项目进度', ''], ['老师的话+项目进度', '第一行：项目答辩重点讲实验设计。第二行：带好备份数据与图表。第三行：每人五分钟讲解加两分钟提问。']]) {
+    me.api['/api/review'] = [file('项目甲', Array.from({ length: 12 }, (_, i) => item(i + 1, i < 1)), { days_left: 9, exam_note: examNote, status: '在做', next_step: step, notes })];
+    me.api['/api/review/weights'] = [{ name: '项目甲', code: '', weight: 3, where: '', project: true }];
+    me.api['/api/log/questions'] = [];
+    await open([1280, 720]);
+    await waitStable();
+    const box = await me.ev(`(r=>[r.left+r.width/2,r.top+r.height/2])(document.querySelector('.pg-review .rv-tips .k-card-b').getBoundingClientRect())`);
+    await me.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box[0], y: box[1], deltaX: 0, deltaY: 400 });
+    await sleep(100);
+    const res = await me.ev(`(()=>{
+      const R=e=>e.getBoundingClientRect(),tb=document.querySelector('.pg-review .rv-tips .k-card-b'),full=document.querySelector('.pg-review .full-note');
+      const clipped=tb.classList.contains('clipped');
+      const ov=getComputedStyle(tb).overflowY;
+      const after=tb.scrollTop;
+      const links=[...tb.querySelectorAll('.project-note')];
+      const reachable=links.map(a=>{a.scrollIntoView({block:'nearest'});const r=R(a),tr=R(tb),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return {txt:a.textContent,inBox:r.top>=tr.top-1&&r.bottom<=tr.bottom+1,hit:hit===a||a.contains(hit)};});
+      return {clipped,ov,scrollH:tb.scrollHeight,clientH:tb.clientHeight,before:0,after,hasFull:!!full&&!full.hidden&&full.checkVisibility(),reachable};
+    })()`);
+    if (res.clipped) bad.push(`${label} 不应加 clipped`);
+    if (res.ov === 'hidden') bad.push(`${label} overflowY 不应为 hidden`);
+    if (res.scrollH > res.clientH + 1 && res.after <= res.before) bad.push(`${label} 滚不动: before=${res.before} after=${res.after} (${res.scrollH}/${res.clientH})`);
+    if (res.reachable.length !== 4) bad.push(`${label} 链接数量不对: ${res.reachable.length}`);
+    for (const lk of res.reachable) if (!lk.inBox || !lk.hit) bad.push(`${label} 链接「${lk.txt}」点不到: ${JSON.stringify(lk)}`);
+    if (!examNote && res.hasFull) bad.push(`${label} 没有老师的话不该露「看全文」`);
+    if (examNote) {
+      if (!res.hasFull) bad.push(`${label} 有老师的话且放不下应露「看全文」`);
+      else {
+        await click('.pg-review .full-note');
+        await me.until("document.getElementById('scrim').open", '看全文打开');
+        const mt = await text('#modal');
+        if (!mt.includes('项目答辩重点讲实验设计')) bad.push(`${label} 看全文弹层缺老师的话`);
+        await me.ev("dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+        await me.until("!document.getElementById('scrim').open", 'Esc 关掉');
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
+});

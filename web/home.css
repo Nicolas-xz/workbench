@@ -199,20 +199,36 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 @media (min-width: 1150px) and (max-height: 740px) {
   .hm { padding-bottom: 12px; --pad: 10px; --gap: 10px; }
   .hm-grid { grid-template-rows: minmax(0, 224fr) minmax(0, 196fr) minmax(0, 236fr); }
+  .hm-study .k-card-h { margin-bottom: 0; }
   .hm .k-body li { line-height: 17px; }
 }
 
 /* 学习卡下面至少留 12。课程那块按自己分到的高度收：先收行距，再不够去掉每门下面的细条，课名和百分比一直在 */
 @media (min-width: 1150px) {
   .hm .hm-study { padding-bottom: max(var(--pad), 12px); }
+  /* 路线在读、读到、没读到都占一样高（画完正好 50，下面矮屏 44），课程不被推；话长的收成三行，全文在悬停里 */
+  .hm .ro > .ai { flex: none; min-height: 0; height: 50px; }
+  .hm .ai > .k-note:not(.ro-n) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; line-height: 14px; }
+  .hm .ro .k-cells { margin: 2px 0 4px; }
+  .hm .ro-n, .hm .ro-n a { white-space: nowrap; overflow: hidden; }
+  .hm .ro-n a { display: block; }
+  .hm .ro .k-prog { margin-top: 8px; gap: 4px; }
+  .hm .cr .k-prog li { row-gap: 4px; column-gap: 8px; }
   .hm .ro > .cr { container-type: size; }
-  @container cr (max-height: 84px) { .hm .cr .k-prog { margin-top: 2px; } .hm .cr .k-prog li { line-height: 14px; column-gap: 2px; } }
+  @container cr (max-height: 94px) { .hm .cr .k-prog { margin-top: 8px; gap: 2px; } .hm .cr .k-prog li { line-height: 14px; row-gap: 4px; column-gap: 4px; } }
   @container cr (max-height: 62px) { .hm .cr .k-prog li > i { display: none; } }
   body:has(> .q-bar) .hm .ro .k-prog { margin-top: 8px; gap: 4px; }
   body:has(> .q-bar) .hm .cr .k-prog li { line-height: 16px; row-gap: 4px; column-gap: 8px; }
   body:has(> .q-bar) .hm .cr .k-prog li > i { display: block; }
   @container cr (min-width: 220px) { body:has(> .q-bar) .hm .cr .k-prog li { line-height: 18px; } }
   @container cr (min-width: 300px) { body:has(> .q-bar) .hm .cr .k-prog li { line-height: 20px; } }
+}
+@media (min-width: 1150px) and (max-height: 940px) {
+  .hm .hm-study { padding-top: min(var(--pad), 8px); }
+  .hm .hm-study .k-card-h { margin-bottom: 0; } /* 高度别收：考试那句晚到、折两行时整块会往下掉 */
+  .hm .ro > .ai { height: 44px; }
+  .hm .ro-h { line-height: 16px; }
+  .hm .ro .k-cells { margin: 2px 0; }
 }
 
 /* 屏幕再矮一点（1366×768 这一档）：前沿少列一条，条和条之间留得出空 */

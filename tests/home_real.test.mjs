@@ -1020,7 +1020,7 @@ for (const bar of [false, true]) T(`电脑学习卡最后一行不贴下沿（11
   await home({}, PC);
   if (bar) await r.until("document.querySelector('.q-bar')", '警报横条');
   const bad = [];
-  for (const width of [1150, 1280, 1440, 1912]) for (const height of [720, 760, 800, 830, 880, 914, 960]) {
+  for (const width of [1150, 1280, 1440, 1912]) for (const height of [720, 760, 800, 821, 830, 850, 880, 881, 914, 920, 921, 960]) {
     await r.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     await r.ev('new Promise(k=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(k)),60))');
     const gap = await r.ev("(()=>{const c=document.querySelector('.hm-study'),w=document.createTreeWalker(c,4);let low=0;while(w.nextNode()){const n=w.currentNode;if(!n.data.trim()||!n.parentElement.checkVisibility()||n.parentElement.closest('.sr'))continue;const g=document.createRange();g.selectNodeContents(n);for(const x of g.getClientRects())low=Math.max(low,x.bottom)}for(const e of c.querySelectorAll('.k-prog i,.k-cells,.k-spark,.k-prog li'))if(e.checkVisibility())low=Math.max(low,e.getBoundingClientRect().bottom);return c.getBoundingClientRect().bottom-low})()");
@@ -1232,6 +1232,56 @@ T('学习卡有报警横条时：课名底到细条顶 ≥4、下一步底到第
   if (plain.count !== 3) bad.push(`没横条门数不是 3：${plain.count}`);
   assert.deepEqual(bad, []);
 }, OWN);
+
+T('学习卡无报警横条时：下一步收一行留全文，3 门课都留着且课名底到细条顶 ≥4、离卡底 ≥12', async () => {
+  const waitStable = () => r.ev(`new Promise(res=>{let last='',since=performance.now();const sig=()=>{const s=document.querySelector('.hm-study'),cr=document.querySelector('.hm .cr');return [s?.getBoundingClientRect().height,cr?.getBoundingClientRect().height,document.querySelector('.hm .ro-n')?.getBoundingClientRect().height].join('|');};last=sig();const step=()=>{const n=sig();if(n!==last){last=n;since=performance.now();}if(performance.now()-since>=500)return res();requestAnimationFrame(step);};requestAnimationFrame(step);})`);
+  const longNext = '一个很长的下一步标题用来验证单行省略并保留悬停和读屏全文 English Title';
+  const courses = [
+    { name: '课程甲', done: 3, total: 8, days_left: 30 },
+    { name: '课程乙', done: 2, total: 6, days_left: 5 },
+    { name: '课程丙', done: 1, total: 5, days_left: 12 },
+  ];
+  const weights = [{ name: '课程甲', weight: 5 }, { name: '课程乙', weight: 3 }, { name: '课程丙', weight: 2 }];
+  r.api['/api/review'] = courses;
+  r.api['/api/review/weights'] = weights;
+  r.api['/api/route'] = { ...r.api['/api/route'], next: { title: longNext, href: '#/lesson?id=1' } };
+  r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: [] };
+  const bad = [];
+  for (const [withBar, sizes] of [
+    [false, [[1912, 948], [1440, 900], [1280, 720]]],
+    [true, [[1912, 948], [1440, 900], [1280, 720]]],
+  ]) {
+    r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: withBar ? [{ id: 'h', kind: 'dd', text: '编：状态超线' }] : [] };
+    await home({}, sizes[0]);
+    if (withBar) await r.until("document.querySelector('.q-bar')", '警报横条');
+    for (const size of sizes) {
+      await r.cdp.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
+      await waitStable();
+      const m = await r.ev(`(()=>{
+        const R=e=>e.getBoundingClientRect(),ai=document.querySelector('.hm .ro-n'),a=ai?.querySelector('a'),li=[...document.querySelectorAll('.hm .cr li')].filter(e=>e.checkVisibility());
+        const st=document.querySelector('.hm-study'),cr=document.querySelector('.hm .cr');
+        const stacked=R(cr).width<300;
+        const rows=li.map(e=>{const sp=e.querySelector('span'),bar=e.querySelector('i');return {name:sp.textContent,hasBar:!!(bar&&bar.checkVisibility()),gap:bar&&bar.checkVisibility()?R(bar).top-R(sp).bottom:null,lh:parseFloat(getComputedStyle(e).lineHeight)};});
+        const aiH=ai?R(ai).height:0,aiLh=ai?parseFloat(getComputedStyle(ai).lineHeight):0;
+        const topGap=li.length&&ai?R(li[0]).top-R(ai).bottom:null;
+        return {count:li.length,stacked,crW:R(cr).width,crH:R(cr).height,aiH,aiLh,aiTitle:a?.title||'',aiText:a?.textContent||'',aiOv:a?getComputedStyle(a).textOverflow:'',topGap,rows,over:li.length?R(li.at(-1)).bottom-R(st).bottom:0};
+      })()`);
+      const tag = `${withBar ? '有横条' : '无横条'} ${size.join('×')}`;
+      if (!withBar && m.count !== 3) bad.push(`${tag} 无横条应留 3 门课，实际 ${m.count}`);
+      if (m.aiH > m.aiLh + 2) bad.push(`${tag} 下一步没收成一行: h=${m.aiH.toFixed(1)} lh=${m.aiLh}`);
+      if (!m.aiTitle.includes(longNext)) bad.push(`${tag} 下一步缺悬停全文: title=${m.aiTitle}`);
+      if (!m.aiText.includes(longNext)) bad.push(`${tag} 下一步缺读屏全文`);
+      if (m.stacked) {
+        for (const row of m.rows) {
+          if (row.hasBar && row.gap < 3.9) bad.push(`${tag} ${row.name} 课名底到细条顶不足4px: ${row.gap.toFixed(1)}`);
+        }
+      }
+      if (m.topGap != null && m.topGap < 7.9) bad.push(`${tag} 下一步底到第一门课顶不足8px: ${m.topGap.toFixed(1)}`);
+      if (m.over > -11.9) bad.push(`${tag} 课程离卡底太近: ${(-m.over).toFixed(1)}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
 
 T('今天安排晚上空一大块时：空的地方先给过期没勾的，放不下再写「还有 N 件」，不滚动不裁半行', async () => {
   const rows = [

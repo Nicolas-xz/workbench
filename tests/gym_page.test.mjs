@@ -1085,3 +1085,68 @@ it('主卡停在第一个没做完的动作上：和训练页一致，点别的�
   assert.equal((await show()).cur, 'lat_pulldown');
   await has('还剩 0 组', HERO);
 });
+
+it('喝水卡：瓶子放不下 24px 高时（1280×720）换成主页分段条，数字和加一瓶照常；够高时照旧画瓶子', async () => {
+  await page('A', { w: 1280, h: 720, tweak: x => { x.mine.water = 500; } });
+  await wait(550);
+  const low = await ev(`(()=>{
+    const b=document.querySelector('.gy-water .gy-bottles');
+    const svgs=[...b.querySelectorAll('svg')].filter(e=>e.checkVisibility());
+    const bar=b.querySelector('.gy-b-bar');
+    const cells=bar?[...bar.querySelectorAll('i')]:[];
+    return {h:b.getBoundingClientRect().height,svgCount:svgs.length,barVis:!!bar?.checkVisibility(),done:cells.filter(c=>c.classList.contains('on')).length,total:cells.length,txt:document.querySelector('.gy-water .gy-count')?.innerText.replace(/\\s+/g,' ').trim()};
+  })()`);
+  assert.ok(low.h < 24, `1280×720 下喝水图区域应低于 24px，实际 ${low.h}`);
+  assert.equal(low.svgCount, 0, `低于 24px 不该再画小瓶子: ${JSON.stringify(low)}`);
+  assert.equal(low.barVis, true, `低于 24px 应换成主页分段条: ${JSON.stringify(low)}`);
+  assert.deepEqual([low.done, low.total], [1, 4], '分段条格数要对');
+  assert.equal(low.txt, '0.5 / 2 L', '数字照留');
+  // 点「+」照常加一瓶
+  await tap('喝一瓶', '.gy-water');
+  await has('1 / 2 L', '.gy-water');
+  assert.equal(await ev(`document.querySelectorAll('.gy-water .gy-b-bar i.on').length`), 2, '分段条跟着亮两格');
+  // 够高（1912×948）：照旧画瓶子
+  await page('A', { w: 1912, h: 948, tweak: x => { x.mine.water = 500; } });
+  await wait(550);
+  const tall = await ev(`(()=>{const b=document.querySelector('.gy-water .gy-bottles');return {h:b.getBoundingClientRect().height,svgCount:[...b.querySelectorAll('svg')].filter(e=>e.checkVisibility()).length,barVis:!!b.querySelector('.gy-b-bar')?.checkVisibility()};})()`);
+  assert.ok(tall.h >= 24 && tall.svgCount === 4 && !tall.barVis, `够高时照旧画瓶子: ${JSON.stringify(tall)}`);
+});
+
+it('体重图「今天」不被虚线穿过：最左、中间、最右 × 往下、往上，共 6 种都不碰也不出框', async () => {
+  const cases = [
+    ['最左+往下', { start_day: plus(0), end_day: plus(60), start_kg: 80, target_lo: 70, target_hi: 72 }],
+    ['中间+往下', { start_day: plus(-30), end_day: plus(30), start_kg: 80, target_lo: 70, target_hi: 72 }],
+    ['最右+往下', { start_day: plus(-60), end_day: plus(0), start_kg: 80, target_lo: 70, target_hi: 72 }],
+    ['最左+往上', { start_day: plus(0), end_day: plus(60), start_kg: 60, target_lo: 68, target_hi: 70 }],
+    ['中间+往上', { start_day: plus(-30), end_day: plus(30), start_kg: 60, target_lo: 68, target_hi: 70 }],
+    ['最右+往上', { start_day: plus(-60), end_day: plus(0), start_kg: 60, target_lo: 68, target_hi: 70 }],
+  ];
+  const bad = [];
+  for (const [w, h] of [[1280, 720], [1440, 900], [1912, 948]]) {
+    for (const [name, goal] of cases) {
+      await page('A', { w, h, tweak: x => { x.mine.goal = goal; x.mine.weights = []; } });
+      await wait(550);
+      const r = await ev(`(()=>{
+        const box=document.querySelector('.gy-weight .gy-plan > div');
+        const svg=box.querySelector('svg');
+        const path=svg.querySelector('.plan');
+        const br=box.getBoundingClientRect();
+        const span=box.querySelector('b span');
+        const rg=document.createRange();rg.selectNodeContents(span);
+        const sr=rg.getBoundingClientRect();
+        // 解析 M0 y0 L100 y1（viewBox 0 0 100 100）
+        const nums=path.getAttribute('d').match(/-?\\d+(\\.\\d+)?/g).map(Number);
+        const yAt=px=>{const t=(px-br.left)/br.width;return br.top+(nums[1]+(nums[3]-nums[1])*t)/100*br.height;};
+        const yL=yAt(sr.left),yR=yAt(sr.right);
+        const minY=Math.min(yL,yR),maxY=Math.max(yL,yR);
+        // 线段在 [sr.left, sr.right] 区间是否穿过或紧贴文字盒
+        const hits=!(maxY<sr.top-1||minY>sr.bottom+1);
+        const out=sr.left<br.left-1||sr.right>br.right+1||sr.top<br.top-4||sr.bottom>br.bottom+2;
+        return {hits,out,sr:{l:sr.left-br.left,r:sr.right-br.left,t:sr.top-br.top,b:sr.bottom-br.top},lineY:[yL-br.top,yR-br.top],bw:br.width,bh:br.height};
+      })()`);
+      if (r.hits) bad.push(`${w}×${h} ${name} 虚线穿过「今天」: textY=[${r.sr.t.toFixed(1)},${r.sr.b.toFixed(1)}] lineY=[${r.lineY[0].toFixed(1)},${r.lineY[1].toFixed(1)}]`);
+      if (r.out) bad.push(`${w}×${h} ${name} 「今天」出框: ${JSON.stringify(r.sr)} box=${r.bw.toFixed(1)}×${r.bh.toFixed(1)}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});

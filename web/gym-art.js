@@ -1,4 +1,4 @@
-import { h, icon, toast as kitToast } from './kit.js';
+import { h, icon, cells, toast as kitToast } from './kit.js';
 import { figure } from './figure.js';
 import { today } from './gym-store.js';
 import { shown } from './ui.js';
@@ -74,10 +74,15 @@ export function hatchDef() {
   s.innerHTML = '<defs><pattern id="gy-hatch" width="46" height="46" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="a" width="46" height="46"/><rect class="b" width="15" height="46"/></pattern><pattern id="gy-hatch-s" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="a" width="4" height="4"/><rect class="b" width="1.300" height="4"/></pattern></defs>';
   return s;
 }
-// 可进公共：bottles（一瓶一个：实心是喝了，斜纹是还没喝）
+// 可进公共：bottles（一瓶一个：实心是喝了，斜纹是还没喝；放不下 24px 高时由 CSS 切成分段条）
 export function bottles(done, total) {
+  const n = Math.min(12, Math.max(total, done));
   const one = on => { const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 22 56'); s.setAttribute('class', on ? 'on' : ''); s.innerHTML = '<path d="M7.500 2h7v7c0 3 6 4.500 6 11v29a5 5 0 0 1-5 5h-9a5 5 0 0 1-5-5V20c0-6.500 6-8 6-11z"/><path class="cap" d="M7 5.500h8"/>'; return s; };
-  return h('div', { class: 'gy-bottles', role: 'img', 'aria-label': `喝了 ${done} 瓶${total ? `，目标 ${total} 瓶` : ''}` }, Array.from({ length: Math.min(12, Math.max(total, done)) }, (_, i) => one(i < done)));
+  const svgs = h('div', { class: 'gy-b-svgs' }, Array.from({ length: n }, (_, i) => one(i < done)));
+  const bar = cells({ done, total: Math.max(total, done), label: `喝了 ${done} 瓶${total ? `，目标 ${total} 瓶` : ''}` });
+  bar.classList.add('gy-b-bar');
+  bar.setAttribute('aria-hidden', 'true');
+  return h('div', { class: 'gy-bottles', role: 'img', 'aria-label': `喝了 ${done} 瓶${total ? `，目标 ${total} 瓶` : ''}` }, svgs, bar);
 }
 // 可进公共：nights（一晚一根：实心是睡了多久，斜纹补到目标；没戴表那晚是空的）
 export const nights = (week, target) => h('ol', { class: 'gy-nights' }, week.map((d, i) => h('li', { class: d.day === today() ? 'on' : null, 'aria-label': `${md(d.day)}，${d.sleep_min == null ? '没戴手表' : `睡了 ${hm(d.sleep_min)}`}` },
@@ -86,14 +91,29 @@ export const nights = (week, target) => h('ol', { class: 'gy-nights' }, week.map
 export const unweighed = b => (b.last_weight_date ? '定目标后还没称' : '还没称过'); // weights 只有定目标以后的
 export function planLine(b) {
   const { goal: g, plan: p, weights } = b;
-  const mid = p.mid, all = days(g.start_day, g.end_day), hi = Math.max(g.start_kg, ...weights.map(w => w.kg)) + .6, lo = Math.min(g.target_lo, ...weights.map(w => w.kg)) - .4;
+  const mid = p.mid, all = days(g.start_day, g.end_day), hi = Math.max(g.start_kg, g.target_hi, mid, ...weights.map(w => w.kg)) + .6, lo = Math.min(g.start_kg, g.target_lo, mid, ...weights.map(w => w.kg)) - .4;
   const X = d => Math.max(0, Math.min(100, days(g.start_day, d) / all * 100)), Y = v => (hi - v) / (hi - lo) * 100, s = document.createElementNS(NS, 'svg');
   s.setAttribute('viewBox', '0 0 100 100');
   s.setAttribute('preserveAspectRatio', 'none');
+  const y0 = Y(g.start_kg), y1 = Y(mid), tx = X(today());
   const pts = weights.map(w => `${X(w.day)} ${Y(w.kg)}`);
-  s.innerHTML = `<rect class="band" x="0" width="100" y="${Y(g.target_hi)}" height="${Y(g.target_lo) - Y(g.target_hi)}"/><path class="plan" d="M0 ${Y(g.start_kg)}L100 ${Y(mid)}"/>${pts.length ? `<path class="real" d="M${pts.join('L')}"/>` : ''}${pts.map(p => `<path class="dot" d="M${p}h0"/>`).join('')}`;
+  s.innerHTML = `<rect class="band" x="0" width="100" y="${Y(g.target_hi)}" height="${Y(g.target_lo) - Y(g.target_hi)}"/><path class="plan" d="M0 ${y0}L100 ${y1}"/>${pts.length ? `<path class="real" d="M${pts.join('L')}"/>` : ''}${pts.map(p => `<path class="dot" d="M${p}h0"/>`).join('')}`;
+  // 「今天」挪到虚线碰不到且不出框的一侧
+  const yAt = x => y0 + (y1 - y0) * (x / 100);
+  const cands = [
+    { cls: 'at-top at-right', x0: tx + 1.5, x1: tx + 20, y0: 0, y1: 38, ok: tx <= 78 },
+    { cls: 'at-bottom at-right', x0: tx + 1.5, x1: tx + 20, y0: 62, y1: 100, ok: tx <= 78 },
+    { cls: 'at-top at-left', x0: tx - 20, x1: tx - 1.5, y0: 0, y1: 38, ok: tx >= 22 },
+    { cls: 'at-bottom at-left', x0: tx - 20, x1: tx - 1.5, y0: 62, y1: 100, ok: tx >= 22 },
+  ];
+  const dist = c => {
+    const a = yAt(Math.max(0, c.x0)), e = yAt(Math.min(100, c.x1));
+    const minY = Math.min(a, e), maxY = Math.max(a, e);
+    return maxY < c.y0 ? c.y0 - maxY : minY > c.y1 ? minY - c.y1 : 0;
+  };
+  const best = cands.filter(c => c.ok).sort((a, c) => dist(c) - dist(a))[0] || cands[0];
   const at = weights.at(-1);
-  return h('div', { class: 'gy-plan', role: 'img', 'aria-label': `${at ? `从 ${g.start_kg} kg 到现在 ${at.kg} kg` : `${unweighed(b)}，起点 ${g.start_kg} kg`}，目标 ${range(g.target_lo, g.target_hi)} kg` }, h('div', null, s, h('b', { vars: { x: X(today()) + '%' } }, h('span', null, '今天')), h('em', { vars: { x: '62%', y: Y(g.start_kg + (mid - g.start_kg) * .62) + '%' } }, '计划')), h('p', null, h('span', null, `${md(g.start_day)} ${g.start_kg} kg`), h('span', null, `${md(g.end_day)} `, h('b', null, `目标 ${range(g.target_lo, g.target_hi)}`))));
+  return h('div', { class: 'gy-plan', role: 'img', 'aria-label': `${at ? `从 ${g.start_kg} kg 到现在 ${at.kg} kg` : `${unweighed(b)}，起点 ${g.start_kg} kg`}，目标 ${range(g.target_lo, g.target_hi)} kg` }, h('div', null, s, h('b', { vars: { x: tx + '%' } }, h('span', { class: best.cls }, '今天')), h('em', { vars: { x: '62%', y: Y(g.start_kg + (mid - g.start_kg) * .62) + '%' } }, '计划')), h('p', null, h('span', null, `${md(g.start_day)} ${g.start_kg} kg`), h('span', null, `${md(g.end_day)} `, h('b', null, `目标 ${range(g.target_lo, g.target_hi)}`))));
 }
 // 弹层里那张：指到哪个点、或者聚焦后按左右键，下面就写那一次是哪天、多少
 export function weightChart(b, say) {

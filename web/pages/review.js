@@ -92,8 +92,31 @@ function fitTips(tips) {
   const note = body.querySelector('.teacher'), full = tips.querySelector('.full-note'), area = tips.closest('.extra');
   if (!area || !body.clientHeight) return;
   area.style.removeProperty('--tips-over');
-  if (note && full) { note.hidden = false; full.hidden = true; }
-  const over = () => (wide() ? 0 : body.scrollHeight - body.clientHeight);
+  body.classList.remove('clipped');
+  if (note) { note.hidden = false; note.classList.remove('clamped'); note.style.removeProperty('--lines'); }
+  if (full) full.hidden = true;
+  if (wide()) {
+    if (body.scrollHeight <= body.clientHeight + 1 || !full) return;
+    const hasExtra = !!body.querySelector('.lessons, .project-note, .step');
+    full.hidden = false;
+    if (note) {
+      const lh = parseFloat(getComputedStyle(note).lineHeight) || 18;
+      const top = Math.max(0, note.getBoundingClientRect().top - body.getBoundingClientRect().top);
+      let lines = Math.floor((body.clientHeight - top + 1) / lh);
+      if (lines >= 1) {
+        note.classList.add('clamped');
+        note.style.setProperty('--lines', lines);
+        while (lines > 1 && body.scrollHeight > body.clientHeight + 1) {
+          note.style.setProperty('--lines', --lines);
+        }
+      } else {
+        note.hidden = true;
+      }
+    }
+    if (!hasExtra && body.scrollHeight > body.clientHeight + 1) body.classList.add('clipped');
+    return;
+  }
+  const over = () => body.scrollHeight - body.clientHeight;
   if (note && full && over() > 1) { note.hidden = true; full.hidden = false; }
   if (over() > 1) area.style.setProperty('--tips-over', over() + 'px'); // 收起后还放不下，向问题卡借高度
 }

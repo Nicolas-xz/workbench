@@ -308,6 +308,7 @@
 .pg-review .all-questions .question{padding:8px 0}
 .pg-review .hero [aria-disabled=true]{cursor:wait}
 .pg-review .rv-tips .k-card-b{flex-shrink:0}
+.pg-review .teacher.clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--lines);overflow:hidden}
 .pg-review .step{line-height:1.5}
 .pg-review .next h2:focus-visible{outline-color:var(--on-accent)}
 .pg-review .segments.window{margin-inline:64px}
@@ -447,6 +448,22 @@ body[data-m=review] .rv-stack .k-toast:not(.open){position:absolute;bottom:0}
 @media(min-width:821px) and (max-width:899px){.pg-review .course{overflow-wrap:anywhere}.pg-review .course .caption{min-width:0}
 .pg-review .exam{overflow-wrap:anywhere;min-width:0}.pg-review .exam>span{flex:none;white-space:nowrap}}
 /* 电脑：全部章节放得下时只占内容高度，剩下的给问题和老师的话；放不下才按 47:18 */
-@media(min-width:821px){.pg-review .rv-board{grid-template-rows:calc((100% - 2 * var(--gap)) * .35) fit-content(calc((100% - 2 * var(--gap)) * .47)) minmax(0,1fr)}}
+@media(min-width:821px){
+.pg-review .rv-board{grid-template-rows:calc((100% - 2 * var(--gap)) * .35) fit-content(calc((100% - 2 * var(--gap)) * .47)) minmax(0,1fr)}
+.pg-review .extra.compact{gap:6px}
+.pg-review .compact .questions{padding:3px 12px;gap:8px;min-height:0}
+.pg-review .compact .questions .k-card-h{margin:0;min-height:0;gap:6px;flex:none}
+.pg-review .compact .questions .k-card-h h2{font-size:12px;line-height:18px;white-space:nowrap}
+.pg-review .compact .questions .k-card-h small{font-size:11px;line-height:18px;white-space:nowrap}
+.pg-review .compact .questions .k-card-b{font-size:12px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-review .rv-tips .k-card-b{flex:1 1 0;min-height:0}
+.pg-review .rv-tips .k-card-b.clipped{overflow:hidden}
+.pg-review .rv-tips .full-note{min-height:20px;min-width:0;padding:0 6px;margin-block:-2px;line-height:20px;white-space:nowrap;flex:none}
+}
+@media(min-width:821px) and (max-height:820px){
+.pg-review .compact .rv-tips{padding:6px 12px;gap:2px}
+.pg-review .compact .rv-tips .k-card-h{margin:0;min-height:18px}
+.pg-review .compact .rv-tips .k-card-b{line-height:18px;font-size:13px}
+}
 /* 窄电脑：章节、课程各排一列，考试日期放不下就换行，法语长词不从中间断开 */
 @media(min-width:821px) and (max-width:899px){.pg-review .chapter-list{grid-auto-flow:row;grid-template-columns:minmax(0,1fr);grid-template-rows:none}.pg-review .tiles{grid-template-columns:minmax(0,1fr)}.pg-review .exam{flex-wrap:wrap;gap:0 8px}.pg-review .overview{grid-template-columns:.7fr 1.3fr}}

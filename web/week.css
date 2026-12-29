@@ -160,6 +160,7 @@ body[data-m=week] .top {display:none}
 .pg-week .event.live.short .remaining {display:none}
 .pg-week .event.live.short .title {font-size:13px;line-height:17px}
 .pg-week .event.live.short .eventText {padding:0 6px}
+@media(min-width:1101px){.pg-week .board .wide .event.live.short .eventText {padding:0 11px}}
 .pg-week .k-dial line.muted {stroke:var(--ink-3);opacity:.5}
 .pg-week .k-dial .k-num {font-size:26px}
 .pg-week .k-dial .off {stroke:var(--accent)}
@@ -308,9 +309,19 @@ body[data-m=week] .top {display:none}
 .pg-week .night.multiple .event:not(.live) .eventText {display:flex;align-items:center;gap:8px;padding:4px 6px}
 .pg-week .night.multiple .event:not(.live) .time {display:flex!important;font-size:11px}
 .pg-week .night.multiple .time svg {display:none}
-/* 窄格晚上小卡：标题占一整行、一行放不下用省略号，时间放下一行（1 件和多件统一） */
-.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .eventText {display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;padding:4px 6px}
-.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .title {display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:16px}
+/* 窄格晚上小卡：标题占一整行、在断句处收住（无断句处才用省略号），时间放下一行（1 件和多件统一）；左边距对齐白天块 */
+.pg-week .board .column:not(.wide) .night .event:not(.live) .eventText {padding-inline:4px}
+.pg-week .board .column:not(.wide) .night .event.missed:not(.live) .eventText {padding-left:6px}
+.pg-week .board .column:not(.wide) .night.multiple .event:not(.live) .eventText {gap:4px}
+.pg-week .board .column:not(.wide) .night .event:not(.live).nightTightPad:not(.missed) .eventText {padding-inline:3px}
+.pg-week .board .column:not(.wide) .night .event:not(.live).stackNight .eventText {display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:0;padding-block:1px}
+.pg-week .board .column:not(.wide) .night .event:not(.live).stackNight .title {display:block;width:100%;overflow:hidden;white-space:nowrap;line-height:14px}
+.pg-week .board .column:not(.wide) .night .event:not(.live).stackNight .title span {display:inline;white-space:nowrap}
+.pg-week .board .column:not(.wide) .night .event:not(.live).stackNight .time {line-height:12px}
+.pg-week .board .column:not(.wide) .night .event:not(.live).noNightTime .time {display:none!important}
+.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .eventText {display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;padding:4px}
+.pg-week .board.lateMain .column:not(.wide) .night .event.missed:not(.live) .eventText {padding-left:6px}
+.pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .title {display:block;width:100%;overflow:hidden;text-overflow:clip;white-space:nowrap;line-height:16px}
 .pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .title span {display:inline;white-space:nowrap}
 .pg-week .board.lateMain .column:not(.wide) .night .event:not(.live).cut .title span {mask-image:none}
 .pg-week .board.lateMain .column:not(.wide) .night .event:not(.live) .time {line-height:14px}
@@ -324,8 +335,13 @@ body[data-m=week] .top {display:none}
 .pg-week .board .weekTrack .event.tight .eventText {padding-block:1px}
 
 .pg-week .tapGuard {position:fixed;z-index:100;width:60px;height:60px;touch-action:none}
-.pg-week .live.upcoming.short .liveHead {margin-bottom:0;font-size:11px;line-height:14px}
-.pg-week .live.upcoming.short .remaining {margin-top:0;line-height:14px}
+.pg-week .live.upcoming.short .liveHead {margin-bottom:2px;font-size:11px;line-height:14px}
+.pg-week .live.upcoming.short .remaining {margin-top:2px;line-height:14px}
+.pg-week .live.upcoming.short.snug .liveHead {margin-bottom:0}
+.pg-week .live.upcoming.short.snug .remaining {margin-top:0}
+/* 窄列里并排的半高块：外框最矮 31px，上下透明边收到 1px、边距收光，刚好放下两行字 */
+.pg-week .board .column:not(.wide) .weekTrack .event.tight.split {border-block-width:1px}
+.pg-week .board .column:not(.wide) .weekTrack .event.tight.split .eventText {padding-block:0}
 /* 窄列里并排的 15 分钟块：宽只有二三十像素，标题排两行；上下透明边收到 1px，两行字才不顶着底色的边 */
 .pg-week .board .column:not(.wide) .weekTrack .event.tiny.split {border-width:1px 0}
 .pg-week .board .column:not(.wide) .weekTrack .event.tiny.split .eventText {padding:0 2px}
@@ -336,10 +352,11 @@ body[data-m=week] .top {display:none}
 /* 过了 20:00 还没完：下边不收圆角、画一道虚线，写续到几点 */
 .pg-week .board .weekTrack .event.over {border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:2px dashed var(--accent)}
 .pg-week .event.over .pattern {border-bottom-left-radius:0;border-bottom-right-radius:0}
-.pg-week .until {margin-inline:-2px;font-size:11px;line-height:12px;white-space:nowrap}
+.pg-week .until {margin-inline:0;font-size:11px;line-height:12px;white-space:nowrap}
+.pg-week .board .weekTrack .event.over:not(.beside) .until {margin-top:1px}
 .pg-week .board .weekTrack .event.beside .eventText {display:flex;align-items:center;gap:2px}
 .pg-week .board .weekTrack .event.beside .title {flex:1;min-width:0}
-.pg-week .board .column:not(.wide) .event.cut .title span {mask-image:linear-gradient(to right,#000 calc(100% - 12px),rgb(0 0 0/.25))}
+.pg-week .board .column:not(.wide) .event.cut .title span {mask-image:none}
 .pg-week .strayItem {display:grid;gap:8px;overflow-wrap:anywhere}
 
 .pg-week .categoryChoices {display:flex;gap:4px}

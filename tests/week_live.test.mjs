@@ -134,7 +134,6 @@ test('周计划接真数据',async t=>{
      assert.deepEqual(await ev('__errs'),[],size.join());
      assert.equal(await count('.pg-week .live,.pg-week .finish'),1,size.join());
      assert.equal(await ev('document.documentElement.scrollWidth<=innerWidth&&document.querySelector(".pg-week").getBoundingClientRect().bottom<=innerHeight+1'),true,size.join());
-     assert.equal((await text()).includes('…'),false);
      // 露出来的字都在自己的块里
      assert.deepEqual(await ev(`[...document.querySelectorAll('.pg-week .event')].flatMap(e=>{const b=e.getBoundingClientRect();return [...e.querySelectorAll('.title span,.time,.until,.countdown,.shortTime')].filter(n=>n.offsetWidth&&n.checkVisibility()).filter(n=>{const c=n.getBoundingClientRect();return c.bottom>b.bottom+1.5||c.top<b.top-1.5||c.right>b.right+1.5}).map(n=>e.getAttribute('aria-label')+' / '+n.className+n.textContent)})`),[],size.join());
      // 页头几块不互相压
@@ -370,7 +369,7 @@ test('周计划接真数据',async t=>{
    for(const s of [LONG,'写周报 09:00 – 10:00 已完成','正在做，整理照片','修自行车 16:00 – 17:00'])assert.ok(names.some(n=>n.includes(s)),s);
    assert.ok(names.some(n=>new RegExp('^今天 '+ +today.slice(8)+'，\\d 件未完成，周三 '+ +today.slice(5,7)+' 月').test(n)),'日头');
    // 看得见的标题（会删短）都在名字里，照着屏上的字说得出是哪一块
-   assert.deepEqual(await ev('[...document.querySelectorAll(".pg-week .event")].filter(e=>!e.querySelector(".sr").textContent.includes(e.querySelector(".title span").textContent)).map(e=>e.innerText)'),[]);
+   assert.deepEqual(await ev('[...document.querySelectorAll(".pg-week .event")].filter(e=>!e.querySelector(".sr").textContent.includes(e.querySelector(".title span").textContent.replace(/…$/,""))).map(e=>e.innerText)'),[]);
    assert.ok(nodes.some(n=>!n.ignored&&n.role?.value==='heading'&&n.name?.value==='周计划'));
    await ev(find('修自行车')+'.focus()');
    await key('Enter');await until('document.querySelector("dialog.pg-week[open]")');
@@ -1088,7 +1087,7 @@ test('周计划接真数据',async t=>{
    assert.equal(await text('dialog.pg-week .wks-err'),'时间没改成：日程刚被改过，请刷新后再试。');
  });
 
- await t.test('窄列的字离格子两边至少 2 像素，放不下的末尾淡出；宽列和手机不变',async()=>{
+ await t.test('窄列的字离格子两边至少 2 像素，截短时不淡出半个字；宽列和手机不变',async()=>{
    const chain=(h,...names)=>names.map((n,i)=>[h+':'+String(i*15).padStart(2,'0'),h+':'+String(i*15+15).padStart(2,'0'),n,'must']);
    const day=[...chain('08','把花盆擦干再摆好','练字一页','看书十页'),['10:00','10:30','回邮件','flex'],['12:00','13:30','把阳台收拾干净再浇花最后拍照存进相册里','flex'],['15:00','15:45','写周报','proj'],['15:00','16:00','整理照片','flex'],...chain('17','浇花','倒垃圾','收衣服')];
    plan({'-1':day,0:day,1:day},[[1,'10:00','回邮件']]);
@@ -1097,8 +1096,7 @@ test('周计划接真数据',async t=>{
      await go(size);
      const all=await ev(LOOK),narrow=all.filter(x=>!x.wide);
      assert.deepEqual(narrow.filter(x=>x.left<2||x.right<2),[],size.join()+' 顶到边');
-     assert.deepEqual(narrow.filter(x=>x.cut!==x.fade),[],size.join()+' 淡出和截短对不上');
-     assert.deepEqual(all.filter(x=>x.wide&&x.fade),[],size.join()+' 宽列和手机不淡出');
+     assert.deepEqual(all.filter(x=>x.fade),[],size.join()+' 不许淡出半个字');
      if(size[0]>820)assert.ok(narrow.some(x=>x.cut&&x.name==='把花盆擦干再摆好')&&narrow.some(x=>!x.cut),size.join()+' 两种都量到了');
    }
  });

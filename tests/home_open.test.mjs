@@ -78,7 +78,7 @@ const spy = (hour, more) => `(()=>{
   const f=window.fetch;window.fetch=(a,o)=>(o?.method==='POST'?f(a+'?post='+encodeURIComponent(o.body??'null'),{signal:o.signal}):f(a,o)).then(async r=>{await new Promise(k=>setTimeout(k,+r.headers.get('X-Lag')||0));__api.push([new URL(a.url||a,location.href).pathname,performance.now()]);return r});
   const C=${JSON.stringify(CARDS)},vis=e=>!!e&&e.checkVisibility({visibilityProperty:true})&&e.offsetHeight>0;let last='';
   const step=()=>{const H=document.querySelector('.hm');if(H){
-    const s={title:[],body:[],box:{}};
+    const s={title:[],body:[],box:{},bar:!!document.querySelector('.q-bar')};
     for(const [c,b] of Object.entries(C)){const x=H.querySelector(c);if(!x)continue;
       if(vis(x.querySelector('.k-card-h h2')||x))s.title.push(c);if([...x.querySelectorAll(b)].some(vis))s.body.push(c);s.box[c]=[x.offsetLeft,x.offsetTop,x.offsetWidth,x.offsetHeight]}
     const k=JSON.stringify(s);if(k!==last){last=k;__log.push({t:performance.now(),...s})}
@@ -151,6 +151,31 @@ for (const size of SIZES) test(`只有一个接口慢：别的卡先露、不等
     if (mine.some(c => see.includes(c) && !log[0].title.includes(c))) bad.push(`${p}：${mine} 连占位都没有`);
     if (log.at(-1).body.length !== see.length) bad.push(`${p}：${mine} 最后没画出来`);
     bad.push(...moved(log, mine).map(x => `${p}：${x}`), ...errs.map(x => `${p}：${x}`));
+  }
+  assert.deepEqual(bad, []);
+});
+
+// 学习卡里路线在课程上面：路线、考试那句先后晚到，读到、没写好、走完了、读不懂、读失败都占一样高，课程不动。每档屏高的行高、行距不一样，都要开一次
+const LONG = '一个很长的下一步标题用来验证单行省略 English Title', WRONG = '第 3 周的日期写错了，要写成年月日那样，还有第 5 周缺一门课的编号，第 6 周的顺序也反了';
+const ROUTES = { 读到: x => ({ ...x, next: { ...x.next, title: LONG } }), 没写好: x => ({ ...x, next: null, stuck: true }), 走完了: x => ({ ...x, next: null }), 读不懂: () => ({ error: WRONG }), 读失败: null };
+for (const bar of [false, true]) test(`学习路线、考试日期晚到，哪种结果都不推别的卡（1280～1912 宽，${bar ? '有' : '没有'}警报横条）`, { timeout: 120_000, skip: bar && !local.OWNER['/api/quant'] ? '公开版没有这条' : false }, async () => {
+  const bad = [];
+  for (const [size, states] of [[[1280, 720], Object.keys(ROUTES)], [[1366, 768], ['读到']], [[1440, 830], ['读到']], [[1440, 900], ['读不懂']], [[1440, 940], ['读失败']], [[1440, 941], ['读到', '读失败']], [[1912, 948], ['读到']]]) for (const name of states) {
+    reset();
+    const at = `${size.join('×')} ${name}`;
+    if (bar) api['/api/quant'] = { ...api['/api/quant'], alerts: [{ id: 'h', kind: 'dd', text: '编：状态超线' }] };
+    if (ROUTES[name]) api['/api/route'] = ROUTES[name](api['/api/route']); else broken = new Set(['/api/route']);
+    api['/api/review'] = api['/api/review'].map(x => ({ ...x, name: `${x.name}线性代数和概率统计`, days_left: 12 })); // 课名长，标题旁考试那句折成两行
+    slow = { '/api/route': 400, '/api/review': 800 };
+    await open(size);
+    await done();
+    const { log, errs } = await read(), from = bar ? log.findIndex(x => x.bar) : 0; // 横条自己把整页往下推，从它出来以后算
+    assert.ok(from >= 0, `${at}：横条没出来`);
+    bad.push(...moved(log.slice(from)).map(x => `${at}：${x}`), ...errs.filter(x => name !== '读失败' || !/学习路线没读到/.test(x)).map(x => `${at}：${x}`));
+    const ai = await ev("(e=>({over:e.scrollHeight-e.clientHeight,text:e.innerText,tip:e.querySelector('[title]')?.title}))(document.querySelector('.hm .ai'))");
+    if (ai.over > 0) bad.push(`${at}：路线的字超出它那块 ${ai.over}px`);
+    if (name === '读不懂' && !ai.tip?.includes(WRONG)) bad.push(`${at}：收掉的字悬停看不到全文`);
+    if (!{ 读到: /下一步：/, 没写好: /还没写好/, 走完了: /走完了/, 读不懂: /读不懂/, 读失败: /读不到/ }[name].test(ai.text)) bad.push(`${at}：写的是「${ai.text}」`);
   }
   assert.deepEqual(bad, []);
 });

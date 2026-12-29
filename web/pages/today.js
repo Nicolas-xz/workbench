@@ -353,13 +353,33 @@ export async function render(root, alive) {
       k.sparkline(st?.daily?.map(x => x.fautes)),
       s?.rate7 != null ? h('p', { class: 'k-note fr-rate' }, `每百词错 ${fmtNum(s.rate7)} 个`, d ? h('span', null, `，比上周${d < 0 ? '少' : '多'} ${fmtNum(Math.abs(d))}`) : null) : s ? null : h('p', { class: 'k-note' }, late('错误率')), go('去练', '#/french'));
   });
+  let nextFull = '';
+  const fitNext = () => {
+    const a = aiP.box.querySelector('.ro-n a'), vis = a?.querySelector('[aria-hidden]');
+    if (!a || !vis || !nextFull) return;
+    if (innerWidth < 1150 || !a.clientWidth) { vis.textContent = nextFull; return; }
+    vis.textContent = nextFull;
+    if (a.scrollWidth <= a.clientWidth + 1) return;
+    const all = [...nextFull];
+    let lo = 1, hi = all.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      vis.textContent = all.slice(0, mid).join('').trimEnd() + '…';
+      if (a.scrollWidth <= a.clientWidth + 1) lo = mid; else hi = mid - 1;
+    }
+    vis.textContent = all.slice(0, lo).join('').trimEnd() + '…';
+  };
+  const nextRO = new ResizeObserver(fitNext);
+  nextRO.observe(aiP.box);
   const drawAI = guard(line(aiP, '学习路线'), rt => {
     if (!rt) throw new Error('学习路线没读到');
-    if (rt.error) return aiP.put(h('p', { class: 'k-note', role: 'status' }, `学习路线读不懂：${rt.error}`));
-    const core = rt.weeks.filter(w => !w.optional), n = rt.next, w = rt.weeks.find(x => x.n === rt.week);
+    if (rt.error) { const say = `学习路线读不懂：${rt.error}`; return aiP.put(h('p', { class: 'k-note', role: 'status', title: say }, say)); }
+    const core = rt.weeks.filter(w => !w.optional), n = rt.next, w = rt.weeks.find(x => x.n === rt.week), nextText = n ? `下一步：${n.title}` : '';
+    nextFull = nextText;
     aiP.put(h('p', { class: 'ro-h' }, 'AI 路线', h('small', null, `${w ? `第 ${w.n} 周，` : ''}共 ${rt.weeks.at(-1).n} 周`)),
       k.cells({ done: core.filter(x => x.total && x.done >= x.total).length, total: core.length, label: 'AI 路线学完几周' }),
-      h('p', { class: 'k-note ro-n' }, n ? h('a', { href: noCode(n.href) }, `下一步：${n.title}`) : rt.stuck ? '后面的课还没写好' : '整条路线走完了'));
+      h('p', { class: 'k-note ro-n' }, n ? h('a', { href: noCode(n.href), title: nextText }, h('span', { class: 'sr' }, nextText), h('span', { 'aria-hidden': 'true' }, nextText)) : rt.stuck ? '后面的课还没写好' : '整条路线走完了'));
+    fitNext();
   });
   let courseList = [], shownCourses = '';
   const pickCourses = () => {
@@ -473,7 +493,7 @@ export async function render(root, alive) {
   every(() => { if (today && band) band.set(bandData()); }, 60000);
   const back = () => { if (!document.hidden) tick(); }; // 手机从后台回来先对一次钟，日期变了马上换天
   document.addEventListener('visibilitychange', back);
-  onLeave(() => { document.removeEventListener('visibilitychange', back); cancelAnimationFrame(dayRaf); dayRO.disconnect(); courseRO.disconnect(); barMO.disconnect(); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
+  onLeave(() => { document.removeEventListener('visibilitychange', back); cancelAnimationFrame(dayRaf); dayRO.disconnect(); courseRO.disconnect(); nextRO.disconnect(); barMO.disconnect(); k.hideTip(); document.querySelector('.k-sheet')?.close(); });
   await Promise.all(firsts.map(p => Promise.resolve(p).catch(err => console.error(err))));
   if (alive()) home.removeAttribute('aria-busy');
 }

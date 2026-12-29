@@ -54,6 +54,36 @@ function shortLabel(raw,title,name){
 }
 const compact=matchMedia('(max-width:820px)')
 
+// 收字：先切成不能拆的小段（带数字的连续串、A/B 这种连着的字母各算一段，别的一个字一段，表情不拆），只在段和段之间停
+const GRAPHEME=new Intl.Segmenter('zh',{granularity:'grapheme'})
+const chars=s=>[...GRAPHEME.segment(s)].map(x=>x.segment)
+const RUN=/((?:[\p{Script=Latin}\p{Nd}]\p{M}*)+(?:(?:[.,:\-/]|(?<=\p{Nd})：(?=\p{Nd}))(?:[\p{Script=Latin}\p{Nd}]\p{M}*)+)*)/u
+const pieces=s=>s.split(RUN).flatMap((x,i)=>i%2&&/[\p{Nd}.,:\-/]/u.test(x)?[x]:chars(x))
+const MARK=/^[，。、：；！？,.:;!?·—\-/\s…]$/
+// 留最长放得下的开头，标点、空格处优先；丢了字一定带「…」，露不出 least 个字就回 false，让外面换排法。
+// least 传 1 是最后一步：一段也放不下时才拆段
+export function trim(name,text,ok,least=2){
+ const put=s=>{name.textContent=s;return ok()}
+ if(put(text))return true
+ for(const all of least>1?[pieces(text)]:[pieces(text),chars(text)]){
+   const heads=[],stops=[]
+   for(let i=1;i<all.length;i++){
+     let n=i
+     while(n>1&&MARK.test(all[n-1]))n--
+     const s=all.slice(0,n).join('')+'…'
+     if(s===heads.at(-1)||chars(s).length<=least)continue
+     heads.push(s)
+     if(MARK.test(all[n]))stops.unshift(s)
+   }
+   if(stops.some(put))return true
+   if(!heads.length||!put(heads[0]))continue
+   let low=0,high=heads.length-1
+   while(low<high){const mid=low+high+1>>1;if(put(heads[mid]))low=mid;else high=mid-1}
+   return put(heads[low])
+ }
+ return false
+}
+
 // 可进公共：重叠日程分栏。low：一块最矮也要占的分钟数，再短的事按这么长算重叠，字才不会被后一件盖住
 function lanes(list,low){
  const stop=x=>Math.max(x.end,x.start+low)
@@ -948,19 +978,6 @@ export async function render(host,alive,query=new URLSearchParams()){
    requestAnimationFrame(fit)
    document.fonts.ready.then(fit)
  }
- // 找最长能放下的开头，至少留 least 个字（本来就短的留全）；放不下就回 false
- function trim(name,text,ok,least=2){
-   const all=[...text],put=n=>{name.textContent=all.slice(0,n).join('').trimEnd()}
-   put(all.length)
-   if(ok())return true
-   let low=least,high=all.length-1
-   if(high<low)return false
-   put(low)
-   if(!ok())return false
-   while(low<high){const mid=low+high+1>>1;put(mid);if(ok())low=mid;else high=mid-1}
-   put(low)
-   return true
- }
  // 一块最矮 18px，刚好一行字；下面空着就撑到 28px，好点也好认
  const LOW=18,EASY=28
  function spread(track){
@@ -1024,15 +1041,17 @@ export async function render(host,alive,query=new URLSearchParams()){
      const room=node.clientHeight,width=node.clientWidth,full=node.item.short
      if(!room)continue
      const mobile=!!node.closest('.phone'),text=node.querySelector('.eventText')
-     const fits=()=>text.scrollHeight<=room&&name.scrollWidth<=title.clientWidth+1
+     const fits=()=>text.scrollHeight<=room&&title.scrollWidth<=title.clientWidth+1
+     const squash=ok=>trim(name,full,ok)||trim(name,full,ok,1)
      name.textContent=full
      title.hidden=false
+     node.classList.remove('nightTightPad','stackNight','noNightTime')
      if(until){until.hidden=true;until.end??=until.textContent.slice(-5);node.classList.remove('beside')}
      node.classList.toggle('tight',room<40||width<74)
      node.classList.toggle('short',room<72||width<138||title.textContent.length>=32&&room<120)
      if(head){
        const whole=()=>fits()&&text.scrollWidth<=text.clientWidth+1
-       node.classList.remove('bare','narrow')
+       node.classList.remove('bare','narrow','snug')
        // 时间不折行：放不下先收「还有」，再放不下换成小字那份时间
        const left=node.querySelector('.remaining'),lead=left.querySelector('.lead')
        const spills=()=>left.checkVisibility()&&left.scrollWidth>left.clientWidth+1
@@ -1044,23 +1063,51 @@ export async function render(host,alive,query=new URLSearchParams()){
          if(text.scrollHeight>room-4)node.classList.add('short')
        }
        squeeze()
+       // 松的 2px 放不下先退回 0px，再放不下才收成 bare
+       if(!whole()&&node.matches('.upcoming.short')){node.classList.add('snug');squeeze()}
        // 小块放不下就只留标题；大块先让长标题少几个字
-       if(!whole()&&(width<138||room<34||!trim(name,full,whole,4))){node.classList.add('bare');trim(name,full,whole)}
+       if(!whole()&&(width<138||room<34||!trim(name,full,whole,4))){node.classList.add('bare');squash(whole)}
        continue
      }
      time.hidden=!mobile&&(room<43||width<51)
      time.querySelector('svg').style.display=room<62||width<74||mobile?'none':''
      if(!mobile&&(time.scrollWidth>time.clientWidth+1||text.scrollHeight>room))time.hidden=true
      if(!mobile&&text.scrollHeight>room)node.classList.add('tight')
-     // 放不下就留开头几个字，全名在悬停、读屏和详情里；两个字都放不下才空着
-     if(!trim(name,full,fits)&&!mobile&&text.scrollHeight>room)title.hidden=true
+     // 放不下就留开头几个字，全名在悬停、读屏和详情里
+     if(node.matches('.board .column:not(.wide) .night .event:not(.live)')){
+       // 窄列晚上小卡：并排、缩内边距、上下排，先看哪种放得下全名，再看哪种放得下短的；都不行才收时间，再来一遍。
+       // 收了时间还是连第一段都放不下，就只能拆段：时间白收了，先放回来试
+       const lay=put=>[[],['nightTightPad'],['nightTightPad','stackNight']].some(on=>{
+         node.classList.remove('nightTightPad','stackNight')
+         node.classList.add(...on)
+         return put()
+       })
+       const place=()=>lay(()=>{name.textContent=full;return fits()})||lay(()=>trim(name,full,fits))
+       const was=time.hidden,noTime=on=>{node.classList.toggle('noNightTime',on);time.hidden=on||was}
+       if(!place()){
+         noTime(true)
+         if(!place()){noTime(false);if(!trim(name,full,fits,1)){noTime(true);trim(name,full,fits,1)}}
+       }
+     }else if(!squash(fits)&&!mobile&&text.scrollHeight>room)title.hidden=true
      if(until){
        const kept=name.textContent,timeOff=time.hidden,clear=[...kept].length>=Math.min(4,[...full].length)
+       const stacked=node.matches('.board .column:not(.wide) .event')
+       const fitUntil=list=>list.some(([beside,word])=>{node.classList.toggle('beside',beside);until.textContent=word+' '+until.end;return text.scrollHeight<=room&&text.scrollWidth<=text.clientWidth&&until.scrollWidth<=until.clientWidth})
        until.hidden=false
-       // 先放标题下面，再试标题右边，再试短的；都放不下就让标题少几个字，但至少留四个，看得出是什么事；还不行就标题照旧、只剩虚线边
-       const put=()=>[[false,'续到'],[true,'续到'],[false,'到'],[true,'到']].some(([beside,word])=>{node.classList.toggle('beside',beside);until.textContent=word+' '+until.end;return text.scrollHeight<=room&&text.scrollWidth<=text.clientWidth&&until.scrollWidth<=until.clientWidth})
-       if(!put())time.hidden=true
-       if(!clear||!put()&&(mobile||title.hidden||!trim(name,kept,put,4)||!put())){name.textContent=kept;until.hidden=true;time.hidden=timeOff;node.classList.remove('beside')}
+       if(stacked){
+         // 窄列：先上下排，标题整词占一行、「续到」放第二行（先收掉重复的开始时间）；只有矮到放不下两行且并排不折标题时才并排
+         time.hidden=true
+         const oneLine=()=>{const rg=document.createRange();rg.selectNodeContents(name);return new Set([...rg.getClientRects()].filter(q=>q.width>1).map(q=>Math.round(q.top))).size<=1}
+         const putStack=()=>fitUntil([[false,'续到'],[false,'到']])
+         const putBeside=()=>[[true,'续到'],[true,'到']].some(([beside,word])=>{node.classList.toggle('beside',beside);until.textContent=word+' '+until.end;return text.scrollHeight<=room&&text.scrollWidth<=text.clientWidth&&until.scrollWidth<=until.clientWidth&&oneLine()})
+         const put=()=>putStack()||putBeside()
+         if(!clear||!put()&&(title.hidden||!trim(name,kept,putStack,4)&&!trim(name,kept,putBeside,4))){name.textContent=kept;until.hidden=true;time.hidden=timeOff;node.classList.remove('beside')}
+       }else{
+         // 宽列：先放标题下面，再试标题右边，再试短的；都放不下就让标题少几个字，但至少留四个
+         const put=()=>fitUntil([[false,'续到'],[true,'续到'],[false,'到'],[true,'到']])
+         if(!put())time.hidden=true
+         if(!clear||!put()&&(mobile||title.hidden||!trim(name,kept,put,4))){name.textContent=kept;until.hidden=true;time.hidden=timeOff;node.classList.remove('beside')}
+       }
      }
    }
    // 窄列里字截短了的，末尾淡出，看得出后面还有
