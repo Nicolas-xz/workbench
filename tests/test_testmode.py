@@ -258,6 +258,16 @@ def test_blocked_write_says_test_mode_not_obsidian(home, proxy):
     assert code2 == 404 and "测试模式" not in text2  # 不是拦下的，原来的话不变
 
 
+def test_kept_days_stay_inside_the_test_dir(home):
+    """留着的过去几天（kept_days.db）跟着 db_path 走：测试目录里照写，指到外面就拦下，也不报错。"""
+    code = ("from pathlib import Path\nfrom dataclasses import replace\nfrom workbench import schedule\nfrom workbench.config import load_config\n"
+            "cfg = load_config()\nschedule.keep(cfg)\nprint(Path('data/kept_days.db').exists())\n"
+            "schedule.keep(replace(cfg, db_path=Path('../outside/w.db').resolve()))\nprint('ok')")
+    r = run_py(home, code, WORKBENCH_TEST_DIR=str(home / "bench"))
+    assert r.stdout.split() == ["True", "ok"], r.stdout + r.stderr
+    assert [p.name for p in (home / "outside").iterdir()] == ["keep.txt"]
+
+
 def test_off_by_default(home):
     r = run_py(home, "import os, sys\nn = []\nreal = sys.addaudithook\nsys.addaudithook = lambda h: n.append(h)\n"
                      "import workbench\nfrom workbench import testmode\nfrom workbench.__main__ import port\n"

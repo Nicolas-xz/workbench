@@ -10,7 +10,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
-from workbench import bus, dayflow, french, gcal, i18n_content, log, memory, schedule_edit, vault_log
+from workbench import bus, dayflow, french, gcal, i18n_content, kept, log, memory, schedule, schedule_edit, vault_log
 from workbench.config import load_config
 from workbench.gym import body, plan, store
 from workbench.gym.rules import load_exercises
@@ -322,7 +322,8 @@ def _undo_path(cfg) -> Path:
 
 def record_change(cfg, day: str, pairs: list, note: str, reason: str | None, source: str,
                   descriptions: dict | None = None) -> dict | None:
-    """改完日程以后：记一笔 change（记录失败不影响改动），改的是今天就同步手机日历，返回同步结果（不是今天返回 None）。"""
+    """改完日程以后：文件里别的天也留一份（改到的那几天 edit 里已经存好；工作台没开时只有这里会存）；记一笔 change（记录失败不影响改动），改的是今天就同步手机日历，返回同步结果（不是今天返回 None）。"""
+    schedule.keep(cfg)
     first = next((r for pair in pairs for r in pair if r), None)
     try:
         with closing(log.connect(log.path_for(cfg))) as db:
@@ -357,8 +358,8 @@ def edit_schedule(op: str, day: str, start: str, title: str | None = None, end: 
     a = {k: v for k, v in locals().items() if v is not None}
     cfg = load_config()
     try:
-        out = schedule_edit.edit(cfg.schedule_json, a)
-    except (schedule_edit.Conflict, ValueError, KeyError, TypeError) as e:
+        out = schedule_edit.edit(cfg.schedule_json, a, kept_db=kept.path_for(cfg))
+    except (schedule_edit.Conflict, schedule_edit.Half, schedule_edit.KeptBusy, ValueError, KeyError, TypeError) as e:
         return {"error": str(e)}
     except OSError:
         return {"error": "日程文件暂时写不了，稍后再试"}
@@ -386,7 +387,7 @@ def replan_today(reason: str | None = None, push_start: str | None = None, push_
         return {"error": "推后要同时给 push_start、push_title 和 minutes（推后几分钟，整数）"}
     try:
         out = dayflow.replan(cfg.schedule_json, day=day, push=push, ops=ops, reason=reason, undo_path=_undo_path(cfg),
-                             words=cfg.day_words)
+                             words=cfg.day_words, kept_db=kept.path_for(cfg))
     except (schedule_edit.Conflict, ValueError, KeyError, TypeError) as e:
         return {"error": str(e)}
     except OSError:
@@ -401,7 +402,7 @@ def undo_replan() -> dict:
     """撤销最近一次 replan_today（今天又被改过就撤不了）。返回 note、calendar 或 error。"""
     cfg = load_config()
     try:
-        out = dayflow.undo(cfg.schedule_json, _undo_path(cfg))
+        out = dayflow.undo(cfg.schedule_json, _undo_path(cfg), kept_db=kept.path_for(cfg))
     except schedule_edit.Conflict as e:
         return {"error": str(e)}
     except OSError:

@@ -3,21 +3,47 @@
 第二天清晨的排程照着改两周日程表.html，再导出时就不会把用户的改动冲掉。"""
 import json
 import os
-import re
+import sqlite3
 import tempfile
 import threading
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
+from workbench import kept
+from workbench.kept import HM
+
 NOTES = "给日程助手的话.md"
 KINDS = {"class", "must", "proj", "flex", "life"}
-HM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 WD = "一二三四五六日"
 _LOCK = threading.Lock()  # 同一进程里 edit / dayflow 共用这一把锁，避免读改写互相覆盖
 
 
 class Conflict(Exception):
     pass
+
+
+class Half(Exception):
+    """新位置写上了、旧位置没删掉：再来一次会多一条。"""
+
+
+class KeptBusy(OSError):
+    """只有留着的那几天写不了，一个字都没写。"""
+
+
+@contextmanager
+def queue(kept_db: Path | None):
+    """改日程文件的都排这一队，从读之前到写完：_LOCK 管本进程，留存库的写锁管另一个进程。给出拿着锁的库；拿不到是 None，文件照旧能改。"""
+    with _LOCK:
+        try:
+            db = kept.connect(kept_db) if kept_db else None
+        except (sqlite3.Error, OSError):
+            db = None
+        try:
+            yield db
+        finally:
+            if db:
+                db.close()
 
 
 def _norm(s: str) -> str:
@@ -136,24 +162,59 @@ def apply(days: dict, op: dict) -> tuple[str, str, list | None, list | None]:
     return line, out_day, old, new
 
 
-def edit(schedule_json: Path, op: dict, today: date | None = None) -> dict:
+def edit(schedule_json: Path, op: dict, today: date | None = None, kept_db: Path | None = None) -> dict:
     """op = {"op": "move"|"update"|"add"|"delete", "day", ...}。
     move/update/delete 用 day + start + title 找到原来那一行（标题比较时压掉多余空白），找不到抛 Conflict。
+    kept_db：文件里已经没有的过去某天，改留着的那份（kept.py），不写回日程文件；没给就只认文件。
     返回改完后的那一天 {"rows", "note", "old", "new"}（没变化时只有 rows）。"""
     today = today or date.today()
     p = Path(schedule_json)
-    with _LOCK:
+    with queue(kept_db) as db:
         raw = p.read_bytes()
         data = json.loads(raw.decode("utf-8-sig"))
-        days = data["days"]
+        days, lent = data["days"], {}
+        past = {d for d in (op.get("day"), op.get("to_day")) if isinstance(d, str) and d not in days and kept.first(today) <= d < today.isoformat()}
+        busy = "过去那几天暂时改不了，这次什么都没动，稍后再试"
+        if past and kept_db:
+            if not db:
+                raise KeptBusy(busy)
+            try:
+                lent = {d: e for d in past if (e := kept.take(db, d))}
+            except sqlite3.Error as e:
+                raise KeptBusy(busy) from e
+            days.update(lent)
         line, out_day, old, new = apply(days, op)
+        rows = days[out_day]["rows"]
         if not line:
-            return {"rows": days[out_day]["rows"]}
-        if p.read_bytes() != raw:  # 读完以后文件又被改了（比如清晨的导出）：不硬写
-            raise Conflict("日程刚被改过，请刷新后再试")
-        _write_atomic(p, json.dumps(data, ensure_ascii=False, indent=1), raw.startswith(b"\xef\xbb\xbf"))
+            return {"rows": rows}
+
+        def same() -> None:
+            if p.read_bytes() != raw:  # 读完以后文件又被改了（比如清晨的导出）：不硬写
+                raise Conflict("日程刚被改过，请刷新后再试")
+        same()
+        here = {d: days[d] for d in (op["day"], out_day) if d not in lent}  # 要写回文件的那几天
+        done = half = False  # 新位置写上了没有；是不是还差删旧位置
         try:
-            _note(p, line, today)
-        except (OSError, ValueError):  # 日程已经写好了：备注写不进去不能报「写不了」，不然用户再点一次就多一行
-            pass
-        return {"rows": days[out_day]["rows"], "note": line, "old": old, "new": new}
+            if lent:
+                kept.put(db, {d: days.pop(d) for d in lent})
+            if out_day in lent:  # 挪进留着的那天：先存好再从文件里拿走，断在中间宁可多一行，不能丢
+                db.commit()
+                done, half = True, bool(here)
+                db.execute("BEGIN IMMEDIATE")  # 提交就放了锁：重新排队，再核一遍
+                same()
+            if here:
+                _write_atomic(p, json.dumps(data, ensure_ascii=False, indent=1), raw.startswith(b"\xef\xbb\xbf"))
+                done, half = True, out_day not in lent and bool(lent)
+            try:
+                _note(p, line, today)
+            except (OSError, ValueError):  # 日程已经写好了：备注写不进去不能报「写不了」，不然用户再点一次就多一行
+                pass
+            if db:
+                kept.put(db, here)  # 留着的那份当场跟上：回话之前就存好，文件马上被重写也不怕
+                db.commit()
+        except (sqlite3.Error, OSError, Conflict) as e:
+            if half:
+                raise Half("新位置已经写上，旧位置没删掉，现在两边各有一条。请刷新看看，把多的那条删掉，别再挪一次。") from e
+            if not done:
+                raise (KeptBusy(busy) if isinstance(e, sqlite3.Error) else e) from None
+        return {"rows": rows, "note": line, "old": old, "new": new}

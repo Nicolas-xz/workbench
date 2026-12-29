@@ -1,10 +1,12 @@
 import json
+import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal
 
+from workbench import kept
 from workbench.config import Config
-from workbench.schedule_edit import HM
+from workbench.kept import HM
 
 
 Row = tuple[str, str, str, str]  # 开始, 结束, 文字, 类型
@@ -22,6 +24,7 @@ class Day:
 
 
 _cache: dict = {}
+_saved: tuple | None = None  # 上次留存的是哪份内容、哪个库、哪一天
 
 
 def schedule_data(cfg: Config) -> tuple[dict | None, str | None]:
@@ -37,21 +40,56 @@ def schedule_data(cfg: Config) -> tuple[dict | None, str | None]:
             data = json.loads(p.read_text(encoding="utf-8-sig"))
             data["days"].get, datetime.fromisoformat(data["updated"])  # 结构不对也算坏
             problem = None
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except OSError as e:  # 别人正换上新文件的那一瞬间打不开：不缓存，下次再读，不然到下次重写前一直当它坏了
+            return None, f"日程.json 读不出来（{type(e).__name__}: {e}），打开这个文件看看"
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
             data, problem = None, f"日程.json 读不出来（{type(e).__name__}: {e}），打开这个文件看看"
         _cache.update(key=key, data=data, problem=problem)
     return _cache["data"], _cache["problem"]
 
 
-def _from_schedule(cfg: Config, day: date) -> tuple[Day | None, datetime | None]:
-    data, _ = schedule_data(cfg)
-    entry = data["days"].get(day.isoformat()) if data else None
+def _rows(entry) -> list[Row] | None:
+    """日程.json 里一天的行；写坏了是 None。"""
     if not isinstance(entry, dict):
-        return None, None
+        return None
     try:
         # 开始时间不是 HH:MM 的行跳过：字符串比较会排错（"9:00" > "10:30"）、null 会让今天页 500、提醒整天停掉
-        rows = [(r[0], r[1], r[2], r[3]) for r in entry["rows"] if isinstance(r[0], str) and HM.fullmatch(r[0])]
+        return [(r[0], r[1], r[2], r[3]) for r in entry["rows"] if isinstance(r[0], str) and HM.fullmatch(r[0])]
     except (KeyError, TypeError, IndexError):
+        return None
+
+
+def keep(cfg: Config, today: date | None = None) -> None:
+    """文件变了就把里面每天留一份，没变马上返回；存不进去不抛，下次再存。以后的几天也留：工作台关着时过去的那天，靠最后看到的这份。"""
+    global _saved
+    today = today or date.today()
+    data, _ = schedule_data(cfg)
+    if not data or not data["days"]:  # 坏的、空的不算数，不碰留着的
+        return
+    if _saved and _saved[0] is data and _saved[1:] == (cfg.db_path, today):
+        return
+    back = today < datetime.fromisoformat(data["updated"]).date()  # 电脑日期被往回调了：分不清哪天是删了的，这次只存不删
+    try:
+        # 等锁的工夫文件可能又变了、那几天可能刚被改过：拿到锁再核一遍，变了就下次重读
+        done = kept.save(kept.path_for(cfg), data["days"], None if back else data["days"], today, lambda: schedule_data(cfg)[0] is data, kept.QUICK)
+    except (sqlite3.Error, OSError) as e:
+        kept.complain("存", "安排没留存上，下次再存：%s", e)
+        return
+    kept.fine("存")
+    if done:
+        _saved = (data, cfg.db_path, today)
+
+
+def _from_schedule(cfg: Config, day: date) -> tuple[Day | None, datetime | None]:
+    data, _ = schedule_data(cfg)
+    if not data:
+        return None, None
+    key = day.isoformat()
+    # 文件里有就以文件为准；没有的，过去的用留着的那份，今天和以后就是没排
+    past = key not in data["days"] and kept.first(date.today()) <= key < date.today().isoformat()
+    entry = kept.read(kept.path_for(cfg), key) if past else data["days"].get(key)
+    rows = _rows(entry)
+    if rows is None:
         return None, None
     return Day(day, entry.get("head", ""), entry.get("note", ""), rows, "schedule"), datetime.fromisoformat(data["updated"])
 

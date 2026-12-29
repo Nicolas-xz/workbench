@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 import threading
 
-from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, schedule, testmode, vault_log, version
+from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, kept, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, schedule, testmode, vault_log, version
 from workbench.config import load_config
 from workbench.gym import body, coach, plan, store
 from workbench.gym.rules import MUSCLES, REGIONS, load_exercises
@@ -287,7 +287,8 @@ class DoneBody(Spot):
 
 def _left(cfg, places: list[Spot]) -> tuple[list[tuple], list[tuple]]:
     """（这件事真的已经离开的位置，说不准的位置）。如今放着安排的那个位置，勾是那件的，不动，两边都不算。
-    日程里没有那一天就说不准，也不动：只在撤勾时放过它，回头补勾又会把撤掉的搬回来。"""
+    文件里没有、也没留着的那一天说不准，也不动：只在撤勾时放过它，回头补勾又会把撤掉的搬回来。
+    留着的那天（kept.py）看得出那件还在不在，和文件里的天一样办；撤勾、补勾走的是同一道查，不会一个动一个不动。"""
     out, unsure = [], []
     for o in places:
         day, _ = schedule.load_day(cfg, o.day)
@@ -325,11 +326,15 @@ def _bg(fn) -> None:
 def api_schedule_edit(op: dict):
     cfg = load_config()
     try:
-        out = schedule_edit.edit(cfg.schedule_json, op)
+        out = schedule_edit.edit(cfg.schedule_json, op, kept_db=kept.path_for(cfg))
     except schedule_edit.Conflict as e:
         raise HTTPException(409, str(e))
     except (ValueError, KeyError, TypeError) as e:
         raise HTTPException(400, str(e))
+    except schedule_edit.Half as e:
+        raise HTTPException(424, str(e))  # 不用 5xx：页面碰上 5xx 会重读，看到新位置有了就说「已保存」
+    except schedule_edit.KeptBusy as e:
+        raise HTTPException(503, str(e))
     except OSError:
         raise HTTPException(503, "日程文件暂时写不了，稍后再试")
     events.publish("schedule")

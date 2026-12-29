@@ -5,7 +5,7 @@ import json
 from datetime import date
 from pathlib import Path
 
-from workbench.schedule_edit import Conflict, _LOCK, _norm, _note, _write_atomic, apply
+from workbench.schedule_edit import Conflict, _norm, _note, _write_atomic, apply, queue
 
 # 日程.json 的类型分不出通勤、吃饭、自由时间，只能看标题；标题里写线路号之类的词，在 config 的 day_words 里写，接在这些默认词后面
 WORDS = {
@@ -133,14 +133,15 @@ def _say(old, new) -> str:
 
 
 def replan(schedule_json: Path, *, day: str, push: dict | None = None, ops: list[dict] | None = None,
-           reason: str | None = None, undo_path: Path, today: date | None = None, words: dict | None = None) -> dict:
+           reason: str | None = None, undo_path: Path, today: date | None = None, words: dict | None = None,
+           kept_db: Path | None = None) -> dict:
     """push = {"start", "title", "minutes"}：从那一行起推后；ops = schedule_edit.apply 认的 op 列表（只能动 day 这天）。
     二者给且只给一个。返回 {"rows", "pairs": [(改前, 改后)], "overflow": [今天放不下的], "note"}。"""
     if (push is None) == (ops is None):
         raise ValueError("推后和改几件给且只给一个")
     today = today or date.today()
     p = Path(schedule_json)
-    with _LOCK:
+    with queue(kept_db):
         raw, data = _load(p)
         days = data["days"]
         if day not in days:
@@ -172,11 +173,11 @@ def replan(schedule_json: Path, *, day: str, push: dict | None = None, ops: list
         return {"rows": days[day]["rows"], "pairs": pairs, "overflow": over, "note": note}
 
 
-def undo(schedule_json: Path, undo_path: Path, today: date | None = None) -> dict:
+def undo(schedule_json: Path, undo_path: Path, today: date | None = None, kept_db: Path | None = None) -> dict:
     """撤销最近一次 replan：今天的行还和那次改完时一样才恢复，否则抛 Conflict（不覆盖新的改动）。"""
     u = Path(undo_path)
     p = Path(schedule_json)
-    with _LOCK:
+    with queue(kept_db):
         if not u.exists():
             raise Conflict("没有可以撤销的重排")
         last = json.loads(u.read_text(encoding="utf-8"))

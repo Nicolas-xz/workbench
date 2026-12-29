@@ -244,7 +244,7 @@ async function send(url,body){
  const r=await postJson(url,body).catch(()=>null)
  if(r?.ok)return r.json().catch(()=>null)
  const why=(await r?.json().catch(()=>null))?.detail // 填的数不合格时后端回的是一张单子，不是一句话
- throw Object.assign(Error(why&&typeof why==='string'?why.replace(/。$/,'')+(r.status===409?'。':''):r?'工作台没写成':'没收到回复'),{code:r?.status||0})
+ throw Object.assign(Error(why&&typeof why==='string'?why.replace(/。$/,'')+(r.status===409||r.status===424?'。':''):r?'工作台没写成':'没收到回复'),{code:r?.status||0})
 }
 const surely=e=>e.code>=400&&e.code<500
 const isRecord=(r,k)=>r.kind==='done'&&r.day===k.day&&(r.start||'')===(k.start||'')&&norm(r.title)===norm(k.title)
@@ -263,7 +263,7 @@ export async function render(host,alive,query=new URLSearchParams()){
  let today=ymd(new Date()),now=0,serial=0,writing=false,lastRead='',pending=false,seen=''
  let base=monday(today),sel=0 // 显示的那一周从哪个周一起、看的是第几天
  let all=[],days=[],choices=[],items=[],late=[],active,closing,left=0,dialog,abortDrag,noticeTimer
- let busy,owed // 正在存的是哪个弹层开的；等眼前弹层关掉再说的话
+ let busy,owed,half // 正在存的是哪个弹层开的；等眼前弹层关掉再说的话；只写成一半的那次挪动
  let loose=readLoose(),stored=true,carrying=null // 没跟上的完成记录；本机存不进去时只记在这一页；正在补的那一趟
  let topNode=el(''),bodyNode=el('')
  root.append(topNode,bodyNode,notice)
@@ -471,7 +471,10 @@ export async function render(host,alive,query=new URLSearchParams()){
  // 写日程的一步。want 是写成以后该多出来的那一行（删除没有）。没回音时重读那天，比写之前多一条就是写成了
  async function put(s,op,want){
    const had=want?hits(week.days,want):0,landed=days=>want?hits(days,want)>had:!hits(days,op)
+   // 新的那条已经在了、或者还没读到最新的：同一件再挪就会多一条，不发
+   if(want&&half&&sameKey(half.op,op)&&(half.week===week||hits(week.days,half.want)))throw half.e
    try{await send('/api/schedule/edit',op)}catch(e){
+     if(e.code===424){half={op,want,week,e};const w=await load(WEEK);if(Array.isArray(w?.days))week=w;else dialog?.querySelector('[id$=Save]')?.toggleAttribute('disabled',true)}
      if(surely(e)&&e.code!==409)throw e
      const fresh=(await load(WEEK))?.days
      if(!Array.isArray(fresh)){s.unsure={landed,want};throw Object.assign(e,{blind:true})}

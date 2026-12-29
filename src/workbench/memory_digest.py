@@ -1582,7 +1582,7 @@ def _plan(cfg, day: date) -> str:
     按名字对：打勾以后再拖动，勾上记的还是原来的时间。"""
     rows = _plan_rows(cfg, day)
     if rows is None:
-        # shortcut: 日程.json 每天清晨只留今天以后，整理要赶在清晨排程之前跑；以后要补算就得每天存一份快照
+        # 日程.json 每天清晨只留今天以后；工作台自己留着最近 14 天（kept.py），更早的、没见过的才到这里
         return "（日程.json 里已经没有这一天，对照不了）" if Path(cfg.schedule_json).exists() else NONE
     done = _done(cfg, day)
     ticked, out = {t for t, _ in done}, []

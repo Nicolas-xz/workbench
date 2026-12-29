@@ -5,7 +5,7 @@ import logging
 import signal
 from pathlib import Path
 
-from workbench import radar, route, version
+from workbench import kept, radar, route, schedule, version
 
 log = logging.getLogger("uvicorn.error")
 
@@ -33,8 +33,9 @@ def web_version(web: Path = WEB) -> str:
 
 
 def snapshot(cfg) -> dict[str, tuple]:
+    schedule.keep(cfg)  # 文件一变就留一份，不等有人开页面；放在前面，留存引起的变化并进同一次
     return {
-        "schedule": _sig([cfg.schedule_json]),
+        "schedule": _sig([cfg.schedule_json, kept.path_for(cfg)]),  # 改留着的那天只动后一个
         "review": _sig(Path(cfg.courses_dir).glob("*/复习进度.md")),
         "gym": _sig([cfg.db_path]),
         "map": _sig([cfg.map_progress_json, route.path(cfg)]),  # 学习路线.md 改了也要刷新

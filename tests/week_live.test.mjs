@@ -1087,6 +1087,59 @@ test('周计划接真数据',async t=>{
    assert.equal(await text('dialog.pg-week .wks-err'),'时间没改成：日程刚被改过，请刷新后再试。');
  });
 
+ const HALF='新位置已经写上，旧位置没删掉。把多的那条删掉，别再挪一次。';
+ // 后端回 424：新位置那条已经写上了，旧的还在
+ const halfway=async(a='15:30',b='16:30')=>{
+   await ev(`(()=>{const f=fetch;__n=0;fetch=async(a,o)=>{if(o?.method!=='POST'||!String(a.url||a).includes(${J(EDIT)}))return f(a,o);__n++;return new Response(JSON.stringify({detail:${J(HALF)}}),{status:424})}})()`);
+   days.find(d=>d.date===today).rows.push([a,b,'修自行车','flex']);
+ };
+ const errText='document.querySelector("dialog.pg-week .wks-err")?.textContent';
+
+ await t.test('424 只写成一半：不说已保存、不叫人重试；重读得慢，一放开就再点也只发一次',async()=>{
+   plan({0:DAY});
+   await go();
+   await tap('修自行车');await set('wksEdTime','15:30');
+   await halfway();r.slow['/api/week']=1500;
+   await click('#wksEdSave');
+   await until(errText);
+   assert.equal(await ev(errText),'时间没改成：'+HALF);
+   assert.equal(await text('.pg-week .notice'),'');
+   await idle();await click('#wksEdSave');
+   await until('/已经有一件同名的/.test('+errText+')');
+   assert.equal(await ev('__n'),1);
+ });
+
+ await t.test('424 以后连重读也失败：保存键锁住、那句话留着、弹层照样能关；换哪个按钮再挪都只发一次',async()=>{
+   plan({0:DAY});
+   await go();
+   await tap('修自行车');await set('wksEdTime','15:30');
+   await halfway();r.broken.add('/api/week');
+   await click('#wksEdSave');
+   await until(errText);await idle();await rest();
+   assert.equal(await ev('document.querySelector("#wksEdSave").disabled'),true);
+   await click('#wksEdSave');await rest();
+   assert.equal(await ev(errText),'时间没改成：'+HALF);
+   await click('dialog.pg-week .tomorrow');await idle();await rest();
+   assert.equal(await ev(errText),'时间没改成：'+HALF);
+   await shut();
+   await tap('修自行车');await set('wksEdTime','15:30');await click('#wksEdSave');
+   await until(errText);
+   assert.equal(await ev(errText),'时间没改成：'+HALF);
+   assert.equal(await ev('__n'),1);
+ });
+
+ await t.test('拖动只写成一半：弹出来的「重试」再点也只发一次',async()=>{
+   plan({0:DAY});
+   await go();
+   const m=await perMin();
+   await halfway('16:30','17:30');
+   await pull('修自行车',p=>[p.x,p.y+30*m]);
+   await until('document.querySelector("dialog.pg-week")');await rest();
+   assert.ok((await box()).includes(HALF));
+   await click('dialog.pg-week .action');await idle();await rest();
+   assert.equal(await ev('__n'),1);
+ });
+
  await t.test('窄列的字离格子两边至少 2 像素，截短时不淡出半个字；宽列和手机不变',async()=>{
    const chain=(h,...names)=>names.map((n,i)=>[h+':'+String(i*15).padStart(2,'0'),h+':'+String(i*15+15).padStart(2,'0'),n,'must']);
    const day=[...chain('08','把花盆擦干再摆好','练字一页','看书十页'),['10:00','10:30','回邮件','flex'],['12:00','13:30','把阳台收拾干净再浇花最后拍照存进相册里','flex'],['15:00','15:45','写周报','proj'],['15:00','16:00','整理照片','flex'],...chain('17','浇花','倒垃圾','收衣服')];
