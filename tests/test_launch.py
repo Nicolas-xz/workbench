@@ -34,7 +34,8 @@ def test_health_before_browser():
 
 
 @pytest.mark.parametrize("up", [False, True])
-def test_main_opens_browser_once_after_ready(monkeypatch, up):
+def test_main_opens_browser_once_after_ready(tmp_path, monkeypatch, up):
+    monkeypatch.chdir(tmp_path)
     calls = Mock()
     calls.ready.return_value = up
     child = calls.context.return_value.Process.return_value

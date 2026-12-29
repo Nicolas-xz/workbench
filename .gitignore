@@ -27,3 +27,5 @@ finetune/outputs/
 .impeccable/reference/
 /.venv-start/
 /.demo/
+/.workbench.lock
+/.workbench-run.json

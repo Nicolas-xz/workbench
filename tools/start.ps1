@@ -3,6 +3,7 @@
 )
 $ErrorActionPreference = 'Stop'
 $EXPLAINED_EXIT = 42
+$ALREADY_RUNNING_EXIT = 43
 
 function Exit-Explained([string]$Message) {
     Write-Host $Message
@@ -45,7 +46,13 @@ try {
     do { $choice = Read-Host '1 先看演示 / 2 用我自己的数据（输入 1 或 2 后按回车）' } until ($choice -in '1','2')
     $env:WORKBENCH_ZONE = [TimeZoneInfo]::Local.Id
     $env:WORKBENCH_DOCUMENTS = [Environment]::GetFolderPath('MyDocuments')
+    $env:WORKBENCH_LAUNCH_NOTICE = '1'
     & '.\.venv-start\Scripts\python.exe' -X utf8 tools\launch.py $choice
+    if ($LASTEXITCODE -eq $ALREADY_RUNNING_EXIT) {
+        Write-Host '按回车键关闭窗口…'
+        $null = Read-Host
+        exit 0
+    }
     if ($LASTEXITCODE -eq $EXPLAINED_EXIT) {
         exit $EXPLAINED_EXIT
     }

@@ -12,8 +12,73 @@ from pathlib import Path
 
 import pytest
 
+from tools import launch
+
 ROOT = Path(__file__).parents[1]
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="start.cmd / start.ps1 只在 Windows 上跑")
+
+FAKE_STARTER = """
+import os, pathlib, time
+def prepare(choice):
+    mark = os.environ.get("TEST_PREPARE_LOG")
+    if mark:
+        with open(mark, "a", encoding="utf-8") as fh:
+            fh.write(f"{choice}\\n")
+    gate = os.environ.get("TEST_PREPARE_GATE")
+    if gate:
+        pathlib.Path(gate + ".entered").write_text(choice, encoding="utf-8")
+        deadline = time.monotonic() + 20
+        while not pathlib.Path(gate + ".go").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    if os.environ.get("TEST_PREPARE_FAIL") == "1":
+        raise SystemExit("准备阶段模拟失败。")
+"""
+
+FAKE_UVICORN = """
+import http.server, json
+
+class Config:
+    def __init__(self, app, log_level="warning"):
+        self.app = app
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"status": "ok"}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+
+class Server:
+    def __init__(self, config):
+        self.config = config
+    def run(self, sockets):
+        sock = sockets[0]
+        sock.listen(5)
+        srv = http.server.ThreadingHTTPServer(sock.getsockname(), _Handler, bind_and_activate=False)
+        srv.socket = sock
+        srv.server_address = sock.getsockname()
+        try:
+            srv.serve_forever(poll_interval=0.1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            srv.server_close()
+"""
+
+FAKE_SITECUSTOMIZE = """
+import os, webbrowser
+_log = os.environ.get("TEST_BROWSER_LOG")
+if _log:
+    def _record(url, *args, **kwargs):
+        with open(_log, "a", encoding="utf-8") as fh:
+            fh.write(url + "\\n")
+        return True
+    webbrowser.open = _record
+"""
 
 
 def _hidden_startup():
@@ -69,7 +134,7 @@ def _base_env(tmp_path: Path, *, with_uv: bool = True, with_powershell: bool = T
     return env
 
 
-def _copy_starter_files(dest: Path, *, with_lock: bool = True):
+def _copy_starter_files(dest: Path, *, with_lock: bool = True, with_fake_runtime: bool = False):
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / "start.cmd", dest / "start.cmd")
     tools_dir = dest / "tools"
@@ -86,6 +151,47 @@ def _copy_starter_files(dest: Path, *, with_lock: bool = True):
         env["UV_PYTHON"] = sys._base_executable
         r = subprocess.run(["uv", "lock", "--offline"], cwd=dest, env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+    if with_fake_runtime:
+        (tools_dir / "starter.py").write_text(FAKE_STARTER, encoding="utf-8")
+        (tools_dir / "uvicorn.py").write_text(FAKE_UVICORN, encoding="utf-8")
+        (tools_dir / "workbench").mkdir(exist_ok=True)
+        (tools_dir / "workbench" / "__init__.py").write_text("", encoding="utf-8")
+        (tools_dir / "workbench" / "api.py").write_text("app = object()\n", encoding="utf-8")
+        (tools_dir / "sitecustomize.py").write_text(FAKE_SITECUSTOMIZE, encoding="utf-8")
+
+
+def _listening_ports_in_range() -> list[int]:
+    busy = []
+    for port in range(8890, 8900):
+        with socket.socket() as s:
+            s.settimeout(0.15)
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                busy.append(port)
+    return busy
+
+
+def _wait_for_url(run_file: Path, proc: subprocess.Popen, timeout: float = 20.0) -> str:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        assert proc.poll() is None, f"进程提前退出({proc.returncode}): {_decode(proc.stdout.read() + proc.stderr.read())}"
+        if run_file.exists():
+            try:
+                data = json.loads(run_file.read_text(encoding="utf-8"))
+                if data.get("status") == "ready" and data.get("url"):
+                    return data["url"]
+            except (OSError, ValueError):
+                pass
+        time.sleep(0.1)
+    raise AssertionError(f"等待 {run_file} 写入就绪网址超时")
+
+
+def _launch_env(dest: Path, browser_log: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = _base_env(dest)
+    env["PYTHONPATH"] = str(dest / "tools")
+    env["TEST_BROWSER_LOG"] = str(browser_log)
+    if extra:
+        env.update(extra)
+    return env
 
 
 def _run_cmd(cwd: Path, env: dict[str, str], stdin_bytes: bytes = b"\r\n", page: int = 65001, timeout: int = 30):
@@ -302,5 +408,268 @@ def test_2_uv_install_ignores_stale_uv_install_dir_only_in_child(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ── 3. 双击两次别开两份 ───────────────────────────────────────────────────────
+
+
+def test_3_double_launch_same_folder_reopens_url_pauses_exits_0_and_recovers_after_kill(tmp_path):
+    """连着双击两次只起一个服务、两次看到同一网址、第二次停住等看清后退出 0；强关第一份后再开正常。"""
+    before_ports = set(_listening_ports_in_range())
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    browser_log = tmp_path / "opened.log"
+    env = _launch_env(tmp_path, browser_log)
+
+    pre = subprocess.run(["uv", "sync", "--no-dev", "--frozen"], cwd=tmp_path,
+                         env={**env, "UV_PROJECT_ENVIRONMENT": ".venv-start"}, capture_output=True)
+    assert pre.returncode == 0, pre.stderr
+
+    p1 = p2 = p3 = None
+    try:
+        p1 = subprocess.Popen(
+            ["cmd.exe", "/d", "/c", "chcp 65001 >nul && call .\\start.cmd"],
+            cwd=tmp_path, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=_hidden_startup(), creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        p1.stdin.write(b"1\r\n")
+        p1.stdin.flush()
+        url1 = _wait_for_url(tmp_path / ".workbench-run.json", p1)
+        ports_after_1 = set(_listening_ports_in_range()) - before_ports
+        assert len(ports_after_1) == 1
+
+        p2 = subprocess.Popen(
+            ["cmd.exe", "/d", "/c", "chcp 65001 >nul && call .\\start.cmd"],
+            cwd=tmp_path, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=_hidden_startup(), creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        p2.stdin.write(b"1\r\n")
+        p2.stdin.flush()
+
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            lines = browser_log.read_text(encoding="utf-8").splitlines() if browser_log.exists() else []
+            if len(lines) >= 2:
+                break
+            time.sleep(0.1)
+        lines = browser_log.read_text(encoding="utf-8").splitlines()
+        assert lines == [url1, url1], f"两次都应打开同一网址 {url1}，实际 {lines}"
+
+        ports_after_2 = set(_listening_ports_in_range()) - before_ports
+        assert ports_after_2 == ports_after_1
+
+        time.sleep(0.6)
+        assert p2.poll() is None, "第二次双击窗口应停留到能看清，不能立刻退出"
+
+        p2.stdin.write(b"\r\n")
+        p2.stdin.flush()
+        out2, err2 = p2.communicate(timeout=15)
+        text2 = _decode(out2 + err2)
+        assert p2.returncode == 0, text2
+        assert "工作台已经开着" in text2 and url1 in text2
+
+        _kill_tree(p1)
+        p1 = None
+        assert (tmp_path / ".workbench-run.json").exists(), "强关后旧网址文件仍在磁盘，应靠系统锁判断而非文件存在"
+
+        p3 = subprocess.Popen(
+            ["cmd.exe", "/d", "/c", "chcp 65001 >nul && call .\\start.cmd"],
+            cwd=tmp_path, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=_hidden_startup(), creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        p3.stdin.write(b"1\r\n")
+        p3.stdin.flush()
+        url3 = _wait_for_url(tmp_path / ".workbench-run.json", p3)
+        assert url3.startswith("http://127.0.0.1:889")
+    finally:
+        _kill_tree(p3)
+        _kill_tree(p2)
+        _kill_tree(p1)
+
+
+def test_3_second_waits_while_first_starting_then_opens_url(tmp_path):
+    """第一份还在 prepare 启动中、网址未写好时双击第二次：等它好再打开，且锁在 prepare 之前拿到（第二次绝不进 prepare）。"""
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    browser_log = tmp_path / "opened.log"
+    prepare_log = tmp_path / "prepare.log"
+    gate = tmp_path / "gate"
+    env1 = _launch_env(tmp_path, browser_log, {"TEST_PREPARE_LOG": str(prepare_log), "TEST_PREPARE_GATE": str(gate)})
+    env2 = _launch_env(tmp_path, browser_log, {"TEST_PREPARE_LOG": str(prepare_log)})
+
+    p1 = p2 = None
+    try:
+        p1 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env1, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        end = time.monotonic() + 15
+        while not (tmp_path / "gate.entered").exists() and time.monotonic() < end:
+            assert p1.poll() is None, _decode(p1.stdout.read() + p1.stderr.read())
+            time.sleep(0.05)
+        assert (tmp_path / "gate.entered").exists()
+
+        p2 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env2, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        time.sleep(0.8)
+        assert p2.poll() is None, "第一份还在启动，第二份应等待"
+        assert prepare_log.read_text(encoding="utf-8").splitlines() == ["1"], "第二份不应进入 prepare"
+
+        (tmp_path / "gate.go").touch()
+        out2, err2 = p2.communicate(timeout=20)
+        text2 = _decode(out2 + err2)
+        url1 = _wait_for_url(tmp_path / ".workbench-run.json", p1)
+        assert p2.returncode == 0, text2
+        assert "工作台已经开着" in text2 and url1 in text2
+        assert prepare_log.read_text(encoding="utf-8").splitlines() == ["1"]
+        assert browser_log.read_text(encoding="utf-8").splitlines() == [url1, url1]
+    finally:
+        _kill_tree(p2)
+        _kill_tree(p1)
+
+
+def test_3_second_reports_failure_and_does_not_start_another_when_first_fails(tmp_path):
+    """第一份启动失败时，正在等待的第二份说清楚结果，不另起一份。"""
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    browser_log = tmp_path / "opened.log"
+    prepare_log = tmp_path / "prepare.log"
+    gate = tmp_path / "gate"
+    env1 = _launch_env(tmp_path, browser_log, {
+        "TEST_PREPARE_LOG": str(prepare_log),
+        "TEST_PREPARE_GATE": str(gate),
+        "TEST_PREPARE_FAIL": "1",
+    })
+    env2 = _launch_env(tmp_path, browser_log, {"TEST_PREPARE_LOG": str(prepare_log)})
+
+    p1 = p2 = None
+    try:
+        p1 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env1, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        end = time.monotonic() + 15
+        while not (tmp_path / "gate.entered").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+
+        p2 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env2, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        time.sleep(0.6)
+        assert p2.poll() is None
+
+        (tmp_path / "gate.go").touch()
+        p1.wait(timeout=15)
+        out2, err2 = p2.communicate(timeout=15)
+        text2 = _decode(out2 + err2)
+        assert p2.returncode != 0, text2
+        assert "启动失败" in text2 or "已关闭" in text2
+        assert prepare_log.read_text(encoding="utf-8").splitlines() == ["1"], "第一份失败后第二份不能另起一份"
+        assert not browser_log.exists()
+    finally:
+        _kill_tree(p2)
+        _kill_tree(p1)
+
+
+def test_3_second_times_out_at_60s_default_without_starting_another(tmp_path, monkeypatch):
+    """默认最多等 60 秒；超时说清楚且不另起一份。"""
+    assert getattr(launch, "WAIT_TIMEOUT", None) == 60.0
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    gate = tmp_path / "gate"
+    prepare_log = tmp_path / "prepare.log"
+    env1 = _launch_env(tmp_path, tmp_path / "opened.log", {
+        "TEST_PREPARE_LOG": str(prepare_log),
+        "TEST_PREPARE_GATE": str(gate),
+    })
+    p1 = None
+    try:
+        p1 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env1, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        end = time.monotonic() + 15
+        while not (tmp_path / "gate.entered").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+
+        monkeypatch.chdir(tmp_path)
+        called_prepare = []
+        monkeypatch.setitem(sys.modules, "starter", type("S", (), {"prepare": staticmethod(lambda c: called_prepare.append(c))}))
+        with pytest.raises(SystemExit, match="等待超过"):
+            launch.main("1", wait_timeout=0.5)
+        assert not called_prepare, "超时后不应另起一份"
+    finally:
+        _kill_tree(p1)
+
+
+@pytest.mark.parametrize("running,wanted,running_word", [
+    ("1", "2", "演示"),
+    ("2", "1", "自己的数据"),
+])
+def test_3_mode_mismatch_refuses_wrong_url_and_explains(tmp_path, running, wanted, running_word):
+    """已开着演示选 2（或反过来）：不打开错的那份，说清现在开着哪一种、先关掉那个窗口再选，退出。"""
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    browser_log = tmp_path / "opened.log"
+    env = _launch_env(tmp_path, browser_log)
+    pre = subprocess.run(["uv", "sync", "--no-dev", "--frozen"], cwd=tmp_path,
+                         env={**env, "UV_PROJECT_ENVIRONMENT": ".venv-start"}, capture_output=True)
+    assert pre.returncode == 0, pre.stderr
+
+    p1 = None
+    try:
+        p1 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), running],
+            cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        url1 = _wait_for_url(tmp_path / ".workbench-run.json", p1)
+        assert browser_log.read_text(encoding="utf-8").splitlines() == [url1]
+
+        r2 = _run_cmd(tmp_path, env, stdin_bytes=f"{wanted}\r\n\r\n".encode("ascii"))
+        text2 = _decode(r2.stdout + r2.stderr)
+        assert r2.returncode != 0
+        assert running_word in text2 and "关掉" in text2
+        assert "If scripts are blocked" not in text2
+        assert "未能正常运行" not in text2
+        assert browser_log.read_text(encoding="utf-8").splitlines() == [url1]
+    finally:
+        _kill_tree(p1)
+
+
+def test_3_two_different_folders_run_independently(tmp_path):
+    """两个不同文件夹各解压一份，可以各开各的，互不拦住。"""
+    dir_a = tmp_path / "folder-a"
+    dir_b = tmp_path / "folder-b"
+    _copy_starter_files(dir_a, with_lock=True, with_fake_runtime=True)
+    _copy_starter_files(dir_b, with_lock=True, with_fake_runtime=True)
+    env_a = _launch_env(dir_a, dir_a / "opened.log")
+    env_b = _launch_env(dir_b, dir_b / "opened.log")
+
+    pa = pb = None
+    try:
+        pa = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(dir_a / "tools" / "launch.py"), "1"],
+            cwd=dir_a, env=env_a, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        url_a = _wait_for_url(dir_a / ".workbench-run.json", pa)
+        pb = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(dir_b / "tools" / "launch.py"), "1"],
+            cwd=dir_b, env=env_b, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        url_b = _wait_for_url(dir_b / ".workbench-run.json", pb)
+        assert url_a != url_b
+        assert url_a.startswith("http://127.0.0.1:889") and url_b.startswith("http://127.0.0.1:889")
+    finally:
+        _kill_tree(pb)
+        _kill_tree(pa)
+
+
+def test_3_lock_and_run_files_are_gitignored():
+    """锁文件和网址记录不进 git。"""
+    r = subprocess.run(
+        ["git", "check-ignore", ".workbench.lock", ".workbench-run.json"],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    ignored = set(r.stdout.splitlines())
+    assert ".workbench.lock" in ignored and ".workbench-run.json" in ignored
 
 
