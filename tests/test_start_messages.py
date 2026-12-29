@@ -364,15 +364,23 @@ def test_1_uv_sync_failure_does_not_blame_blocked(tmp_path):
     assert "ask your administrator" not in out
 
 
+def _patch_ps1_uv_url(ps1_path: Path, test_url: str) -> None:
+    text = ps1_path.read_text(encoding="utf-8-sig")
+    needle = "irm ''https://astral.sh/uv/install.ps1''"
+    assert needle in text, "start.ps1 应固定使用官网地址且命令正文固定不拼路径"
+    ps1_path.write_text(text.replace(needle, f"irm ''{test_url}''", 1), encoding="utf-8-sig")
+
+
 def test_1_uv_install_offline_and_script_failure_use_explained_code(tmp_path):
     """断网和假安装脚本失败时，start.ps1 报「uv 没装成」并用专门退出码（非 1），start.cmd 不说被管理员拦。"""
     _copy_starter_files(tmp_path, with_lock=True)
     srv, fail_url = _start_local_http(b"exit 1\n", status=200)
     try:
+        _patch_ps1_uv_url(tmp_path / "tools" / "start.ps1", fail_url)
         env = _base_env(tmp_path, with_uv=False)
         r_fail = subprocess.run(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-File", str(tmp_path / "tools" / "start.ps1"), "-UvInstallUrl", fail_url],
+             "-File", str(tmp_path / "tools" / "start.ps1")],
             cwd=tmp_path, env=env, input=b"Y\r\n", capture_output=True, timeout=30,
         )
         out_fail = _decode(r_fail.stdout + r_fail.stderr)
@@ -383,7 +391,7 @@ def test_1_uv_install_offline_and_script_failure_use_explained_code(tmp_path):
         srv.server_close()
         r_net = subprocess.run(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-File", str(tmp_path / "tools" / "start.ps1"), "-UvInstallUrl", fail_url],
+             "-File", str(tmp_path / "tools" / "start.ps1")],
             cwd=tmp_path, env=env, input=b"Y\r\n", capture_output=True, timeout=30,
         )
         out_net = _decode(r_net.stdout + r_net.stderr)
@@ -455,12 +463,18 @@ def test_1_launch_explained_error_does_not_add_generic_or_blocked_msg(tmp_path):
 # ── 2. 装 uv 时别被旧的 UV_INSTALL_DIR 带偏 ──────────────────────────────────
 
 
-def test_2_uv_install_ignores_stale_uv_install_dir_only_in_child(tmp_path):
-    """旧 UV_INSTALL_DIR 存在时：假安装脚本先看 UV_INSTALL_DIR，清掉后装到 Workbench\\uv，且不改父进程环境变量。"""
+@pytest.mark.parametrize("leaf", [
+    "中文路径",
+    "with space",
+    "it's-straight",
+    "本 地\u2019测试",
+])
+def test_2_uv_install_ignores_stale_uv_install_dir_only_in_child(tmp_path, leaf):
+    """安装目录经子进程环境变量传，支持直单引号、弯单引号、空格、中文路径；清掉旧 UV_INSTALL_DIR 且不改父进程环境。"""
     _copy_starter_files(tmp_path, with_lock=True)
     real_uv = shutil.which("uv")
     assert real_uv, "测试环境需要 uv"
-    local_dir = tmp_path / "本地 应用"
+    local_dir = tmp_path / leaf
     stale_dir = tmp_path / "old-uv-dir"
     env_dump = tmp_path / "parent-uv-install-dir.txt"
 
@@ -468,7 +482,7 @@ def test_2_uv_install_ignores_stale_uv_install_dir_only_in_child(tmp_path):
     fake_installer = (
         "$dest = if ($env:UV_INSTALL_DIR) { $env:UV_INSTALL_DIR } else { $env:UV_UNMANAGED_INSTALL }\n"
         "if (-not $dest) { exit 1 }\n"
-        "New-Item -ItemType Directory -Force -Path $dest | Out-Null\n"
+        "[System.IO.Directory]::CreateDirectory($dest) | Out-Null\n"
         f"Copy-Item -LiteralPath '{real_uv}' -Destination (Join-Path $dest 'uv.exe') -Force\n"
         "Write-Host 'everything''s installed!'\n"
     ).encode("utf-8")
@@ -483,12 +497,13 @@ def test_2_uv_install_ignores_stale_uv_install_dir_only_in_child(tmp_path):
 
     srv, install_url = _start_local_http(fake_installer)
     try:
+        _patch_ps1_uv_url(tmp_path / "tools" / "start.ps1", install_url)
         env = _base_env(tmp_path, with_uv=False)
         env["LOCALAPPDATA"] = str(local_dir)
         env["UV_INSTALL_DIR"] = str(stale_dir)
         res = subprocess.run(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-File", str(tmp_path / "tools" / "start.ps1"), "-UvInstallUrl", install_url],
+             "-File", str(tmp_path / "tools" / "start.ps1")],
             cwd=tmp_path, env=env, input=b"Y\r\n1\r\n", capture_output=True, timeout=60,
         )
         out = _decode(res.stdout + res.stderr)
@@ -497,6 +512,44 @@ def test_2_uv_install_ignores_stale_uv_install_dir_only_in_child(tmp_path):
         assert (local_dir / "Workbench" / "uv" / "uv.exe").is_file()
         assert not (stale_dir / "uv.exe").exists(), "不应装到旧的 UV_INSTALL_DIR"
         assert env_dump.read_text(encoding="utf-8") == str(stale_dir), "只能清子进程的 UV_INSTALL_DIR，不能改父进程环境"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_2_formal_entry_rejects_uv_install_url_param(tmp_path):
+    """正式入口去掉 -UvInstallUrl 参数，只认官网地址，传入该参数应被拒绝且不访问传入地址。"""
+    src = (ROOT / "tools" / "start.ps1").read_text(encoding="utf-8-sig")
+    assert "UvInstallUrl" not in src
+    _copy_starter_files(tmp_path, with_lock=True)
+    hits = []
+
+    class _H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+        def log_message(self, *args):
+            pass
+
+    srv = None
+    for port in range(8899, 8889, -1):
+        try:
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), _H)
+            break
+        except OSError:
+            continue
+    assert srv is not None
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        bad_url = f"http://127.0.0.1:{srv.server_address[1]}/evil.ps1"
+        res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-File", str(tmp_path / "tools" / "start.ps1"), "-UvInstallUrl", bad_url],
+            cwd=tmp_path, env=_base_env(tmp_path, with_uv=False), input=b"Y\r\n", capture_output=True, timeout=20,
+        )
+        assert res.returncode != 0
+        assert hits == []
     finally:
         srv.shutdown()
         srv.server_close()
