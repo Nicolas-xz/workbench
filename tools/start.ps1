@@ -37,7 +37,11 @@ try {
         }
     }
 
-    Write-Host '正在准备工作台，第一次需要联网下载，请稍等几分钟。'
+    if (Test-Path -LiteralPath '.\.venv-start' -PathType Container) {
+        Write-Host '正在启动工作台，请稍等。'
+    } else {
+        Write-Host '正在准备工作台，第一次需要联网下载，请稍等几分钟。'
+    }
     $env:UV_PROJECT_ENVIRONMENT = '.venv-start'
     & $uv sync --no-dev --frozen
     if ($LASTEXITCODE) {

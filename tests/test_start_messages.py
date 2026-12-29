@@ -673,3 +673,28 @@ def test_3_lock_and_run_files_are_gitignored():
     assert ".workbench.lock" in ignored and ".workbench-run.json" in ignored
 
 
+# ── 4. 已经装好的再开，别说「第一次需要联网下载」 ────────────────────────────
+
+
+def test_4_repeat_launch_message_checks_venv_start(tmp_path):
+    """没有 .venv-start 时说「第一次需要联网下载」；.venv-start 已在时说「正在启动工作台，请稍等。」。"""
+    _copy_starter_files(tmp_path, with_lock=True)
+    (tmp_path / "tools" / "launch.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    env = _base_env(tmp_path)
+
+    assert not (tmp_path / ".venv-start").exists()
+    r1 = _run_cmd(tmp_path, env, stdin_bytes=b"1\r\n")
+    out1 = _decode(r1.stdout + r1.stderr)
+    assert r1.returncode == 0, out1
+    assert "正在准备工作台，第一次需要联网下载，请稍等几分钟。" in out1
+    assert "正在启动工作台，请稍等。" not in out1
+    assert (tmp_path / ".venv-start").is_dir()
+
+    r2 = _run_cmd(tmp_path, env, stdin_bytes=b"1\r\n")
+    out2 = _decode(r2.stdout + r2.stderr)
+    assert r2.returncode == 0, out2
+    assert "正在启动工作台，请稍等。" in out2
+    assert "第一次需要联网下载" not in out2
+
+
+
