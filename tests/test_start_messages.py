@@ -415,17 +415,53 @@ def test_1_uv_install_offline_and_script_failure_use_explained_code(tmp_path):
         srv.server_close()
 
 
-def test_1_unexpected_ps1_exception_explains_in_chinese_without_blocked_msg(tmp_path):
-    """start.ps1 遇到没料到的异常时也要先用中文说清再以专门码退出，start.cmd 不说脚本被拦。"""
+def test_1_empty_localappdata_explains_clearly_in_chinese(tmp_path):
+    """LOCALAPPDATA 为空且未装 uv 时单独用中文说清原因和下一步，不直接甩英文参数报错。"""
     _copy_starter_files(tmp_path, with_lock=True)
     env = _base_env(tmp_path, with_uv=False)
     env["LOCALAPPDATA"] = ""
     res = _run_cmd(tmp_path, env)
     out = _decode(res.stdout + res.stderr)
     assert res.returncode == 1
-    assert "出错" in out
+    assert "LOCALAPPDATA" in out
+    assert "安装 uv" in out or "环境变量" in out
+    assert "Cannot bind argument" not in out
     assert "If scripts are blocked" not in out
     assert "ask your administrator" not in out
+
+
+def test_1_unexpected_ps1_exception_explains_in_chinese_without_blocked_msg(tmp_path):
+    """start.ps1 遇到没料到的异常时：先用中文说发生了什么、下一步怎么办，英文原文放最后一行，start.cmd 不说脚本被拦。"""
+    _copy_starter_files(tmp_path, with_lock=True)
+    ps1 = tmp_path / "tools" / "start.ps1"
+    orig = ps1.read_text(encoding="utf-8-sig")
+    needle = "Set-Location -LiteralPath $root"
+    assert needle in orig
+    ps1.write_text(orig.replace(needle, needle + "\n    throw 'SimulatedEnglishBoom: disk glitch'", 1), encoding="utf-8-sig")
+
+    res = _run_cmd(tmp_path, _base_env(tmp_path))
+    out = _decode(res.stdout + res.stderr)
+    assert res.returncode == 1
+    assert "If scripts are blocked" not in out
+    assert "ask your administrator" not in out
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip() and "Press any key" not in ln and "请按任意键" not in ln]
+    assert len(lines) >= 2, out
+    assert ("出错" in lines[0] or "错误" in lines[0]) and ("重新双击" in lines[0] or "重试" in lines[0])
+    assert "SimulatedEnglishBoom" not in lines[0]
+    assert lines[-1] == "SimulatedEnglishBoom: disk glitch"
+
+
+def test_d_readmes_match_startup_and_recovery_behavior():
+    """README.zh.md 和 README.md 第 9 行及排错表与当前启动、接手、自动重建行为一致。"""
+    zh_lines = (ROOT / "README.zh.md").read_text(encoding="utf-8").splitlines()
+    en_lines = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    assert "如果电脑上没有 uv，会询问" in zh_lines[8]
+    assert "第一次会询问" not in zh_lines[8]
+    assert "If uv is not installed" in en_lines[8]
+    zh_text = "\n".join(zh_lines)
+    en_text = "\n".join(en_lines)
+    assert "自动重新准备" in zh_text and "接手" in zh_text
+    assert "rebuilt automatically" in en_text and "takes over" in en_text
 
 
 def test_1_cmd_blames_blocked_only_when_ps1_never_ran(tmp_path):

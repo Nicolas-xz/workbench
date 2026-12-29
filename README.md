@@ -6,7 +6,7 @@
 
 1. On the repository page, click the green **Code** button and choose **Download ZIP**.
 2. Right-click the ZIP in Downloads, select **Extract All**, then open the extracted folder containing start.cmd. Extract to a short path such as `D:\workbench`: setup fails if the full path gets too long.
-3. Double-click **start.cmd** (Windows Command Script if extensions are hidden). If asked, type **Y** and press Enter to install uv from its official site, or **N** to cancel. Stay online for a few minutes while uv prepares Python and the runtime. Enter **1** for the demo.
+3. Double-click **start.cmd** (Windows Command Script if extensions are hidden). If uv is not installed on your computer, it asks whether to install uv from its official site—type **Y** and press Enter to accept, or **N** to cancel. Stay online for a few minutes while uv prepares Python and the runtime. Enter **1** for the demo.
 
 The browser opens a Chinese dashboard marked **这是演示数据**. Try checking off a task or exploring the weekly planner, exams, workouts, learning route, French exercises and radar. Each day gets a separate folder in `.demo/`. Reopening on the same day keeps edits. The demo blocks external services.
 
@@ -16,10 +16,10 @@ The browser opens a Chinese dashboard marked **这是演示数据**. Try checkin
 |---|---|
 | Missing files or window disappears | Extract the whole ZIP before launching. |
 | Company policy blocks scripts | Ask your administrator to allow the script or use a computer that permits PowerShell. |
-| Download or setup failed | Check connectivity, free space and write permissions, then retry. |
+| Download or setup failed | Check connectivity, free space and write permissions, then retry; an incomplete environment is rebuilt automatically on the next launch. |
 | uv installation failed | Follow the [official instructions](https://docs.astral.sh/uv/getting-started/installation/) and reopen the launcher. |
 | All ports busy | Close your previous launcher windows and retry. The launcher tries 8890–8899 and leaves existing processes alone. |
-| Already running notice | One instance runs per folder: choosing the same mode reopens the existing URL; to switch between demo and your own data, close the previous launcher window first. |
+| Already running notice | One instance runs per folder: choosing the same mode reopens the existing URL; if the previous window is still preparing or starting, the new window waits and takes over if the first fails or closes; to switch between demo and your own data, close the previous launcher window first. |
 
 If the browser stays closed, copy the local URL printed in the launcher.
 

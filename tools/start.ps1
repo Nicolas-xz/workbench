@@ -67,8 +67,11 @@ try {
     }
 
     $uv = (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-    $bin = Join-Path $env:LOCALAPPDATA 'Workbench\uv'
     if (!$uv) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            Exit-Explained '启动过程出错：电脑没有设置 LOCALAPPDATA 环境变量，找不到存放 uv 的位置。请先按 https://docs.astral.sh/uv/ 手动安装 uv，或在系统环境变量中设置 LOCALAPPDATA 后再双击 start.cmd。'
+        }
+        $bin = Join-Path $env:LOCALAPPDATA 'Workbench\uv'
         $uv = Join-Path $bin 'uv.exe'
         if (!(Test-Path -LiteralPath $uv)) {
             Write-Host '工作台需要 uv 来准备 Python 和运行文件。将从官网 https://astral.sh/uv/install.ps1 下载，只装给当前用户，不需要管理员权限。'
@@ -251,10 +254,9 @@ try {
     }
 } catch {
     $detail = $_.Exception.Message
+    Write-Host '启动过程遇到未预料的错误。请确认文件已全部解压、文件夹可写且没有被杀毒软件拦截后重新双击 start.cmd；如果仍失败，请把下面这行信息截图或复制出来排查。'
     if ($detail) {
-        Write-Host "启动过程出错：$detail"
-    } else {
-        Write-Host '启动过程出错。请确认文件已全部解压且文件夹可写后重试。'
+        Write-Host $detail
     }
     exit $EXPLAINED_EXIT
 } finally {
