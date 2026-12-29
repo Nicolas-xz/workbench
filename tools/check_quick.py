@@ -8,7 +8,6 @@
 
 退出码：0 跑了的全过；1 至少一步没过（含超时）；64 参数不对，没查；75 排队等到上限也没轮到，没查，不算过也不算没过（见 tools/check_slot.py）。
 """
-import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import glob
 import os
@@ -34,15 +33,9 @@ for (const f of process.argv.slice(1)) {
 }"""
 
 
-def _git_lines(root: str, *args: str) -> list[str]:
-    r = check._git(root, "-c", "core.quotePath=false", *args)
-    r.check_returncode()  # git 用不了就直接报错退出，不能当成「没有改动」
-    return r.stdout.splitlines()
-
-
 def syntax_steps(root: str) -> list[tuple[str, list[str]]]:
     def files(*patterns):
-        listed = _git_lines(root, "ls-files", "-co", "--exclude-standard", "--", *patterns)
+        listed = check._git_lines(root, "ls-files", "-co", "--exclude-standard", "--", *patterns)
         return [f for f in listed if os.path.exists(os.path.join(root, f))]
 
     return [
@@ -51,41 +44,22 @@ def syntax_steps(root: str) -> list[tuple[str, list[str]]]:
     ]
 
 
-def changed_files(root: str) -> tuple[set[str], str]:
-    """没提交的改动，加上相对基线已提交的（基线和完整检查用同一个）。第二个值是看不全的原因。"""
-    changed = {*_git_lines(root, "diff", "--name-only", "HEAD"), *_git_lines(root, "ls-files", "-o", "--exclude-standard")}
-    base, _, reason = check._git_base_ref(root)
-    if base:  # 三个点：基线那边别人新加的提交不算这次的改动
-        changed |= {*_git_lines(root, "diff", "--name-only", f"{base}...HEAD")}
-    return changed, reason
-
-
-def _imports(text: str) -> set[str]:
-    try:
-        nodes = list(ast.walk(ast.parse(text)))
-    except SyntaxError:
-        return set()  # 语法那一步会报
-    names = [a.name for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names]
-    names += [n.module or "" for n in nodes if isinstance(n, ast.ImportFrom)]
-    return {part for name in names for part in name.split(".")}
-
-
 def match_tests(root: str, changed: set[str]) -> tuple[set[str], list[str]]:
     """(牵涉到的测试文件, 没认出对应测试的改动)。
     shortcut: 只认测试自己、同名（x.py 对 test_x*.py）、测试里写了的文件名、直接 import 的模块；隔一层的牵涉看不出来，漏多了再换成按覆盖率对应。"""
     tests = {}
     for f in glob.glob("tests/**/*", root_dir=root, recursive=True):
         if re.search(r"(^|[\\/])test_[^\\/]*\.py$|\.test\.mjs$", f):
-            with open(os.path.join(root, f), encoding="utf-8") as fh:
+            with open(os.path.join(root, f), encoding="utf-8-sig") as fh:
                 text = fh.read()
-            tests[f.replace("\\", "/")] = (text, _imports(text) if f.endswith(".py") else set())
-    hit, unknown = set(), []
+            tests[f.replace("\\", "/")] = (text, check.py_imports(text) if f.endswith(".py") else set())
+    hit, unknown = {t for t, (_, imports) in tests.items() if imports is None}, []  # 读不懂的：都算牵涉到
     for path in sorted(changed):
         name = os.path.basename(path)
         stem, ext = os.path.splitext(name)
         word = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])")
         found = {t for t, (text, imports) in tests.items()
-                 if t == path or word.search(text) or (ext == ".py" and (stem in imports or t.startswith(f"tests/test_{stem}")))}
+                 if t == path or word.search(text) or (ext == ".py" and (stem in (imports or ()) or t.startswith(f"tests/test_{stem}")))}
         hit |= found
         if not found:
             unknown.append(path)
@@ -97,12 +71,12 @@ def run(root: str = check.ROOT, runner=check._run_cmd) -> int:
         print(text, flush=True)
 
     def read(f):
-        with open(os.path.join(root, f), encoding="utf-8") as fh:
+        with open(os.path.join(root, f), encoding="utf-8-sig") as fh:
             return fh.read()
 
     deadline = time.monotonic() + TIME_LIMIT
     env = {**os.environ, "PYTHONUTF8": "1"}
-    changed, unclear = changed_files(root)
+    changed, unclear = check.changed_files(root)
     hit, unknown = match_tests(root, changed)
     say(f"改动 {len(changed)} 个文件，牵涉到的测试：{'、'.join(sorted(hit)) or '无'}")
     if unclear:

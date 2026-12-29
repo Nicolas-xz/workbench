@@ -1,10 +1,13 @@
 // 无界面 Edge/Chrome 启动、CDP 连接、测试服地址校验与只读请求拦截的共用模块。
 // 供 tools/ 下的 check_one_screen、feature_inventory、shot、a11y_check 复用。
+import { createHook } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 // web/index.html 引用了 Google Fonts；拦掉字体会换成后备字体、改变行高和字宽
 export const DEFAULT_ALLOWED_FONT_ORIGINS = [
@@ -219,8 +222,51 @@ async function sweepOldProfiles(prefix, signal) {
   }
 }
 
+// 没写 check_slot.py 前缀也排队。规则都在 tools/check_slot.py，这里只起它、等它：node 拿不了那种系统文件锁，由它代拿，
+// 它的 stdin 接在这个进程上，这边一没（包括被强杀）它就跟着退。已经在排队里的（带标记）不再领；只在 Windows 上排
+const MARK = "WORKBENCH_CHECK_SLOT";
+const mustQueue = () => process.platform === "win32" && !process.env[MARK];
+// 还没到点的计时器。排队时一直把它们往后推，等的时间就不算进测试自己的时限（{ timeout } 也是计时器）
+// shortcut: node --test --test-timeout 管整个文件的那个在外层进程里，推不到；真有人用再说
+const timers = new Map();
+const watchTimers = createHook({
+  init(id, type, _trigger, timer) { if (type === "Timeout") timers.set(id, timer); },
+  destroy(id) { timers.delete(id); },
+});
+if (mustQueue()) watchTimers.enable();
+
+async function queueUp() {
+  if (!mustQueue()) return;
+  const say = text => fs.writeSync(2, `${text}\n`); // 同步写：紧接着可能就 process.exit
+  const holder = spawn("python", [fileURLToPath(new URL("./check_slot.py", import.meta.url)), "quick", "--hold"],
+    { stdio: ["pipe", "pipe", "inherit"], windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" } });
+  holder.stdin.on("error", () => {});
+  const pushing = setInterval(() => { for (const t of timers.values()) if (!t._destroyed) t.refresh(); }, 100);
+  const ended = await new Promise(ok => {
+    createInterface({ input: holder.stdout }).on("line", line => (line === "领到" ? ok(null) : say(line)));
+    holder.once("error", e => ok(e.message)).once("close", code => ok(code));
+  });
+  clearInterval(pushing);
+  watchTimers.disable();
+  timers.clear();
+  if (ended === 75) process.exit(75); // 没轮到，那句话它已经说了
+  if (ended !== null) say(`排队出错，这次不排队，直接跑：${typeof ended === "number" ? `check_slot.py 退出码 ${ended}` : ended}`);
+  for (const h of [holder, holder.stdin, holder.stdout]) h?.unref(); // 别吊着这个进程不退
+  process.env[MARK] = "1";
+  try {
+    const low = os.constants.priority.PRIORITY_BELOW_NORMAL;
+    if (os.getPriority() < low) os.setPriority(low); // 和 check_slot.py 一样：别抢正在用的窗口，之后起的浏览器跟着低
+  } catch (e) { say(`没能降低优先级：${e.message}`); }
+}
+
+// 整个进程只领一次，占到进程结束：开几个浏览器、关了再开都不多领。
+// 测试要另起带浏览器的脚本（shot.mjs 之类）时，起之前先 await 它：不然等在子进程里，会算进给子进程的时限，几个子进程还各领一个
+let slot;
+export const holdSlot = () => (slot ??= queueUp());
+
 export async function launchHeadlessBrowser(prefix = "wb-check-") {
   const exe = findBrowser();
+  await holdSlot();
   let cdp = null;
   const sink = await startBannedSink(host => cdp?.emit("bannedConnection", host));
   const closing = new AbortController();

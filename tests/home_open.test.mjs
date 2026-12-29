@@ -35,8 +35,8 @@ function fake(v = 0) { // v 变了 = 数字变了、行数没变
   };
 }
 
-let api = fake(), lagAll = 0, slow = {}, broken = new Set(), base, br, clock = 10.5, streams = new Set(), hung = new Set(), held = new Set(), posts = [], gym = null;
-const reset = () => { api = fake(); lagAll = 0; slow = {}; broken = new Set(); clock = 10.5; hung = new Set(); held.forEach(r => r.destroy()); held.clear(); posts = []; gym = null; };
+let api = fake(), lagAll = 0, slow = {}, broken = new Set(), base, br, clock = 10.5, streams = new Set(), hung = new Set(), held = new Set(), posts = [], gym = null, today = new Date();
+const reset = () => { today = new Date(); api = fake(); lagAll = 0; slow = {}; broken = new Set(); clock = 10.5; hung = new Set(); held.forEach(r => r.destroy()); held.clear(); posts = []; gym = null; };
 // 两个写接口：和真的一样，写完之后再读就是新的
 const POST = {
   '/api/body/water': () => { const b = api['/api/body'] = structuredClone(api['/api/body']); return { ok: true, ml: b.rings.water.value += 500 }; },
@@ -70,7 +70,7 @@ const until = async (e, what = e, ms = 6000) => { for (const end = Date.now() + 
 const spy = (hour, more) => `(()=>{
   if(location.protocol==='about:')return;
   ${more}
-  const D=Date,n=new D();window.__at=new D(n.getFullYear(),n.getMonth(),n.getDate(),0,0,0).getTime()+${hour}*36e5-n.getTime();
+  const D=Date;window.__at=${new Date(today).setHours(0, 0, 0, 0)}+${hour}*36e5-D.now();
   window.Date=class extends D{constructor(...a){a.length?super(...a):super(D.now()+__at)}static now(){return D.now()+__at}};
   window.__log=[];window.__api=[];window.__errs=[];window.__anim=0;
   addEventListener('error',e=>e.message&&__errs.push(e.message));addEventListener('unhandledrejection',e=>__errs.push(String(e.reason)));
@@ -197,7 +197,7 @@ test('一个接口坏了：只有它那格写没读到，别的卡照常', { tim
 
 test('隔了一天：计划、打卡、喝水不拿昨天的来显示，别的卡先看到上次的', { timeout: 60_000 }, async () => {
   reset();
-  clock = TUE; // 固定在一周中间，别跨到下一周
+  clock = onDay(TUE); // 固定在一周中间，别跨到下一周
   await open(SIZES[0]);
   await done();
   assert.equal(await ev(water), '1.5');
@@ -394,7 +394,7 @@ test('喝水、打勾没记上：说一声，数字和勾回到原样，还能�
 // 定时器快 50 倍、超时短到十分之一，记下要的是多少毫秒；__frozen = 手机在后台，定时器不走
 const FAST = '{const si=window.setInterval,to=AbortSignal.timeout.bind(AbortSignal);window.__to=[];window.setInterval=(f,ms,...a)=>si(()=>window.__frozen||f(...a),ms>=15000?ms/50:ms);AbortSignal.timeout=ms=>{__to.push(ms);return to(ms/10)}}';
 const MAIN = Object.keys(OWNER).filter(p => !(p in local.OWNER));
-const TUE = 10.5 + 24 * ((2 - new Date().getDay() + 7) % 7), SUN = 10.5 + 24 * ((7 - new Date().getDay()) % 7);
+const onDay = d => 10.5 + 24 * ((d - today.getDay() + 7) % 7), TUE = 2, SUN = 7; // 先 reset() 再算：跑着过了零点，和页面、编的数据还是同一天
 // 今天都做完了、喝了水、法语练完了；明天是另一份
 function eve() { reset(); clock = 23.8; api['/api/french/today'] = { cards: [], minutes: 0, done: 5, spoke: 12 }; }
 function morrow() {
@@ -547,7 +547,7 @@ test('只存首页用到的字段：体重记录、睡眠步数、教练的话�
 test('隔天再开不显示旧的「还有 N 天考试」和旧头条；跨了周，第 N 周也不显示', { timeout: 60_000 }, async () => {
   for (const [from, week] of [[TUE, true], [SUN, false]]) {
     reset();
-    clock = from;
+    clock = onDay(from);
     api['/api/review'][0].days_left = 9;
     await open(SIZES[0]);
     await done();

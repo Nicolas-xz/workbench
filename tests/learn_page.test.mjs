@@ -72,11 +72,18 @@ const quietOver = () => sleep(550); // 刚做完的半秒里不认第二下
 // 真鼠标、真手指、真键盘
 const byText = (scope, t) => `[...document.querySelectorAll(${JSON.stringify(scope + ' :is(a,button)')})].find(b=>b.innerText.trim().startsWith(${JSON.stringify(t)}))`;
 const spot = e => me.ev(`(()=>{const e=${e};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
-const press = async ([x, y], touch) => {
-  if (touch) { await me.cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); return me.cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
-  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await me.cdp.send('Input.dispatchMouseEvent', { type, x, y, ...(type !== 'mouseMoved' && { button: 'left', clickCount: 1 }) });
+const press = async ([x, y], touch, timestamp) => {
+  if (touch) { await me.cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp }); return me.cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp }); }
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await me.cdp.send('Input.dispatchMouseEvent', { type, x, y, timestamp, ...(type !== 'mouseMoved' && { button: 'left', clickCount: 1 }) });
 };
-const twice = async (e, gap, touch) => { const at = await spot(e); await press(at, touch); await sleep(gap); await press(at, touch); };
+// 产品按收到点击那刻的钟算「半秒内」，机器忙时会拖过去。所以让页面在处理点击时把钟读成事件自己的时间，事件时间再由这里给定
+const twice = async (e, gap, touch) => {
+  const at = await spot(e), t = Date.now() / 1000;
+  await me.ev('performance.now=()=>window.event?.timeStamp??Performance.prototype.now.call(performance)');
+  await press(at, touch, t); await sleep(gap); await press(at, touch, t + gap / 1000);
+};
+// 页面的钟停着做完 f：里面的「马上再点」多慢都算半秒内
+const frozen = async f => { await me.ev('{const t=performance.now();performance.now=()=>t}'); await f(); await me.ev('delete performance.now'); };
 const key = async (k, code, text) => { for (const type of [text ? 'keyDown' : 'rawKeyDown', 'keyUp']) await me.cdp.send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, ...(type === 'keyDown' && { text }) }); };
 const focused = () => me.ev("(()=>{const a=document.activeElement;return a===document.body?'body':(a.getAttribute('aria-label')||a.innerText).trim().slice(0,12)})()");
 const shut = "!document.getElementById('scrim').open";
@@ -197,9 +204,11 @@ test('主卡打勾连点：第二下不会落到新的一课上', async () => {
   S.done = new Set(['a1', 'i1', 'a2', 'w1']);
   S.plan = ['i2', 'v1'];
   await open();
-  await tap('.pg-learn .next', '做完了');
-  await has('.pg-learn .next h2', 'v1');
-  await tap('.pg-learn .next', '看完打勾');
+  await frozen(async () => {
+    await tap('.pg-learn .next', '做完了');
+    await has('.pg-learn .next h2', 'v1');
+    await tap('.pg-learn .next', '看完打勾');
+  });
   await sleep(200);
   assert.deepEqual(checks(), ['i2']);
   await quietOver();
@@ -510,10 +519,12 @@ test('半秒从存完算起，换个位置点也不算：慢回包后马上再�
   S.hold = new Promise(k => { go = k; });
   await press(await spot(q(box('w1'))));
   await sleep(800); // 离第一下已经过了半秒
-  S.hold = null;
-  go();
-  await toast('「编的课 w1」打上勾了');
-  await press(await spot(q(box('w1'))));
+  await frozen(async () => {
+    S.hold = null;
+    go();
+    await toast('「编的课 w1」打上勾了');
+    await press(await spot(q(box('w1'))));
+  });
   await sleep(700);
   assert.deepEqual(checks(), ['w1']);
   assert.ok(S.done.has('w1') && await ticked('w1'));
@@ -522,9 +533,11 @@ test('半秒从存完算起，换个位置点也不算：慢回包后马上再�
   await tap('#modal', '对的那个');
   await has('#modal', '出处：');
   await sleep(600);
-  await tap('#modal', '下一张');
-  await has('#modal', '第 2 /');
-  await tap('#modal', '对的那个'); // 脚本点和键盘一样：换题后半秒内不认
+  await frozen(async () => {
+    await tap('#modal', '下一张');
+    await has('#modal', '第 2 /');
+    await tap('#modal', '对的那个'); // 脚本点和键盘一样：换题后半秒内不认
+  });
   await sleep(100);
   assert.equal(graded().length, 1);
   assert.doesNotMatch(await text('#modal'), /出处：/);

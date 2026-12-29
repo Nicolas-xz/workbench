@@ -403,7 +403,7 @@ test('弹层开着时切页：返回一次就回课程页，再返回一次回�
   await me.ev("location.hash='#/review'");
   await me.until(drawn);
   await openRest();
-  await me.ev("location.hash='#/french'");
+  await me.ev("location.hash='#/french'"); // 路过
   await me.until("!document.getElementById('scrim').open", '关掉');
   await sleep(300);
   await me.ev('history.back()');
@@ -435,7 +435,7 @@ test('手机真点、历史已满 50 条：弹层开着切页，返回回课程�
   await me.until(`!!${q('.pg-review .questions .more')}`, '收起的按钮');
   await tap(q('.pg-review .questions .more'));
   assert.ok(await me.ev("document.getElementById('scrim').open"), '弹层开了');
-  await me.ev("location.hash='#/french'");
+  await me.ev("location.hash='#/french'"); // 路过
   await me.until("!document.getElementById('scrim').open", '关掉');
   await sleep(300);
   await me.ev('history.back()');
@@ -640,6 +640,11 @@ const touchAt = async ([x, y], timestamp) => {
   await me.cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp });
   await me.cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp });
 };
+// 同一处隔 gap 毫秒连点 n 下。事件时间直接给定（产品按它算间隔）：机器忙时派发拖过 500 毫秒，就不是在测连点了
+const burst = async (at, gap, n = 2, hit = touchAt) => {
+  const t = Date.now() / 1000;
+  for (let i = 0; i < n; i++) { if (i) await sleep(gap); await hit(at, t + (i * gap) / 1000); }
+};
 const center = el => me.ev(`(e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})(${el})`);
 const examData = (qn, note) => {
   popData();
@@ -661,12 +666,12 @@ for (const size of [[375, 667], [390, 844]]) for (const [what, sel, tab] of POPU
       await sleep(550);
       await me.ev('__got.length=0');
       const at1 = await center(q('.pg-review ' + sel));
-      await touchAt(at1); await sleep(gap); await touchAt(at1);
+      await burst(at1, gap);
       await sleep(500);
       assert.deepEqual(await me.ev("[document.getElementById('scrim').open,__got.length,__sent.length]"), [true, 1, 0], `开 ${qn}/${note} 间隔 ${gap}`);
       await me.ev('__got.length=0');
       const at = await center(q(X));
-      await touchAt(at); await sleep(gap); await touchAt(at);
+      await burst(at, gap);
       await sleep(500);
       assert.deepEqual(await me.ev("[document.getElementById('scrim').open,__got.length,__sent.length,location.hash]"), [false, 1, 0, '#/review'], `关 ${qn}/${note} 间隔 ${gap}`);
     }
@@ -688,7 +693,7 @@ test('返工3 叉正下方是「弄懂了」时连点三下，问题不会被记
     await me.ev(`window.__at=${JSON.stringify(at)}`);
     if (!(await me.ev(UNDER))) continue;
     found++;
-    await touchAt(at); await sleep(250); await touchAt(at); await sleep(250); await touchAt(at);
+    await burst(at, 250, 3);
     await sleep(500);
     assert.deepEqual(await me.ev('__sent'), [], `${size[0]} 说明 ${note} 句`);
     break;
@@ -798,11 +803,9 @@ for (const width of [821, 860, 899]) test(`返工3 ${width} 宽：没有空格�
 // ---------- 返工 4 ----------
 // 每个按钮连点三下（间隔 200 毫秒）：页面只收到一下、最多写一次。全部间隔和尺寸的表见交回
 const taps3 = async (size, sel, gap = 200) => {
-  const hit = size[0] < 821 ? touchAt : clickAt2;
   const at = await me.ev(`(e=>{e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})(${q(sel)})`);
   await me.ev("window.__got=[];__sent.length=0");
-  const t = Date.now() / 1000; // 事件时间直接给定：机器忙时派发拖过 500 毫秒，就不是在测连点了
-  for (let i = 0; i < 3; i++) { if (i) await sleep(gap); await hit(at, t + (i * gap) / 1000); }
+  await burst(at, gap, 3, size[0] < 821 ? touchAt : clickAt2);
   await sleep(350);
   return me.ev('[__sent.length,__got.length]');
 };

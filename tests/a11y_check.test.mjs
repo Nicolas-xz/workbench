@@ -9,7 +9,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { localExtra } from '../tools/browser_helper.mjs';
+import { holdSlot, localExtra } from '../tools/browser_helper.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../tools/a11y_check.mjs', import.meta.url));
 const DOWN = 'globalThis.fetch = async u => { throw new Error("想连 " + u); };';
@@ -150,6 +150,7 @@ if (location.hash === '#/ws-banned') new WebSocket('ws://127.0.0.1:' + ${JSON.st
   }
 
   before(async () => {
+    await holdSlot();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a11y-test-'));
     fs.writeFileSync(path.join(dir, 'axe.js'), AXE);
     trap = await listen((q, r) => { hits.push(q.url); r.end(); });

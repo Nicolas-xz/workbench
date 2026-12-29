@@ -93,7 +93,8 @@ def test_failed_first_write_leaves_nothing_and_the_same_id_records_later(site, m
     assert c.post(UNDO, json={"request_id": RID}).json()["ml"] == 0 and rows(path) == []
 
 
-def test_retry_after_midnight_goes_to_the_day_it_was_tapped(site):
+def test_retry_after_midnight_goes_to_the_day_it_was_tapped(site, monkeypatch):
+    monkeypatch.setattr(api, "date", type("D", (date,), {"today": classmethod(lambda cls: T)}))  # 跑着过了零点，接口认的今天也还是 T
     c, path = site
     was = str(T - timedelta(days=1))
     assert c.post(ADD, json={"request_id": RID, "day": was}).json()["ml"] == 600

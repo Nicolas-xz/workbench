@@ -26,6 +26,15 @@ export const text = sel => ev(`[...document.querySelectorAll(${JSON.stringify(se
 // 按看得见的字或读屏名点；弹层里的选项按标题点
 const BTN = (name, root) => `[...(document.querySelector(${JSON.stringify(root)})?.querySelectorAll('button,a,summary')||[])].filter(${SEEN}).find(b=>[b.innerText.trim(),b.getAttribute('aria-label'),b.querySelector('b')?.innerText.trim()].includes(${JSON.stringify(name)}))`;
 export const tap = async (name, root = 'body') => { await until(BTN(name, root), `按钮「${name}」在 ${root}`); await ev(`(b=>{b.focus({preventScroll:true});b.click()})(${BTN(name, root)})`); }; // 真点会先拿到焦点
+// 隔 ms 毫秒连点两下。产品按 performance.now() 算「600 毫秒内」，机器忙时会拖过去，所以把页面的钟定在这两下上，点完放开
+export const twice = async (ms, name, root) => {
+  await ev('{const t=performance.now();performance.now=()=>t}');
+  await tap(name, root);
+  await wait(ms);
+  await ev(`{const t=performance.now()+${ms};performance.now=()=>t}`);
+  await tap(name, root);
+  await ev('delete performance.now');
+};
 export const there = (name, root = 'body') => ev(`!!${BTN(name, root)}`);
 const KEYS = { Enter: [13, '\r'], Tab: [9], Escape: [27] };
 export const press = async (key, modifiers = 0) => {

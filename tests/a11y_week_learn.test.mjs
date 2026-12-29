@@ -202,7 +202,8 @@ describe('本周页与学习页无障碍与数据边界', { skip }, () => {
     return result?.value;
   };
 
-  async function openRoute(hash, { width, height, mobile }, readyExpr) {
+  async function openRoute(hash, { width, height, mobile }, expr) {
+    const readyExpr = `!!document.body && (${expr})`; // 新页面刚切过来时还没有 body，读它会直接抛错，轮不到下一次再看
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: mobile });
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });

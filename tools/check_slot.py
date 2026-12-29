@@ -1,8 +1,13 @@
 """检查排队：全机同时只跑 1 份整套、2 份快速（内存宽裕时 3 份），多的等，先来先跑；领到名额就降成低优先级，免得抢正在用的窗口。只在 Windows 上排，别的系统直接跑。
 别的仓库也可能用它排队：改路径、参数或退出码 75 之前，先告诉用它的人。
 
-tools/check.py 和 tools/check_quick.py 的命令行自己会领。别的命令包着跑：
+tools/check.py 和 tools/check_quick.py 的命令行自己会领。别的命令可以包着跑：
   python tools/check_slot.py full|quick [--wait 秒] -- <命令>
+这个仓库里忘写前缀也会排（已经在排队里的不再领）：
+  真要开浏览器的领 quick：node 这边在 tools/browser_helper.mjs 的 holdSlot（node --test 一次几个文件，每个开浏览器的文件各占一个），pytest 选中了带 browser 标记的在 tests/conftest.py
+  pytest 没指定文件（或指到了全部文件）的领 full，也在 tests/conftest.py。只想跑几条就写上文件，不然 -k、-m 也按整套排
+  光一个 node --test 领不了 full：它先起，不读这里的任何代码；里面开浏览器的文件照样各领各的 quick
+  python tools/check_slot.py quick --hold  给 browser_helper.mjs 用：领到打印「领到」，一直占到 stdin 断开
 退出码：那条命令的原样传回；75 等到上限也没轮到，没查，不算过也不算没过；64 参数不对；127 命令起不来。
 
 名额和排的号都是系统文件锁，由那个进程自己拿着，子进程继承不到：进程没了（包括被强杀）系统马上放掉，它起的浏览器还活着也不占。
@@ -15,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 SLOTS = {"full": 1, "quick": 3}  # 第 3 份快速要内存宽裕才放，见 MEMORY_THIRD
@@ -208,17 +214,31 @@ def lower_priority() -> None:
         print(f"没能降低优先级：{ctypes.WinError()}", flush=True)
 
 
-def enter(kind: str, root: str, wait: int) -> None:
-    """只放在命令行入口、开跑之前：领名额、降优先级、给子进程带标记。没轮到就退出，不会返回。
+def enter(kind: str, root: str, wait: int) -> int | None:
+    """只放在命令行入口、开跑之前：领名额、降优先级、给子进程带标记。没轮到就退出，不会返回。返回领到的名额，关掉它就是提前让出来；没领就是 None。
     排队自己出错（目录没权限、读不到内存）不拦检查：说一声，这次不排队，照跑。被别人锁着不算出错。"""
     if os.name != "nt" or os.environ.get(MARK):
-        return
+        return None
+    fd = None
     try:
-        claim(kind, os.path.basename(os.path.abspath(root)), wait)
+        fd = claim(kind, os.path.basename(os.path.abspath(root)), wait)
     except Exception as e:
         print(f"排队出错，这次不排队，直接跑：{type(e).__name__}: {e}", flush=True)
     os.environ[MARK] = "1"
     lower_priority()
+    return fd
+
+
+def hold(kind: str, wait: int) -> None:
+    """替拿不了这种锁的进程（node）占着。那边一没（包括被强杀）stdin 就断，这边跟着退，还在排队时也一样。"""
+    def follow():
+        os.read(0, 1)
+        os._exit(0)
+
+    threading.Thread(target=follow, daemon=True).start()
+    enter(kind, os.getcwd(), wait)
+    print("领到", flush=True)
+    threading.Event().wait()
 
 
 def main() -> int:
@@ -230,8 +250,12 @@ def main() -> int:
     p = Parser(usage="check_slot.py full|quick [--wait 秒] -- <命令>")
     p.add_argument("kind", choices=SLOTS)
     p.add_argument("--wait", type=seconds)
+    p.add_argument("--hold", action="store_true")
     args = p.parse_args(mine)
-    if not cmd:
+    if args.hold and not cmd:
+        # 一次 node --test 几十个文件，后面的排在自己人后面，等 quick 的 10 分钟不够
+        hold(args.kind, WAIT["full"] if args.wait is None else args.wait)
+    if not cmd or args.hold:
         p.error("-- 后面要有命令")
     enter(args.kind, os.getcwd(), WAIT[args.kind] if args.wait is None else args.wait)
     try:

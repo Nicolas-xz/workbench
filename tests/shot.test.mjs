@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { holdSlot } from '../tools/browser_helper.mjs';
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const browserEnv = process.env.ONE_SCREEN_BROWSER === undefined && fs.existsSync(CHROME) ? { ONE_SCREEN_BROWSER: CHROME } : {};
@@ -55,6 +56,7 @@ describe('tools/shot.mjs 防护与功能', { skip }, () => {
   }
 
   before(async () => {
+    await holdSlot();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shot-test-'));
 
     // 替身「8790」：只要收到任何 HTTP 请求或 WebSocket 升级就记下来

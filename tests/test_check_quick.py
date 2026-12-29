@@ -120,6 +120,14 @@ def _browser_files() -> set[str]:
     return hit
 
 
+def _parts(check, steps, name):
+    """这份测试在这组里的步骤；拆成几份的，几份都要在（每条正好在一份里，由 test_check_lanes.py 守着）。"""
+    n, word = check.SPLIT.get(name, (0, ""))
+    want = [f"{name}（第 {i} 份）" for i in range(1, n + 1)] + ([f"{name}（{word}）"] if word else []) or [name]
+    got = [s for s, _ in steps if s.split("（")[0] == name]
+    return got == want, got
+
+
 def test_every_browser_test_in_this_repo_runs_in_full_and_is_named_as_skipped_here(quick, capsys):
     """认的是真仓库：以后新加的浏览器测试，整套里一定单独跑到，快速检查里一定不跑、写进跳过清单。"""
     uses = [p for p in (ROOT / "tests").rglob("*.mjs") if p.name in _browser_files()]
@@ -130,7 +138,7 @@ def test_every_browser_test_in_this_repo_runs_in_full_and_is_named_as_skipped_he
     quick.run(str(ROOT), runner=r)
     last = capsys.readouterr().out.strip().splitlines()[-1]
     for name in names:
-        assert [n for n, _ in alone].count(name) == 1 and name not in [n for n, _ in together], name
+        assert _parts(quick.check, alone, name)[0] and not _parts(quick.check, together, name)[1], name
         assert name in last and not any(c[-1].endswith(name.removeprefix("node ")) for c in r.cmds if "--test" in c), name
     # pytest 借 .mjs 小脚本开浏览器的，也得标 browser
     for p in uses:
@@ -155,12 +163,12 @@ def test_browser_opened_through_shared_files_also_runs_alone(quick, tmp_path):
 
 
 def test_every_test_that_ends_up_in_a_browser_runs_alone(quick):
-    """真仓库：借架子开浏览器的也一个不漏，都在单独跑那组，不和别的同时跑。"""
+    """真仓库：借架子开浏览器的也一个不漏，都在开浏览器那组，不和不开浏览器的同时跑。"""
     names = {f"node {n}" for n in _browser_files() if n.endswith(".test.mjs")}
     assert {"node gym_page.test.mjs", "node home_real.test.mjs", "node week_live.test.mjs", "node french_stage.test.mjs", "node gym_train.test.mjs"} <= names
     together, alone = quick.check.split_steps(str(ROOT))
-    assert names - {n for n, _ in alone} == set()
-    assert names & {n for n, _ in together} == set()
+    assert [n for n in names if not _parts(quick.check, alone, n)[0]] == []
+    assert [n for n in names if _parts(quick.check, together, n)[1]] == []
 
 
 def test_unmatched_change_is_said_out_loud(quick, repo, capsys):
@@ -198,3 +206,10 @@ def test_names_in_the_slow_lists_still_exist(quick):
         assert (ROOT / f).exists()
     f, name = quick.END_TO_END.split("::")
     assert f"def {name}(" in (ROOT / f).read_text(encoding="utf-8")
+
+
+def test_python_test_with_a_bom_or_that_cannot_be_parsed_is_not_missed(quick, repo):
+    for name, text in {"test_b.py": "\ufefffrom workbench import a\n", "test_c.py": "def (:\n"}.items():
+        (repo / "tests" / name).write_text(text, encoding="utf-8")
+    assert quick.match_tests(str(repo), {"src/workbench/a.py"}) == ({f"tests/test_{x}.py" for x in ("a", "autostart", "b", "c")}, [])
+    assert quick.match_tests(str(repo), {"web/没人用.js"}) == ({"tests/test_c.py"}, ["web/没人用.js"])  # 读不懂的不算认出了谁在用

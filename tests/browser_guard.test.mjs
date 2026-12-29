@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { removeProfile } from '../tools/browser_helper.mjs';
+import { holdSlot, removeProfile } from '../tools/browser_helper.mjs';
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const browserEnv = process.env.ONE_SCREEN_BROWSER === undefined && fs.existsSync(CHROME) ? { ONE_SCREEN_BROWSER: CHROME } : {};
@@ -48,6 +48,7 @@ describe('浏览器层拦 8790、关闭收尾', { skip, concurrency: 2 }, () => 
   const hits = [];
 
   before(async () => {
+    await holdSlot();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-guard-test-'));
     fs.writeFileSync(path.join(dir, 'axe.js'), 'globalThis.axe = { run: async () => ({ violations: [] }) };');
     const onPage = (req, res) => {

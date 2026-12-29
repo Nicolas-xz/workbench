@@ -397,7 +397,7 @@ test('小改1 撤销时间没过就离开：退出、去别的页、切走，都
   gone = await toPick();
   await dropIt(gone);
   await setFault(cdp, { postCardSwap: 'throw' });
-  await ev(`void (location.hash = '#/week')`);
+  await ev(`void (location.hash = '#/week')`); // 路过
   await until(`window.__calls.filter(c => c.k === 'postCardSwap').length === 1`, '去别的页时当场换掉');
   await until(`!document.querySelector('#app .pg-french')`, '离开法语页');
   await ev(`void (location.hash = '#/french')`);
@@ -525,7 +525,7 @@ test('收尾3 换卡还没回音就退出又进卡片：那张不在台上，swa
       await setFault(cdp, { postCardSwap: 'hold' });
       if (away === '退出') await exit();
       else {
-        await ev(`void (location.hash = '#/week')`);
+        await ev(`void (location.hash = '#/week')`); // 路过
         await until(`!document.querySelector('#app .pg-french')`, '离开法语页');
         await ev(`void (location.hash = '#/french')`);
         await until(HOME, '回到法语页');

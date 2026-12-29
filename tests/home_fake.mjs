@@ -25,7 +25,7 @@ export function homeApi() {
 // 每一页都画得出来要的接口（健身的另有 gym_coach_fake.mjs）
 export function pagesApi() {
   const home = homeApi(), week = home['/api/week'].days.map(x => ({ date: x.date, done: false }));
-  const step = { kind: 'code', id: '1-01', week: 1, note: '编的一步', min: 20, tag: '', href: '#/code?id=1-01', ready: true, title: '编的第一课', done: false };
+  const step = { kind: 'code', id: '1-01', week: 1, note: '编的一步', min: 20, tag: '', href: '#/code?id=1-01', ready: true, title: '编的第一课', done: false }; // 路过
   const lesson = { id: '1-01', title: '编的第一课', level: '第 1 级', about: '编的说明', status: 'new', n_exp: 0, n_done: 0, redo: false };
   return {
     ...home,

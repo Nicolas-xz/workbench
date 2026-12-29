@@ -1,7 +1,7 @@
 // 健身页：读不到、慢、空、最长的字、五种尺寸、过零点、存失败、连点、撤销搭着别的操作、旧链接。假后台在 gym_coach_fake.mjs，全是编的数据。
 import assert from 'node:assert/strict';
 import { scene as makeScene } from './gym_coach_fake.mjs';
-import { AUDIT, BOX, COACH, HERO, LOG, SHUT, TOAST, adj, boot, br, clock, doSet, endIt, ev, has, hasNot, lat, local, mine, page, plus, press, s, saved, sent, settled, size, still, tap, text, there, until, wait } from './gym_rig.mjs';
+import { AUDIT, BOX, COACH, HERO, LOG, SHUT, TOAST, adj, boot, br, clock, doSet, endIt, ev, has, hasNot, lat, local, mine, page, plus, press, s, saved, sent, settled, size, still, tap, text, there, twice, until, wait } from './gym_rig.mjs';
 
 const it = boot('gym-page-ui-');
 const API = { next: '/api/gym/next', volume: '/api/gym/volume', body: '/api/body', week: '/api/week', coach: '/api/gym/coach' };
@@ -38,11 +38,11 @@ it('每个接口单独断一次：别的卡照常；断的那张写没读到，�
     if (WHERE[k]) await has(WHERE[k][1], WHERE[k][0]);
     if (k !== 'next') { assert.ok(await there('开练', HERO), k); assert.match(await card('gy-week'), /\d \/ 5 次/); }
     else { await has('千卡', '.gy-act'); }
-    if (k === 'week') assert.doesNotMatch(await text(HERO), /14:00/);
+    if (k === 'week') assert.doesNotMatch(await text(HERO), /14:00/); // 路过
     s.broken.clear();
     await again();
     await until(`!document.querySelector('.pg-gym').innerText.includes('没读到')`, `${k} 自己回来`);
-    if (k === 'week') await has('14:00', HERO);
+    if (k === 'week') await has('14:00', HERO); // 路过
   }
 });
 
@@ -170,9 +170,7 @@ it('喝水存得慢：隔开点两下记两瓶，手抖连点只记一瓶，被�
   assert.deepEqual([s.mine.water, sent(WATER + '/undo').length], [0, 4]);
   // 已经存完了才手抖：也只记一瓶，照说，撤销还在
   await wait(650);
-  await tap('喝一瓶', cup);
-  await wait(250);
-  await tap('喝一瓶', cup);
+  await twice(250, '喝一瓶', cup);
   await has('点得太快，多点的那下没算', TOAST);
   await wait(500);
   assert.equal(s.mine.water, 500);
@@ -208,8 +206,11 @@ it('喝水没回音：拿原来那个号再交一次来确认，存没存上都�
   for (const [stored, litre] of [[true, '1'], [false, '1.5']]) {
     s.posts.length = 0;
     s.mute = [WATER, stored, 1];
+    s.slow['/api/body'] = 300; // 重读太快的话下面第一句只显示 40 毫秒左右，隔 40 毫秒看一次会漏掉
     await tap('喝一瓶', cup);
+    await has('没有回音，正在看存上没有', TOAST);
     await has('喝了一瓶，0.5 L', TOAST);
+    s.slow = {};
     assert.doesNotMatch(await text(TOAST), /再点|没存上/);
     await has(`${litre} / 2 L`, cup);
     assert.deepEqual(rids(), [2, 1]);

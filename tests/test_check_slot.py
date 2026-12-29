@@ -411,6 +411,28 @@ def test_both_checks_queue_at_the_command_line(start, env, fake_repo, script, ki
     assert_gave_up(out[-1], 0)
 
 
+def test_changed_check_gives_back_its_quick_slot_before_queueing_for_the_full_one(start, env, fake_repo, slot):
+    full, quick = start("full"), [start("quick") for _ in range(3)]
+    for p in [full, *quick]:
+        running(p)
+    (fake_repo / ".gitignore").write_text("__pycache__/", encoding="utf-8")
+    for args in (["init"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", "init"]):
+        subprocess.run(["git", "-C", str(fake_repo), *args], check=True, capture_output=True)
+    (fake_repo / "tests").mkdir()
+    (fake_repo / "tests/a.test.mjs").touch()
+    p = subprocess.Popen([*entry("check.py"), "--changed", "HEAD", "--wait", "60"], cwd=fake_repo, env=env, encoding="utf-8", stdout=subprocess.PIPE)
+    try:
+        assert p.stdout.readline().count("甲区") == 3, "先排快速"
+        (fake_repo / "pyproject.toml").touch()  # 排队时又改了管着整个仓库的
+        for q in quick:
+            q.communicate("\n")
+        assert p.stdout.readline().count("甲区") == 1, "改排整套"
+        assert [kind for kind, _ in slot._running()] == ["full"]
+    finally:
+        p.kill()
+        p.stdout.close()
+
+
 @pytest.mark.parametrize("script", ["check.py", "check_quick.py"])
 def test_broken_queue_does_not_stop_the_check(env, git_repo, fake_repo, script):
     (git_repo / "slots").write_text("", encoding="utf-8")  # 名额目录的位置被一个文件占了
@@ -428,8 +450,8 @@ def test_each_script_spells_out_the_wait_option(script):
     assert '"--wait"' in (TOOLS / script).read_text(encoding="utf-8")
 
 
-def test_check_killed_mid_run_frees_the_slot_while_its_child_lives(start, env, fake_repo):
-    """收工钩子到点直接强杀 check.py，来不及收尾，它起的测试还活着：下一份也要马上领到。"""
+def test_check_killed_mid_run_frees_the_slot_and_takes_its_child_along(start, env, fake_repo):
+    """收工钩子到点直接强杀 check.py，来不及收尾：下一份马上领到，它起的测试也跟着没，不留下浏览器。子进程还活着也领得到，见 test_killed_holder_…。"""
     (fake_repo / "tests").mkdir()
     (fake_repo / "tests" / "slow.test.mjs").write_text(
         "import fs from 'node:fs'; fs.writeFileSync('pid.tmp', `${process.pid} ${process.ppid}`); fs.renameSync('pid.tmp', 'pid.txt');\n"
@@ -449,7 +471,7 @@ def test_check_killed_mid_run_frees_the_slot_while_its_child_lives(start, env, f
         p.kill()
         pids = pid_file.read_text().split() if pid_file.exists() else []
         killed = [subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True).returncode for pid in pids]
-    assert killed and killed[0] == 0  # 杀到了：上面领名额的时候它还活着（它的父进程这时可能已经自己退了）
+    assert killed and killed[0] == 128  # 128＝没有这个进程：已经跟着没了
 
 
 @pytest.mark.parametrize("script", ["check.py", "check_quick.py"])
@@ -514,3 +536,281 @@ def test_other_systems_import_and_skip_the_queue(env):
     r = subprocess.run([PY, "-c", code, str(TOOLS)], env=env, capture_output=True, encoding="utf-8")
     assert r.stdout == "没排队\n", r.stderr
     assert not Path(env["WORKBENCH_CHECK_DIR"]).exists()
+
+
+# --- 没写前缀也排队：真要开浏览器的领 quick，没指定文件的 pytest 领 full ---
+
+OPEN = "import { launchHeadlessBrowser } from '../tools/browser_helper.mjs';\n"
+NODE_FILES = {
+    "tools/open.mjs": "import { launchHeadlessBrowser } from './browser_helper.mjs';\nconst b = await launchHeadlessBrowser('slot-t-'); await b.close();\n",
+    # 开了、关了、再开：两个同时开，关掉再开一个
+    "tools/many.mjs": "import { launchHeadlessBrowser as open } from './browser_helper.mjs';\n"
+                      "for (const b of await Promise.all([open('slot-t-'), open('slot-t-')])) await b.close();\n"
+                      "await open('slot-t-'); console.log('都开过了'); process.stdin.on('data', () => process.exit(0));\n",
+    "tools/stay.mjs": "import { launchHeadlessBrowser } from './browser_helper.mjs';\nawait launchHeadlessBrowser('slot-t-'); setInterval(() => {}, 1000);\n",
+    "tools/crash.mjs": "import { launchHeadlessBrowser } from './browser_helper.mjs';\nawait launchHeadlessBrowser('slot-t-'); throw new Error('测试崩了');\n",
+    "tests/open.test.mjs": "import test from 'node:test';\n" + OPEN
+                           + "let b; test.before(async () => { b = await launchHeadlessBrowser('slot-t-'); }, { timeout: 2000 });\n"
+                             "test('开着', { timeout: 2000 }, () => {}); test.after(() => b.close());\n",
+    "tests/inside.test.mjs": "import test from 'node:test';\n" + OPEN
+                             + "test('自己开', { timeout: 6000 }, async () => { await (await launchHeadlessBrowser('slot-t-')).close(); });\n",
+    "tests/hang.test.mjs": "import test from 'node:test';\n" + OPEN
+                           + "test('卡住', { timeout: 2000 }, async () => { await launchHeadlessBrowser('slot-t-'); await new Promise(() => setTimeout(() => process.exit(), 20000)); });\n",
+    "tests/plain.test.mjs": "import test from 'node:test';\nimport { sleep } from '../tools/browser_helper.mjs';\ntest('不开', async () => { await sleep(10); });\n",
+}
+SHOW = "def test_{0}():\n    from tools import check_slot\n    print('占着', sorted(check_slot._running()))\n"
+PY_FILES = {"tests/test_a.py": SHOW.format("a"), "tests/test_b.py": "import pytest\n@pytest.mark.browser\n" + SHOW.format("web") + SHOW.format("b")}
+NODE = shutil.which("node")
+PYTEST = [sys.executable, "-m", "pytest", "-s", "-p", "no:cacheprovider"]
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """假工作区「丙区」：browser_helper.mjs、check_slot.py、conftest.py 都是真的，只换掉浏览器（一个只会睡的小程序）、内存读数、最多等多久。"""
+    def copy(src, dst, *swaps):
+        text = src.read_text(encoding="utf-8")
+        for a, b in swaps:
+            assert a in text, f"{src.name} 里找不到「{a}」，这里要跟着改"
+            text = text.replace(a, b)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(text, encoding="utf-8")
+
+    root = tmp_path / "丙区"
+    copy(TOOLS / "browser_helper.mjs", root / "tools" / "browser_helper.mjs",
+         ("spawn(\n    exe,\n    [", 'spawn(\n    process.execPath,\n    ["-e", "setInterval(() => fs.existsSync(\'停\') && process.exit(), 200)", "--",'),
+         ('{ stdio: "ignore" },\n  );', '{ stdio: "ignore", detached: true },\n  );'),  # 不跟着主进程没：强杀后它还活着
+         ("const port = await waitDevtoolsPort(profile);", 'console.log("开了", browser.pid);\n    return { cdp, close };'))
+    copy(TOOLS / "check_slot.py", root / "tools" / "check_slot.py",
+         ('if __name__ == "__main__":', "memory_gb = lambda: tuple(map(float, os.environ.get('FAKE_GB', '99 99').split()))\n"
+                                       "if 'FAKE_WAIT' in os.environ:\n    WAIT = dict.fromkeys(SLOTS, int(os.environ['FAKE_WAIT']))\n"
+                                       'if __name__ == "__main__":'))
+    copy(TOOLS.parent / "tests" / "conftest.py", root / "tests" / "conftest.py", ("@pytest.fixture(autouse=True)", "@pytest.fixture"))  # 那些保险要读 workbench，每份慢几秒
+    copy(TOOLS.parent / "pyproject.toml", root / "pyproject.toml")
+    (root / "tmp").mkdir()
+    for name, text in {**NODE_FILES, **PY_FILES}.items():
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def bare(repo, env):
+    """在「丙区」里直接起一条命令，不写前缀。测完连它开的假浏览器一起收掉。"""
+    started = []
+
+    def go(*cmd, **extra):
+        more = {"ONE_SCREEN_BROWSER": PY, "TEMP": str(repo / "tmp"), "TMP": str(repo / "tmp"), "PATH": os.path.dirname(PY) + os.pathsep + env["PATH"], **extra}
+        clean = {k: v for k, v in env.items() if not k.startswith("NODE_TEST")}
+        started.append(subprocess.Popen([str(c) for c in cmd], cwd=repo, env={**clean, **more}, encoding="utf-8", errors="replace",
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+        return started[-1]
+
+    yield go
+    for p in started:
+        p.kill()
+        p.wait()
+        p.stdin.close()
+        p.stdout.close()  # 不读到底：万一有孤儿占着管道，会一直等
+    (repo / "停").touch()  # 假浏览器看到就自己退
+
+
+def until(p, word):
+    """读到带 word 的那一行为止，返回读到的全部。"""
+    got = ""
+    while word not in got:
+        line = p.stdout.readline()
+        assert line, f"没等到「{word}」：\n{got}"
+        got += line
+    return got
+
+
+def rest(p, limit=30):
+    try:
+        return p.communicate(timeout=limit)[0]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        pytest.fail(f"{limit} 秒还没完：\n{p.communicate()[0]}")
+
+
+def fill(start, kind, n=None):
+    held = [start(kind) for _ in range(n or {"full": 1, "quick": 3}[kind])]
+    for p in held:
+        running(p)
+    return held
+
+
+def eventually(check, what, limit=15):
+    end = time.monotonic() + limit
+    while not check():
+        assert time.monotonic() < end, what
+        time.sleep(0.1)
+
+
+WAYS = {"node --test": [NODE, "--test", "tests/open.test.mjs"], "直接跑测试": [NODE, "tests/open.test.mjs"], "直接跑脚本": [NODE, "tools/open.mjs"],
+        "pytest 指定文件": [*PYTEST, "tests/test_b.py"], "pytest 只挑一条": [*PYTEST, "tests/test_b.py::test_web"]}
+
+
+def test_browser_waits_without_prefix_and_waiting_is_not_counted_in_the_time_limit(start, bare):
+    """等的 5 秒比测试自己的 2 秒时限长：算进去就会报超时。"""
+    held = fill(start, "quick")
+    ways = {name: bare(*cmd) for name, cmd in WAYS.items()}
+    said = {name: until(p, "排队：") for name, p in ways.items()}
+    assert all("甲区（PID" in s and "开了" not in s and "占着" not in s for s in said.values()), said
+    time.sleep(5)
+    assert [name for name, p in ways.items() if p.poll() is not None] == []
+    for h in held:
+        h.communicate("\n")
+    for name, p in ways.items():
+        out = rest(p)
+        assert p.returncode == 0 and ("开了" in out or "占着 [('quick'" in out), f"{name}\n{out}"
+
+
+def test_time_limit_still_works_after_the_wait(start, bare):
+    held = fill(start, "quick")
+    p = bare(NODE, "--test", "tests/hang.test.mjs")
+    until(p, "排队：")
+    time.sleep(3)
+    for h in held:
+        h.communicate("\n")
+    assert "开了" in until(p, "timed out after 2000ms")
+
+
+@pytest.mark.parametrize("args", [[], ["tests"], ["."], ["tests/test_a.py", "tests/test_b.py"], ["-m", "not browser"]], ids=" ".join)
+def test_whole_pytest_takes_the_full_slot(start, bare, args):
+    """换个写法指到全部文件，也是整套。里面有带浏览器的也不再多领一个 quick。"""
+    out = bare(*PYTEST, *args).communicate()[0]
+    assert "passed" in out and set(re.findall(r"占着 (.*)", out)) == {"[('full', 0)]"}, out
+    running(start("full"))
+    p = bare(*PYTEST, *args, FAKE_WAIT="0")
+    out = p.communicate()[0]
+    assert p.returncode == 75 and "占着" not in out, out
+
+
+def test_only_looking_at_the_whole_suite_does_not_queue(start, bare):
+    fill(start, "full")
+    fill(start, "quick")
+    p = bare(*PYTEST, "--collect-only", FAKE_WAIT="0")
+    out = p.communicate()[0]
+    assert p.returncode == 0 and "排队" not in out, out
+
+
+@pytest.mark.parametrize("cmd", [[NODE, "--test", "tests/plain.test.mjs"], [*PYTEST, "tests/test_a.py"], [*PYTEST, "tests/test_b.py", "-m", "not browser"],
+                                 [NODE, "--test", "--test-name-pattern=没有这条", "tests/inside.test.mjs"]],
+                         ids=["node", "pytest", "pytest 去掉带浏览器的", "node 没挑到开浏览器的"])
+def test_named_files_without_a_browser_never_queue(start, bare, cmd):
+    fill(start, "full")
+    fill(start, "quick")
+    p = bare(*cmd, FAKE_WAIT="0")
+    out = p.communicate()[0]
+    assert p.returncode == 0 and "排队" not in out, out
+
+
+@pytest.mark.parametrize("cmd", [[NODE, "--test", "tests/open.test.mjs"], [NODE, "tools/open.mjs"], [*PYTEST, "tests/test_b.py"], PYTEST],
+                         ids=["node --test", "脚本", "pytest", "整套 pytest"])
+@pytest.mark.parametrize("kind", ["full", "quick"])
+def test_already_in_the_queue_does_not_take_another(start, bare, kind, cmd):
+    """外面那份就是最后一个名额：里面再领就是自己等自己。"""
+    fill(start, "full" if kind == "quick" else "quick")
+    if kind == "quick":
+        fill(start, "quick", 2)
+    p = bare(PY, "tools/check_slot.py", kind, "--", *cmd, FAKE_WAIT="0")
+    out = p.communicate()[0]
+    assert p.returncode == 0 and "排队" not in out and ("开了" in out or "占着" in out), out
+
+
+def test_one_process_takes_one_slot_however_many_browsers(start, bare, slot):
+    fill(start, "quick", 2)
+    p = bare(NODE, "tools/many.mjs", FAKE_WAIT="0")
+    out = until(p, "都开过了")
+    assert out.count("开了") == 3 and "排队" not in out, out
+    assert sum(info.startswith("丙区（") for info in slot._running().values()) == 1
+    p.communicate("\n")
+    assert p.returncode == 0
+
+
+def test_several_files_in_one_run_take_one_each_and_never_deadlock(start, bare):
+    """一次几个文件，每个开浏览器的文件各占一个；只剩一个名额时一个接一个，不会互相等死。"""
+    fill(start, "quick", 2)
+    p = bare(NODE, "--test", "tests/open.test.mjs", "tests/inside.test.mjs", "tests/plain.test.mjs")
+    out = rest(p)
+    assert p.returncode == 0 and out.count("开了") == 2, out
+
+
+@pytest.mark.parametrize("name", ["node --test", "直接跑脚本", "pytest 指定文件"])
+def test_no_turn_is_said_word_for_word_and_is_not_a_pass(start, bare, name):
+    fill(start, "quick")
+    p = bare(*WAYS[name], FAKE_WAIT="1")
+    out = p.communicate()[0]
+    line = next((x for x in out.splitlines() if "没轮到，这次没查" in x), out)
+    assert_gave_up(line.removeprefix("# "), 1)  # node --test 接管道时每行前面加「# 」
+    assert "开了" not in out and "占着" not in out, out
+    if name == "node --test":  # 总的退出码是 node 自己定的，只能是 1；这个文件的是 75
+        assert p.returncode == 1 and "exitCode: 75" in out, out
+    else:
+        assert p.returncode == 75 and "Traceback" not in out and "failed" not in out, out
+
+
+@pytest.mark.parametrize("how", ["强杀", "崩掉"])
+def test_dead_process_frees_the_slot_while_its_browser_lives_on(bare, slot, how):
+    p = bare(NODE, "tools/stay.mjs" if how == "强杀" else "tools/crash.mjs")
+    browser = int(re.search(r"开了 (\d+)", until(p, "开了"))[1])
+    if how == "强杀":
+        assert list(slot._running()) == [("quick", 0)]
+        p.kill()
+    try:
+        p.wait(timeout=20)
+        eventually(lambda: not slot._running(), "进程没了，名额还占着")
+    finally:
+        os.kill(browser, signal.SIGTERM)  # 还活着才杀得到，不然这里报错
+
+
+def test_killed_while_waiting_leaves_nobody_in_the_queue(start, bare, slot):
+    fill(start, "quick")
+    p = bare(NODE, "tools/open.mjs")
+    until(p, "排队：")
+    queue = slot._open("queue.lock")
+
+    def waiting():
+        eventually(lambda: slot._lock(queue, slot.GATE), "闸门一直被占着")
+        try:
+            return slot._tickets(queue, slot.TICKETS["quick"], slot.TICKETS["quick"] + slot.SPAN)
+        finally:
+            slot._unlock(queue, slot.GATE)
+
+    try:
+        assert len(waiting()) == 1
+        p.kill()
+        eventually(lambda: not waiting(), "主进程没了，替它排队的还在")
+    finally:
+        os.close(queue)
+
+
+@pytest.mark.parametrize("broken", ["目录建不了", "找不到 python"])
+@pytest.mark.parametrize("name", ["node --test", "直接跑脚本"])
+def test_broken_queue_does_not_stop_the_browser(bare, env, name, broken):
+    extra = {}
+    if broken == "目录建不了":
+        Path(env["WORKBENCH_CHECK_DIR"]).write_text("", encoding="utf-8")
+    else:
+        extra["PATH"] = os.path.join(os.environ["SYSTEMROOT"], "System32")
+    p = bare(*WAYS[name], **extra)
+    out = p.communicate()[0]
+    assert p.returncode == 0 and out.count("排队出错，这次不排队，直接跑：") == 1 and "开了" in out, out
+
+
+def test_other_systems_open_the_browser_without_queueing(start, bare):
+    fill(start, "quick")
+    fake = "data:text/javascript,Object.defineProperty(process, 'platform', { value: 'linux' })"
+    p = bare(NODE, "--import", fake.replace(" ", "%20"), "tools/open.mjs", FAKE_WAIT="0")
+    out = p.communicate()[0]
+    assert p.returncode == 0 and "排队" not in out and "开了" in out, out
+
+
+def test_every_browser_goes_through_the_one_door():
+    """自己起浏览器会绕过排队。另起带浏览器的脚本的测试要自己先领：等在子进程里会算进它的时限，几个子进程还会各领一个。"""
+    root = TOOLS.parent
+    files = [f for d in ("tools", "tests") for f in (root / d).rglob("*") if f.suffix in (".mjs", ".js", ".py", ".ps1", ".sh") and f != Path(__file__)]
+    text = {f.relative_to(root).as_posix(): f.read_text(encoding="utf-8", errors="replace") for f in files}
+    assert [f for f, t in text.items() if "remote-debugging-" in t] == ["tools/browser_helper.mjs"]
+    opens = [f.split("/")[1] for f, t in text.items() if f.startswith("tools/") and f != "tools/browser_helper.mjs" and "launchHeadlessBrowser(" in t]
+    spawns = [f for f, t in text.items() if f.endswith(".test.mjs") and "spawn(process.execPath" in t and any(o.removesuffix(".mjs") in t for o in opens)]
+    assert len(spawns) >= 4 and [f for f in spawns if "await holdSlot()" not in text[f]] == []

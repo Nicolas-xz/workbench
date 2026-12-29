@@ -32,6 +32,35 @@ def pytest_configure(config):
         config.issue_config_time_warning(UserWarning("data/config.json 没填 vault_dir（或没有这个文件）：测试不知道真实知识库在哪，写保护没开"), stacklevel=2)
 
 
+def _whole_suite(config) -> bool:
+    """要查的是不是全部测试文件：什么都没写、写了目录、把文件全列上，都算。"""
+    asked = [(config.invocation_params.dir / a.split("::")[0]).resolve() for a in config.args]
+    return all(any(p == f or p in f.parents for p in asked) for f in Path(__file__).resolve().parent.glob("test_*.py"))
+
+
+def _queue(config, kind: str) -> None:
+    """没写 check_slot.py 前缀也排队；已经在排队里的不再领。没轮到以 75 结束。"""
+    if config.option.collectonly:
+        return
+    from tools import check_slot
+    with config.pluginmanager.getplugin("capturemanager").global_and_fixture_disabled():  # 不然排队那几句看不到
+        try:
+            check_slot.enter(kind, str(Path(__file__).resolve().parents[1]), check_slot.WAIT[kind])
+        except SystemExit as e:
+            pytest.exit("没轮到，没查", returncode=e.code)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection(session):
+    if _whole_suite(session.config):
+        _queue(session.config, "full")
+
+
+def pytest_collection_finish(session):
+    if any(item.get_closest_marker("browser") for item in session.items):
+        _queue(session.config, "quick")
+
+
 _WRITE_MODES = set("wax+")
 _WRITE_FLAGS = (
     os.O_WRONLY

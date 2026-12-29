@@ -1,7 +1,9 @@
 """对话框的重排工具：改今天的日程、记一笔 change、同步手机日历（这里用假的）、能撤销。"""
 import json
-from datetime import date
+from datetime import date, datetime
 
+import pytest
+import time_machine
 from fastapi.testclient import TestClient
 
 from workbench import api, chat, gcal, mcp_server
@@ -9,6 +11,13 @@ from workbench.config import Config
 
 TODAY = date.today().isoformat()
 ROWS = [["19:00", "20:30", "IoT 滤波", "proj"], ["20:30", "21:15", "自由时间", "life"], ["23:00", "", "睡觉", "life"]]
+
+
+@pytest.fixture(autouse=True)
+def same_day():
+    """跑着过了零点也还是 TODAY。"""
+    with time_machine.travel(datetime.fromisoformat(f"{TODAY}T12:00").astimezone()):
+        yield
 
 
 def setup(tmp_path, monkeypatch):

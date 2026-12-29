@@ -1,6 +1,6 @@
 """12-22 两个旧问题的后端：撤销的组在数据库和 Obsidian 里都没有；补存昨天不搅乱今天。"""
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -96,7 +96,10 @@ def test_emptied_session_id_can_be_reused_safely(app):
     assert store.coach_edit(db, TODAY, TODAY, "d2", new)  # 改动给「下一次」：撤空的那节不算一次
 
 
-def test_saving_yesterday_late_does_not_use_up_todays_coach_edit(app):
+def test_saving_yesterday_late_does_not_use_up_todays_coach_edit(app, monkeypatch):
+    # 跑着过了零点也还是 TODAY：接口认的今天、改动上记的时间都钉在这一天
+    monkeypatch.setattr(api, "date", type("D", (date,), {"today": classmethod(lambda cls: TODAY)}))
+    monkeypatch.setattr(store, "datetime", type("N", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime.combine(TODAY, time(12), tz))}))
     c, db, _, _ = app
     log(c, rows(10), day=TODAY - timedelta(days=5), kind="d1")
     with db:

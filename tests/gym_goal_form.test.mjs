@@ -59,6 +59,8 @@ test.before(async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   br = await launchHeadlessBrowser('gym-goal-');
+  // 跑着过了零点，页面的今天也还是 today
+  await br.cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{const D=Date,add=new D('${today}T12:00')-D.now();window.Date=class extends D{constructor(...a){a.length?super(...a):super(D.now()+add)}static now(){return D.now()+add}}}` });
   const send = br.cdp.send;
   br.cdp.send = (method, params) => {
     let t;

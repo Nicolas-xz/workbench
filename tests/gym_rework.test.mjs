@@ -1,7 +1,7 @@
 // 健身页：记的东西一件不丢、说的都是真结果、几点读到的写清楚、填了一半不白填。假后台在 gym_coach_fake.mjs，全是编的数据。
 import assert from 'node:assert/strict';
 import { scene as makeScene } from './gym_coach_fake.mjs';
-import { AUDIT, BOX, COACH, HERO, LOG, SHUT, TOAST, boot, clock, doSet, ev, fill, has, hasNot, mine, lat, page, plus, press, s, saved, sent, settled, still, tap, text, there, type, until, wait } from './gym_rig.mjs';
+import { AUDIT, BOX, COACH, HERO, LOG, SHUT, TOAST, boot, clock, doSet, ev, fill, has, hasNot, mine, lat, page, plus, press, s, saved, sent, settled, still, tap, text, there, twice, type, until, wait } from './gym_rig.mjs';
 
 const it = boot('gym-rework-ui-');
 const PAIN = COACH + '/pain', HEAL = COACH + '/heal', RESET = COACH + '/reset', WATER = '/api/body/water', STOP = '.gp-stop';
@@ -139,9 +139,7 @@ it('正在存别的时点「好了」：也排着存，不丢；同一个按钮�
   assert.deepEqual(s.next.pains, []);
   await wait(650); // 离上一瓶隔开，不然这一瓶也算手抖
   go = gate();
-  await tap('喝一瓶', '.gy-water');
-  await wait(50);
-  await tap('喝一瓶', '.gy-water');
+  await twice(50, '喝一瓶', '.gy-water');
   go();
   await settled(() => sent(WATER).length === 2, '又喝一瓶');
   await wait(300);

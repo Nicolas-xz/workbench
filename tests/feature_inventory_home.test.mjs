@@ -6,7 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { sleep } from '../tools/browser_helper.mjs';
+import { holdSlot, sleep } from '../tools/browser_helper.mjs';
 import { homeApi } from './home_fake.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), WEB = path.join(ROOT, 'web');
@@ -14,6 +14,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 // slow = { 路径: 晚多少毫秒回，Infinity 是一直不回，字符串是换成这段 js；也可以给函数，每次请求现算 }；接口只给一份空的周计划和 api 里的，其余 404，首页各卡照样画出来、照样能点
 async function inventory(t, slow, env, api = {}) {
+  await holdSlot();
   const server = http.createServer(async (q, r) => {
     const p = new URL(q.url, 'http://x').pathname, f = path.join(WEB, p === '/' ? 'index.html' : p);
     const wait = typeof slow[p] === 'function' ? slow[p]() : slow[p];
@@ -61,7 +62,7 @@ test('首页等超时：打印各文件的等连接、首字节、完成时间�
 
 test('路线中间缺周：总周数和主页一样，照最后一周的号对', { timeout: 120_000 }, async t => {
   const week = { n: 2, title: '编', goal: '编', optional: false, steps: [], done: 0, total: 1 };
-  const out = await inventory(t, {}, { FEATURE_INVENTORY_RENDER_WAIT_MS: '20000' }, { ...homeApi(), '/api/review/weights': [], '/api/route': { weeks: [week], week: 2, next: { title: '编的一步', min: 20, href: '#/learn' }, stuck: false } });
+  const out = await inventory(t, {}, { FEATURE_INVENTORY_RENDER_WAIT_MS: '20000' }, { ...homeApi(), '/api/review/weights': [], '/api/route': { weeks: [week], week: 2, next: { title: '编的一步', min: 20, href: '#/learn' }, stuck: false } }); // 路过
   const line = out.match(/[✓✗] 首页样子 20：.*(\n\s+.*)?/)?.[0] ?? assert.fail(out);
   assert.doesNotMatch(line, /AI 路线|异常/, line);
 });

@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -62,6 +63,10 @@ def _make_git_repo(tmp_path: Path, branch: str = "french-rules"):
     return git
 
 
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 128  # 默认 5：机器忙、收得慢时浏览器一次开的几条连接会被拒，少一个脚本页面就一直空着
+
+
 def _serve_dynamic(handler_fn, *, content_type: str = "text/html; charset=utf-8"):
     """Start a local ephemeral-port HTTP server driven by handler_fn(path, call_index) -> (status, body, headers)."""
     lock = threading.Lock()
@@ -84,10 +89,23 @@ def _serve_dynamic(handler_fn, *, content_type: str = "text/html; charset=utf-8"
         def log_message(self, format, *args):
             return
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv = _Server(("127.0.0.1", 0), Handler)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}", state
+
+
+def test_the_page_server_queues_a_burst_of_connections_while_busy():
+    srv, _, _ = _serve_dynamic(lambda _path, _idx: (200, b"", {}))
+    srv.shutdown()  # 不再收，只剩排队：和机器忙、收得慢一样
+    waiting = []
+    try:
+        for _ in range(40):
+            waiting.append(socket.create_connection(srv.server_address, timeout=5))
+    finally:
+        for s in waiting:
+            s.close()
+        srv.server_close()
 
 
 def _serve_once(status: int, body: bytes, headers: dict[str, str] | None = None, *, content_type: str = "text/html; charset=utf-8"):
@@ -1321,7 +1339,7 @@ def test_run_checks_feature_inventory_exit_3_is_required_skip(tmp_path):
     assert "未通过" in summary2
 
 
-# --- 分份：不开浏览器的同时跑，开浏览器的一个一个跑 ---
+# --- 分份：不开浏览器的同时跑，跑完再开浏览器（分路的规矩在 test_check_lanes.py） ---
 
 
 def _test_repo(tmp_path: Path, files: dict[str, str]) -> str:
@@ -1337,7 +1355,7 @@ def _here(cmd: list[str]) -> list[str]:
     return [sys.executable, *cmd[3:]] if cmd[:3] == ["uv", "run", "python"] else cmd
 
 
-def test_steps_run_together_but_browser_steps_run_alone(tmp_path):
+def test_steps_run_together_and_browser_steps_wait_for_them(tmp_path):
     root = _test_repo(tmp_path, {"x.test.mjs": "", "y.test.mjs": "",
                                  "z.test.mjs": "import { launchHeadlessBrowser } from '../tools/browser_helper.mjs'"})
     spans = {}
@@ -1350,14 +1368,15 @@ def test_steps_run_together_but_browser_steps_run_alone(tmp_path):
 
     start = time.monotonic()
     results, code, *_ = check.run_checks(root, runner=runner, has_config=lambda: True, is_web_changed=lambda _r: True,
-                                         is_server_up=lambda _u: True)
+                                         is_server_up=lambda _u: True, room=lambda _: True)
     took = time.monotonic() - start
     assert took < 3.5, took
     assert code == 0 and len(spans) == len(results) == 8
     browser = [c for c in spans if c.endswith("-m browser") or any(n in c for n in ("z.test", "check_one_screen", "feature_inventory"))]
     assert len(browser) == 4
+    lanes = {b for b in browser if b.endswith("-m browser") or "z.test" in b}  # 这两项可以同时，另两项还是单独
     for b in browser:
-        for other in spans.keys() - {b}:
+        for other in spans.keys() - (lanes if b in lanes else {b}):
             assert spans[b][0] >= spans[other][1] or spans[b][1] <= spans[other][0], (b, other)
     assert all("秒）" in check.format_result(r) for r in results)
 
@@ -1375,7 +1394,7 @@ def test_every_test_lands_in_exactly_one_step(tmp_path):
     assert sorted(map(os.path.basename, node)) == ["n.test.mjs", "o.test.mjs", "p.test.mjs"]
 
     def collect(cmd):
-        out = subprocess.run([*_here(cmd), "--collect-only"], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
+        out = subprocess.run([*_here(cmd), "--collect-only", "-q"], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
         return [line for line in out.splitlines() if "::" in line]
 
     everything = dict(check.build_base_steps(root))["pytest"]

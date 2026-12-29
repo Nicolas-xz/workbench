@@ -73,14 +73,14 @@ T('点清单里的名字打开详情：改时间、挪天、健身动作单都�
   await openGym();
   await r.until("/挪到明天/.test(document.querySelector('#scrim.on')?.innerText)", '详情弹窗');
   assert.match(await text('#scrim'), /改时间、改文字、删掉/);
-  assert.ok(await seen('#scrim a[href="#/gym/train"]'));
+  assert.ok(await seen('#scrim a[href="#/gym/train"]')); // 路过
 });
 T('过期没勾的写出来', async () => { await home(); assert.match(await text('.hm-today'), /过期没勾 1 件[\s\S]*回邮件/); });
-T('周计划入口', async () => { await home(); assert.ok(await seen('.hm-today a[href="#/week"]')); });
+T('周计划入口', async () => { await home(); assert.ok(await seen('.hm-today a[href="#/week"]')); }); // 路过
 T('AI 路线：第几周、这周做什么、能点过去', async () => {
   await home();
   assert.match(await text('.hm-study'), /AI 路线[\s\S]*第 3 周，共 6 周[\s\S]*编的第 2 课/);
-  assert.ok(await seen('.hm-study a[href="#/learn"]'));
+  assert.ok(await seen('.hm-study a[href="#/learn"]')); // 路过
 });
 T('AI 路线：第 1、3 周只有编码课，后端不给，总周数照最后一周的号写', async () => {
   const rt = r.api['/api/route'];
@@ -120,9 +120,9 @@ T('侧栏收起、连着时只有点，字悬停才出；展开时断开照旧�
   assert.equal(x.mark, '"同步："');
   assert.ok(x.text[0] > x.dot[2] && x.text[2] < x.shell[2] && Math.abs(mid(x.text) - mid(x.dot)) <= 2, JSON.stringify(x));
 });
-T('课程进度，能点过去', async () => { await home(); assert.match(await text('.hm-study'), /课程甲[\s\S]*62%/); assert.ok(await seen('.hm-study a[href="#/review"]')); });
-T('法语待练张数和约多少分钟，能点过去', async () => { await home(); assert.match(await text('.hm-study'), /法语待练[\s\S]*3[\s\S]*张，约 5 分钟/); assert.ok(await seen('.hm-study a[href="#/french"]')); });
-T('下一次练什么、开练', async () => { await home(); assert.match(await text('.hm-gym'), /背和二头[\s\S]*约 65 分钟/); assert.ok(await seen('.hm-gym a[href="#/gym/train"]')); });
+T('课程进度，能点过去', async () => { await home(); assert.match(await text('.hm-study'), /课程甲[\s\S]*62%/); assert.ok(await seen('.hm-study a[href="#/review"]')); }); // 路过
+T('法语待练张数和约多少分钟，能点过去', async () => { await home(); assert.match(await text('.hm-study'), /法语待练[\s\S]*3[\s\S]*张，约 5 分钟/); assert.ok(await seen('.hm-study a[href="#/french"]')); }); // 路过
+T('下一次练什么、开练', async () => { await home(); assert.match(await text('.hm-gym'), /背和二头[\s\S]*约 65 分钟/); assert.ok(await seen('.hm-gym a[href="#/gym/train"]')); }); // 路过
 T('每块肌肉练了几组', async () => { await home(); assert.match((await text('.hm-gym')).replace(/\s+/g, ' '), /背 13.*腿 (偏少 )?10/); });
 T('人体图按组数上色，练得多的更红（别的页的样式盖不住它）', async () => {
   await home();
@@ -324,13 +324,13 @@ T('离开主页：悬停提示收掉；点了前沿马上切走，讲解层不�
   await home();
   await r.ev("document.querySelector('.hm-today .k-week>div').dispatchEvent(new PointerEvent('pointerenter'))");
   await r.until("document.querySelector('.k-tip.open')", '提示出来');
-  await r.ev("location.hash='#/week'");
+  await r.ev("location.hash='#/week'"); // 路过
   await r.until("!document.querySelector('.hm')", '走了');
   await r.ev('new Promise(k=>setTimeout(k,300))');
   assert.equal(await r.ev("!!document.querySelector('.k-tip.open')"), false, '提示');
   r.slow['/pages/radar.js'] = 500;
   await home();
-  await r.ev("document.querySelector('.hm-radar .k-lead').click();location.hash='#/week'");
+  await r.ev("document.querySelector('.hm-radar .k-lead').click();location.hash='#/week'"); // 路过
   await r.until("!document.querySelector('.hm')", '走了');
   await r.ev('new Promise(k=>setTimeout(k,1200))');
   assert.ok(await r.ev("performance.getEntriesByName(location.origin+'/pages/radar.js').length"), '讲解层的代码真的到了');
@@ -897,7 +897,7 @@ for (const [name, size, more] of [['平常', PHONE, {}], ['有警报', PHONE, AL
 }, more.alerts ? OWN : {});
 T('电脑导航：每个页面、同步、问 Claude 都在', async () => {
   await home();
-  for (const s of ['week', 'review', 'gym', 'learn', 'french', 'radar']) assert.ok(await r.ev(`[...document.querySelectorAll('.shell a[href="#/${s}"]')].some(e=>e.checkVisibility())`), s);
+  for (const s of ['week', 'review', 'gym', 'learn', 'french', 'radar']) assert.ok(await r.ev(`[...document.querySelectorAll('.shell a[href="#/${s}"]')].some(e=>e.checkVisibility())`), s); // 路过
   assert.ok(await seen('#sync'), '同步');
   assert.ok(await seen('.chat-fab'), '问 Claude');
 });
@@ -951,7 +951,7 @@ T('下一次练什么：明天的写「明天」和几点；回空算没读到�
   assert.match(await text('.hm-gym'), /读不到下一次练什么，稍后会自动再试/);
   assert.doesNotMatch(await text('.hm-gym'), /还没排/);
 });
-T('法语读不到，去练的入口还在', async () => { r.broken.add('/api/french/today'); await r.open(PC); assert.match(await text('.fr'), /读不到法语/); assert.ok(await seen('.fr a[href="#/french"]')); });
+T('法语读不到，去练的入口还在', async () => { r.broken.add('/api/french/today'); await r.open(PC); assert.match(await text('.fr'), /读不到法语/); assert.ok(await seen('.fr a[href="#/french"]')); }); // 路过
 // 一张卡读好几个接口，只有次要的那个坏了：缺的那块要说读不到，别的照画，不拿 0 顶
 for (const [p, card, says, not] of [
   ['/api/log', '.hm-today', /读不到打勾记录，稍后会自动再试/, /过期没勾|做完 \d/],

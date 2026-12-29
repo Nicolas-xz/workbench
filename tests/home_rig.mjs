@@ -16,7 +16,7 @@ const iso = k => { const t = new Date(Date.now() + (k + shift) * 864e5); return 
 export function full() {
   const home = homeApi(), day = iso(0);
   const rows = [['07:00', '07:30', '起床', 'life'], ['08:00', '09:00', '法语听写', 'fr'], ['13:00', '13:50', '回邮件', 'flex'], ['14:00', '15:30', '补完评测表', 'ai'], ['16:00', '17:10', '健身：背和二头', 'must'], ['19:30', '20:40', '编码课', 'code']];
-  const steps = [1, 2, 3, 4].map(k => ({ kind: 'code', id: `3-0${k}`, week: 3, note: '编', min: 20, tag: '', href: '#/learn', ready: true, title: `编的第 ${k} 课：把盆栽养成邻居想要的样子`, done: k < 2 }));
+  const steps = [1, 2, 3, 4].map(k => ({ kind: 'code', id: `3-0${k}`, week: 3, note: '编', min: 20, tag: '', href: '#/learn', ready: true, title: `编的第 ${k} 课：把盆栽养成邻居想要的样子`, done: k < 2 })); // 路过
   const weeks = [1, 2, 3, 4, 5, 6].map(n => ({ n, title: '编', start: day, goal: '编的目标，写成一行', short: `编站${n}`, optional: false, steps: n === 3 ? steps : [], done: n < 3 ? 4 : n === 3 ? 1 : 0, total: 4 }));
   const FIELD = ['creator', 'ai_product', 'ui_design', 'learning', 'quant', 'pkm', 'workbench'];
   const item = (domain, k) => ({ id: `${domain}-${k}`, domain, url: `https://example.com/${domain}-${k}`, has_deep_dive: k === 1, saved_to_topic: false, source: k % 3 ? 'github' : 'x', title: `owner/${domain}-${k}`, one_liner: `编的一句话说明第 ${k} 条，写到大约二十来个字`, pick_reason: '编的理由，讲它能帮上哪一件具体的事，占两行左右', cover_url: null, avatar_url: null, handle: '@bian', author_name: '编', metric: k % 3 ? { kind: 'stars_week', value: 900 * k, total: 21000, estimated: k === 2 } : { kind: 'likes', value: 35 }, spark: k % 3 ? [1, 3, 4, 8] : [], is_read: false, rank: k, score: 90 - k });
