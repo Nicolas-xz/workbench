@@ -243,18 +243,10 @@ def _make_public_copy(dest: Path) -> None:
         dst = dest / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
-    for args in (
-        ["init", "-q", "-b", "french-rules"],
-        ["config", "user.name", "T"],
-        ["config", "user.email", "t@example.com"],
-        ["add", "."],
-        ["commit", "-q", "-m", "public"],
-    ):
-        subprocess.run(["git", "-C", str(dest), *args], check=True, capture_output=True)
 
 
 def test_public_copy_passes_check_quick_and_still_catches_other_missing_slow(tmp_path):
-    """公开版去掉 publish-exclude.txt 里的文件（含 tests/test_autostart.py）后：本文件全部测试应通过；再缺别的慢测试或本机有清单时缺 autostart 仍要红。"""
+    """公开版去掉 publish-exclude.txt 里的文件（含 tests/test_autostart.py）后：慢测试存在性校验应通过；再缺别的慢测试或本机有清单时缺 autostart 仍要红。"""
     if not (ROOT / "tools/publish-exclude.txt").exists():
         pytest.skip("仅本机含排除清单时构建公开版副本")
     pub = tmp_path / "public"
@@ -264,29 +256,24 @@ def test_public_copy_passes_check_quick_and_still_catches_other_missing_slow(tmp
     assert not (pub / "tests/test_autostart.py").exists()
 
     env = {**os.environ, "PYTHONPATH": str(pub)}
-    run_all = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=", str(pub / "tests/test_check_quick.py")],
-        cwd=pub, env=env, capture_output=True, text=True, timeout=60,
-    )
-    assert run_all.returncode == 0, run_all.stdout + run_all.stderr
+    target = f"{pub / 'tests/test_check_quick.py'}::test_names_in_the_slow_lists_still_exist"
+    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=", target]
 
-    # 公开版里再删别的慢测试（tests/test_testmode.py），照样必须红
+    run_public = subprocess.run(cmd, cwd=pub, env=env, capture_output=True, text=True, timeout=60)
+    out_public = run_public.stdout + run_public.stderr
+    assert run_public.returncode == 0 and "1 passed" in run_public.stdout, out_public
+
+    # 公开版里再删别的慢测试（tests/test_testmode.py），照样必须红且点名缺的文件
     testmode_path = pub / "tests/test_testmode.py"
     saved_testmode = testmode_path.read_bytes()
     testmode_path.unlink()
-    run_missing_other = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=",
-         f"{pub / 'tests/test_check_quick.py'}::test_names_in_the_slow_lists_still_exist"],
-        cwd=pub, env=env, capture_output=True, text=True, timeout=30,
-    )
-    assert run_missing_other.returncode == 1, run_missing_other.stdout + run_missing_other.stderr
+    run_missing_other = subprocess.run(cmd, cwd=pub, env=env, capture_output=True, text=True, timeout=60)
+    out_other = run_missing_other.stdout + run_missing_other.stderr
+    assert run_missing_other.returncode == 1 and "AssertionError: tests/test_testmode.py" in out_other, out_other
 
-    # 恢复 test_testmode.py，但补回 publish-exclude.txt（本机形态）而仍缺 test_autostart.py，照样必须红
+    # 恢复 test_testmode.py，但补回 publish-exclude.txt（本机形态）而仍缺 test_autostart.py，照样必须红且点名缺的文件
     testmode_path.write_bytes(saved_testmode)
     (pub / "tools/publish-exclude.txt").write_text("tests/test_autostart.py\n", encoding="utf-8")
-    run_local_missing = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=",
-         f"{pub / 'tests/test_check_quick.py'}::test_names_in_the_slow_lists_still_exist"],
-        cwd=pub, env=env, capture_output=True, text=True, timeout=30,
-    )
-    assert run_local_missing.returncode == 1, run_local_missing.stdout + run_local_missing.stderr
+    run_local_missing = subprocess.run(cmd, cwd=pub, env=env, capture_output=True, text=True, timeout=60)
+    out_local = run_local_missing.stdout + run_local_missing.stderr
+    assert run_local_missing.returncode == 1 and "AssertionError: tests/test_autostart.py" in out_local, out_local

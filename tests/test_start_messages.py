@@ -1167,8 +1167,12 @@ def test_b_failed_sync_does_not_write_ready_marker(tmp_path):
     assert not (tmp_path / ".venv-start" / ".workbench-ready").exists()
 
 
-def test_b_link_venv_is_refused_and_target_untouched(tmp_path):
-    """如果 .venv-start 是目录链接（junction），拒绝改动且目标文件夹内容不动。"""
+@pytest.mark.parametrize("link_name,expected_msg", [
+    (".venv-start", ".venv-start 是链接"),
+    (".workbench-prepare.lock", ".workbench-prepare.lock 是链接"),
+])
+def test_b_link_venv_is_refused_and_target_untouched(tmp_path, link_name, expected_msg):
+    """如果 .venv-start 或 .workbench-prepare.lock 是目录链接（junction），拒绝改动且目标文件夹内容不动。"""
     import _winapi
 
     work = tmp_path / "app"
@@ -1176,15 +1180,16 @@ def test_b_link_venv_is_refused_and_target_untouched(tmp_path):
     outside.mkdir()
     (outside / "keep.txt").write_text("do not touch", encoding="utf-8")
     _copy_starter_files(work, with_lock=True)
-    _winapi.CreateJunction(str(outside), str(work / ".venv-start"))
+    _winapi.CreateJunction(str(outside), str(work / link_name))
 
     r = _run_cmd(work, _base_env(work), stdin_bytes=b"1\r\n\r\n", timeout=30)
     out = _decode(r.stdout + r.stderr)
     assert r.returncode == 1
-    assert "链接" in out
+    assert expected_msg in out
     assert "If scripts are blocked" not in out
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
     assert (outside / "keep.txt").read_text(encoding="utf-8") == "do not touch"
-    assert (work / ".venv-start").is_junction()
+    assert (work / link_name).is_junction()
 
 
 def test_b_concurrent_prepare_waits_and_recovers_after_holder_killed(tmp_path):

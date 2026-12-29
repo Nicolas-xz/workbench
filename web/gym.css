@@ -336,6 +336,13 @@ body[data-m=gym] .top { display: none; }
   .pg-gym .gy-log li > * { min-height: 24px; }
 }
 
+/* 窄又矮的电脑窗口，训练态：人体卡固定 300px，省下的高度给「做到哪了」；中间那列收窄，长动作名放得下一行。能排几行见 tests/gym_narrow.test.mjs */
+@media (min-width: 1001px) and (max-width: 1180px) and (max-height: 820px) {
+  .pg-gym .gp:has(.gy-log) { grid-template-rows: 300px minmax(min-content, 1fr) minmax(min-content, 1fr); }
+  .pg-gym .gy-log li > * { grid-template-columns: minmax(0, 1fr) minmax(48px, max-content) 96px; gap: 6px; }
+  .pg-gym .gp > .gy-log { padding-bottom: 12px; } /* 10 行里 3 行折两行时差 1px，一冒滚动条名字就全折了 */
+}
+
 /* 最矮的一档（1280×720）：教练那句和「和谁交替做」都占两行时也放得下 */
 @media (min-width: 1001px) and (max-height: 760px) {
   .pg-gym .idle .gy-now h3 { font-size: 14px; line-height: 20px; }

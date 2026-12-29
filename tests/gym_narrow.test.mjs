@@ -167,3 +167,42 @@ test('动作条：键盘走得到最后一个，回车就换成它', { skip: !ow
 test('页面一直不出来：报「没画出来」，带上地址', { skip: !own && '只用自带数据', timeout: LIMIT }, async () => {
   await assert.rejects(go(null, 1000), /页面 [\d.]+ 秒没画出来.*#\/gym 页面开头：/);
 });
+
+// 训练页右下「做到哪了」在窄矮电脑窗口（1001–1180 宽、高 ≤820）保证不用滚的行数：10 行（其中 3 行是 11 字长名折两行），或 12 行短名。
+// 11 字是动作库里最长的名字。代码里没有行数上限（教练可以排更多，换掉了 / 不排了还会加行），超过这个数在框内滚，是定好的：卡就这么高，再压人体图就看不清了
+const LONG = '引体向上（或辅助引体）';
+const logFake = (n, gone, name) => {
+  const d = fake({ n }), set = (exercise_id, weight, sets = 2) => Array.from({ length: sets }, (_, i) => ({ exercise_id, set_no: i + 1, weight, reps: 30, pain: false }));
+  const lost = Array.from({ length: gone }, (_, i) => `g${i}`);
+  d['/api/gym/next'].pairs.forEach(p => { p.a.zh = name; });
+  d['/api/gym/next'].open = { n: 4 + gone * 10, logged: [...set('x1', 102.5), ...set('x2', 102.5), ...lost.flatMap(id => set(id, 20, 10)) /* 记到两位数：状态字宽一截，长名一定折两行 */] };
+  d['/api/gym/exercises'] = Object.fromEntries(lost.map(id => [id, { zh: name, primary: 'back' }]));
+  return d;
+};
+for (const [title, n, gone, name] of [['10 行、3 行长名折两行', 7, 3, LONG], ['12 行短名', 12, 0, '高位下拉']]) test(`训练页做到哪了不用滚：${title}`, { skip: !own && '只用自带数据', timeout: LIMIT }, async () => {
+  for (const [w, h] of [[1024, 768], [1180, 800], [1001, 768]]) {
+    await size(w, h);
+    data = logFake(n, gone, name);
+    await br.cdp.send('Page.navigate', { url: 'about:blank' });
+    await ev('localStorage.clear()').catch(() => {});
+    await br.cdp.send('Page.navigate', { url: `${base}/?${++nth}#/gym/train` });
+    for (const t = Date.now(); !await ev(`document.querySelectorAll('.gy-log li').length===${n + gone}`);) {
+      assert.ok(Date.now() - t < 20_000, `没画出 ${n + gone} 行：${await ev('document.body.innerText.slice(0,300)')}`);
+      await new Promise(r => setTimeout(r, 50));
+    }
+    await ev(buildSettleExpr(1500, 60));
+    if (!await frame()) { await br.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 1 }); await frame(); }
+    if (process.env.GYM_SHOT) fs.writeFileSync(path.join(process.env.GYM_SHOT, `${n + gone}-${w}x${h}.png`), Buffer.from((await br.cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+    const r = await ev(`(()=>{const u=document.querySelector('.gy-log ul'),li=[...u.children],c=document.querySelector('.gp-body'),end=c.getBoundingClientRect().bottom;
+      return{page:document.documentElement.scrollHeight-innerHeight,w:u.clientWidth,over:u.scrollHeight-u.clientHeight,ul:u.clientHeight,rows:li.map(e=>Math.round(e.getBoundingClientRect().height)),
+        two:li.filter(e=>{const s=e.querySelector('span');return s.getBoundingClientRect().height>30}).length,
+        cut:li.filter(e=>[...e.firstElementChild.children].some(x=>x.scrollWidth>x.clientWidth+1&&x.clientWidth)).length,
+        out:[...c.querySelectorAll('*')].filter(e=>e.getClientRects().length&&e.getBoundingClientRect().bottom>end+.5).length}})()`);
+    const at = `${w}×${h} ${JSON.stringify(r)}`;
+    if (process.env.GYM_SHOT) console.log(title, at);
+    assert.ok(r.over <= 4, `框里要上下滚：${at}`);
+    assert.equal(r.two, w < 1100 ? gone : 0, `只有 1024 这一档带「不排了」的长名行折两行：${at}`); // 宽一点就放得下一行
+    assert.deepEqual([r.cut, r.out], [0, 0], `裁字或人体卡掉出：${at}`);
+    assert.deepEqual(await ev(AUDIT), [], at);
+  }
+});
