@@ -504,7 +504,9 @@ def generate_daily(cfg, today: date, client=None) -> list[dict]:
 
 
 def _kick(cfg, today: date) -> bool:
-    """后台出今天的题（AI 要十几秒，不能卡住页面）。失败了 10 分钟后才再试。返回是不是正在出。"""
+    """后台出今天的题（AI 要十几秒，不能卡住页面）。失败了 10 分钟后才再试。返回是不是正在出；AI 用不了就不起。"""
+    if chat.no_ai():
+        return False
     t = today.isoformat()
     with _gen_lock:
         if time.time() - _gen_tried.get(t, 0) < 600:

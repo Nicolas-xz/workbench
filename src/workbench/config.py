@@ -40,6 +40,15 @@ class Config:
     skills_dir: str = ""     # 技能清单.md 放在知识库的哪个文件夹；不填放根目录
     radar_x_accounts_file: str | None = None  # 各领域 X 账号文件的路径（账号只存那一份，不写进这里）
     radar_fetch_at: str | None = None  # 每天定时抓取的本地钟点（24 小时制 "HH:MM"，如 "08:30"），只用来显示下次几点抓
+    manage_schedule: bool = False  # 仅显式 true 允许新建日程中的日期
+
+
+def learning_dir(cfg) -> Path | None:
+    if cfg.map_progress_json:
+        return Path(cfg.map_progress_json).parent
+    if cfg.vault_dir:
+        return Path(cfg.vault_dir) / "04-AI学习"
+    return None
 
 
 def load_config(path: Path = Path("data/config.json")) -> Config:
@@ -82,7 +91,7 @@ ENV_FILE = Path(__file__).resolve().parents[2] / "data" / ".env"
 def _dotenv(name: str, path: Path | None = None) -> str | None:
     """工作台私有的本地密钥文件 data/.env（不进 git，避免污染全局环境变量）。"""
     try:
-        text = (ENV_FILE if path is None else path).read_text(encoding="utf-8-sig")
+        text = (ENV_FILE if path is None else path).read_text(encoding="utf-8-sig", errors="replace")  # 记事本可能把中文注释存成 GBK；密钥是英文，照样读得到
     except OSError:
         return None
     for line in text.splitlines():
@@ -98,6 +107,8 @@ def _dotenv(name: str, path: Path | None = None) -> str | None:
 
 def env(name: str) -> str | None:
     """环境变量：先看进程环境，再看工作台私有 data/.env，最后读 Windows 用户注册表。"""
+    if os.environ.get("WORKBENCH_DEMO") == "1" and os.environ.get("WORKBENCH_TEST_DIR"):
+        return None  # 演示库不用本机凭据
     v = os.environ.get(name) or _dotenv(name)
     if v or os.name != "nt":
         return v

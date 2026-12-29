@@ -358,7 +358,8 @@ def edit_schedule(op: str, day: str, start: str, title: str | None = None, end: 
     a = {k: v for k, v in locals().items() if v is not None}
     cfg = load_config()
     try:
-        out = schedule_edit.edit(cfg.schedule_json, a, kept_db=kept.path_for(cfg))
+        out = schedule_edit.edit(cfg.schedule_json, a, kept_db=kept.path_for(cfg),
+                                 manage_schedule=cfg.manage_schedule)
     except (schedule_edit.Conflict, schedule_edit.Half, schedule_edit.KeptBusy, ValueError, KeyError, TypeError) as e:
         return {"error": str(e)}
     except OSError:

@@ -13,7 +13,7 @@ import * as k from '../kit.js';
 // 主页（12-25 用户定的第 4 版样页）：只把真数据交给 kit.js 的零件，自己不画东西；谁放哪、多大在 home.css。
 // 数字都从日程、笔记、记录里现算，没有就照实说没有；一个接口坏了只坏那一张卡
 const { h } = k;
-const NOT_SCHEDULED = '今天还没排，早上的定时任务跑完就有'; // 和后端 NOTHING_TODAY 同一句
+import { scheduleEmpty, homeRadarEmpty } from '../empty-copy.js';
 const WAIT = 15000; // 手机刚醒网络卡住时，请求不能一直挂着
 const BAND = { from: 420, to: 1380 }; // 时间带画 7 点到 23 点，更早更晚的安排会把它撑开
 const SHOWN_WEIGHT = 14; // 体重超过这么多天没记，就不把旧数当成现在的
@@ -215,7 +215,7 @@ export async function render(root, alive) {
       week && !blind ? k.weekStrip(week.days.slice(0, 7).map(d => { const ws = d.date === dateKey ? xs : (d.rows || []).filter(r => r[3] !== 'life'); return { name: WD[weekday(new Date(`${d.date}T00:00`))], date: +d.date.slice(8), today: d.date === dateKey, total: ws.length, done: ws.filter(r => done.has(doneKey(d.date, r))).length }; }))
         : h('p', { class: 'k-note' }, late(blind ? '打勾记录' : '这一周')), // 没读到就不说做完几件、哪件过期
       !main.length && over.length ? h('h3', null, lateText) : null,
-      list.length ? fitBox(list.map(rowOf), { onMore: all, foot: main.length && over.length ? h('button', { class: 'k-more slim', type: 'button', onclick: all }, lateText) : null }) : k.emptyState({ text: today.error || NOT_SCHEDULED }),
+      list.length ? fitBox(list.map(rowOf), { onMore: all, foot: main.length && over.length ? h('button', { class: 'k-more slim', type: 'button', onclick: all }, lateText) : null }) : k.emptyState({ text: scheduleEmpty(today) }),
       main.length && over.length ? h('div', { class: 'hm-late' }, h('h3', null, lateText), fitBox(over.map(rowOf), { onMore: all })) : null);
     fitToday();
     fillAll();
@@ -453,7 +453,7 @@ export async function render(root, alive) {
     });
     radarData = d;
     const [, m, day] = d.date?.split('-') || [];
-    putRadar({ items, when: !d.stale ? '今天' : m ? `${+m} 月 ${+day} 日的` : '以前的', state: items.length ? null : 'empty', message: d.stale ? '今天的还没整理出来' : '今天没有够好的', onOpen: (o, from) => openReader(o.id, from) });
+    putRadar({ items, when: !d.stale ? '今天' : m ? `${+m} 月 ${+day} 日的` : '以前的', state: items.length ? null : 'empty', message: homeRadarEmpty(d), onOpen: (o, from) => openReader(o.id, from) });
     reader?.then(r => r.set(d), () => {});
     if (at && !at.isConnected) { // 换了位置、改了名也跟着那一条；同一条在两个领域都有时先认原来那个领域
       const field = b => b.querySelector('.k-field').textContent, same = [...radarP.box.querySelectorAll('[data-id]')].filter(b => b.dataset.id === at.dataset.id);

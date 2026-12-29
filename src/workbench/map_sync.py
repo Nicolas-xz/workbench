@@ -87,7 +87,7 @@ def _load(p):
 
 
 def read(path):
-    return _load(Path(path))[0]
+    return _load(Path(path))[0] if path else None
 
 
 def write(path, incoming):

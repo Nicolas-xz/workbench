@@ -25,3 +25,5 @@ finetune/outputs/
 # 本机交接笔记和别家网站的参考截图（有版权）不进公开仓库
 .claude/orca-handoff.md
 .impeccable/reference/
+/.venv-start/
+/.demo/

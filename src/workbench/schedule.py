@@ -120,18 +120,23 @@ def today_view(cfg: Config, now: datetime) -> dict:
     later = [r for r in rows if r[0] > t]
     # 行可能重叠（通勤时听英语）：取开始时间在现在之后最早的一行，并列取先出现的
     nxt = min(later, key=lambda r: r[0]) if later else None
+    empty = NOTHING_TODAY
+    if not rows and cfg.manage_schedule is True:
+        empty = ("今天还没排，去周计划点「新建安排」" if schedule_data(cfg)[0] is not None
+                 else "日程文件未读到，请检查数据盘和配置路径")
     return {
         "date": now.date().isoformat(),
         "source": day.source if day else None,
         "planned_on": planned_on,
         "rows": [list(r) for r in rows],
         "next": list(nxt) if nxt else None,
-        "error": None if rows else (schedule_data(cfg)[1] or NOTHING_TODAY),
+        "error": None if rows else (schedule_data(cfg)[1] or empty),
     }
 
 
 def week_view(cfg: Config, start: date, n: int = 7) -> dict:
     days = []
+    managed = cfg.manage_schedule is True and schedule_data(cfg)[0] is not None
     for i in range(n):
         d = start + timedelta(days=i)
         day, _ = load_day(cfg, d)
@@ -140,7 +145,7 @@ def week_view(cfg: Config, start: date, n: int = 7) -> dict:
             "head": day.head if day else "",
             "note": day.note if day else "",
             "rows": [list(r) for r in day.rows] if day else [],
-            "source": day.source if day else None,
+            "source": day.source if day else ("managed" if managed else None),
         })
     return {"start": start.isoformat(), "days": days}
 

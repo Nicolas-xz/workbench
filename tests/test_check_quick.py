@@ -26,12 +26,12 @@ def repo(tmp_path):
     for name, text in {
         "tests/test_a.py": "from workbench import (\n    a,\n)\n",
         "tests/test_b.py": "",
-        "tests/test_autostart.py": "SCRIPT = 'autostart.ps1'\n",
+        "tests/test_autostart.py": "SCRIPT = 'fixture-start.ps1'\n",
         "tests/x.test.mjs": "import '../web/x.js'\n",
         "src/workbench/a.py": "x = 1\n",
         "src/workbench/b.py": "x = 1\n",
         "web/x.js": "export const x = 1;\n",
-        "autostart.ps1": "",
+        "fixture-start.ps1": "",
         "notes.md": "",
     }.items():
         p = tmp_path / name
@@ -95,7 +95,7 @@ def test_no_test_file_is_silently_dropped(quick, repo, capsys):
 
 
 def test_slow_test_runs_when_the_change_touches_it(quick, repo, capsys):
-    (repo / "autostart.ps1").write_text("changed", encoding="utf-8")
+    (repo / "fixture-start.ps1").write_text("changed", encoding="utf-8")
     r = Runner()
     _, out = go(quick, repo, capsys, r)
     assert r.ran("tests/test_autostart.py")

@@ -6,6 +6,8 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
+from workbench.config import learning_dir
+
 from workbench.lessons import BadNote, NotReady, _bullets, _front, append_record, check_quiz, miss_lines
 from workbench.schedule_edit import _write_atomic
 
@@ -13,7 +15,10 @@ SECTIONS = {"讲给十五岁的你": "teach", "电脑一步步怎么跑": "trace
 
 
 def root(cfg) -> Path:
-    return Path(cfg.map_progress_json).parent / "编码课"
+    directory = learning_dir(cfg)
+    if directory is None:
+        raise FileNotFoundError("还没配置学习目录")
+    return directory / "编码课"
 
 
 def _state_path(cfg) -> Path:
@@ -42,6 +47,8 @@ def _num(p: Path) -> list:
 
 
 def _files(cfg) -> list[Path]:
+    if learning_dir(cfg) is None:
+        return []
     r = root(cfg)
     return sorted((p for p in r.glob("*/py*.md")), key=lambda p: (_num(p.parent), _num(p))) if r.is_dir() else []
 
@@ -173,6 +180,8 @@ def progress(lid: str, cfg, exps: list[dict], quiz: bool = False, wrong: list[di
 def levels(cfg, exps: list[dict]) -> list[dict]:
     """路线图（用户 11-28）：编码课/ 下每个「第N级」文件夹是一级，_级.md 写这一级叫什么（title）、讲什么（about）、
     学完能做什么（goal）、和自己项目的关系（project），正文 - 列表是打算讲的课；课还没出的级只显示这些标题。"""
+    if learning_dir(cfg) is None:
+        return []
     r = root(cfg)
     if not r.is_dir():
         return []

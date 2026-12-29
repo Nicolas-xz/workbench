@@ -1,6 +1,7 @@
 // 前沿：扫一眼就有一条想点的，点开在正中间读完整。
 // 总览 = 封面 + 每天几条 + 七个领域各一张卡；点领域进列表；讲解层开在正中。
 // 主页也借讲解层用：reader(root, alive, { data, changed })，用法见 web/pages/today.js
+import { radarUnset, radarNever } from '../empty-copy.js';
 import { every, foldButton, live, onLeave } from '../app.js';
 import {
   h, num, signed, icon, button, iconButton, tag, topBar, toggle,
@@ -1084,9 +1085,9 @@ export async function render(root, alive) {
     const errs = [troubleBar(refreshErr, 'refresh-err'), troubleBar(daysErr, 'days-err')].filter(Boolean);
     if (!items().length) {
       const n = before && (only ? before.unread : before.total), name = before && dayText(before.day, today);
-      const headline = everyD(s => s.unset) ? '来源还没配好'
+      const headline = everyD(s => s.unset) ? radarUnset(data)
         : everyD(s => s.unset || s.failed) ? '这次没抓到'
-          : !data.date ? '还没抓过，抓完第一次就有了'
+          : !data.date ? radarNever(data, next)
             : `${when()}没有新的`;
       return [
         nothing(headline,

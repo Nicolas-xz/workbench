@@ -14,6 +14,8 @@ import threading
 from datetime import date
 from pathlib import Path
 
+from workbench.config import learning_dir
+
 from workbench import code_course, lessons
 from workbench.schedule_edit import _write_atomic
 
@@ -61,8 +63,9 @@ def _video_title(note: str) -> tuple[str, str]:
     return head + ("：" + points if points else ""), "片段 " + " + ".join(clips)
 
 
-def path(cfg) -> Path:
-    return Path(cfg.map_progress_json).parent / FILE
+def path(cfg) -> Path | None:
+    root = learning_dir(cfg)
+    return root / FILE if root else None
 
 
 def checks_path(cfg) -> Path:
@@ -149,6 +152,8 @@ def toggle(cfg, sid: str, day: date, done: bool | None = None) -> bool:
     if done is not None and not isinstance(done, bool):
         raise TypeError("done 必须是布尔值")
     with _LOCK:
+        if path(cfg) is None:
+            raise KeyError(sid)
         try:
             weeks = _scan(path(cfg).read_text(encoding="utf-8-sig"))[0]
         except FileNotFoundError:
@@ -241,10 +246,13 @@ def open_day(cfg, exps: list[dict], today: date | None = None) -> dict:
 
 def _build(cfg, exps: list[dict], today: date, saved: dict | None) -> tuple[dict, list[str]]:
     """返回（给页面的整份，今天要存的课号；没有要存的是空的）"""
+    if path(cfg) is None:
+        return _empty("先在配置中填写 vault_dir，再在库里写 04-AI学习/学习路线.md"), []
     try:
         weeks, stray, dup = _scan(path(cfg).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        return _empty(f"还没有学习路线：在库里写 04-AI学习/{FILE}"), []
+        where = "在地图进度文件旁写 " if cfg.manage_schedule is True and cfg.map_progress_json else "在库里写 04-AI学习/"
+        return _empty(f"还没有学习路线：{where}{FILE}"), []
     if not weeks:
         return _empty("学习路线里没有认得的周头（## 第N周 ｜ 标题 ｜ YYYY-MM-DD）"), []
     had = [bool(w["steps"]) for w in weeks]

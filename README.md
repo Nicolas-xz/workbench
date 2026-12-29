@@ -2,6 +2,26 @@
 
 **English** | [中文说明](README.zh.md)
 
+## Open in three steps on Windows
+
+1. On the repository page, click the green **Code** button and choose **Download ZIP**.
+2. Right-click the ZIP in Downloads, select **Extract All**, then open the extracted folder containing start.cmd. Extract to a short path such as `D:\workbench`: setup fails if the full path gets too long.
+3. Double-click **start.cmd** (Windows Command Script if extensions are hidden). If asked, type **Y** and press Enter to install uv from its official site, or **N** to cancel. Stay online for a few minutes while uv prepares Python and the runtime. Enter **1** for the demo.
+
+The browser opens a Chinese dashboard marked **这是演示数据**. Try checking off a task or exploring the weekly planner, exams, workouts, learning route, French exercises and radar. Each day gets a separate folder in `.demo/`. Reopening on the same day keeps edits. The demo blocks external services.
+
+**Stop and switch** by closing the launcher window (closing the browser alone leaves the service running). Close the old tab, double-click again, type **2** (shown in the menu as **用我自己的数据**, “use my own data”) and press Enter. At the next prompt, press Enter to create **我的工作台** in Documents or enter a full path to a new folder. The schedule starts empty. Use **周计划 → 新建安排** to add an item. Edit the included sample course and learning route as needed. An existing `data/config.json` is reused unchanged without creating files in the vault. Back up both the extracted folder’s `data/` and your chosen vault before upgrading.
+
+| Problem | What to do |
+|---|---|
+| Missing files or window disappears | Extract the whole ZIP before launching. |
+| Company policy blocks scripts | Ask your administrator to allow the script or use a computer that permits PowerShell. |
+| Download or setup failed | Check connectivity, free space and write permissions, then retry. |
+| uv installation failed | Follow the [official instructions](https://docs.astral.sh/uv/getting-started/installation/) and reopen the launcher. |
+| All ports busy | Close your previous launcher windows and retry. The launcher tries 8890–8899 and leaves existing processes alone. |
+
+If the browser stays closed, copy the local URL printed in the launcher.
+
 A local-first personal dashboard template: daily schedule, weekly planner, course revision, gym tracking, AI learning, French practice, and a daily AI radar—with an optional AI assistant and MCP server.
 
 Clone it, point it at your own files, and make it yours. One person per install; all data stays on your machine (SQLite and an Obsidian vault) and is never part of this repository.
@@ -44,35 +64,13 @@ Clone it, point it at your own files, and make it yours. One person per install;
 | Gym AI coach, French speaking feedback, weekly habit proposals | Disabled / returns notice | `ANTHROPIC_API_KEY` |
 | Google Calendar sync, live bus times, Bark reminders | Disabled / skipped | `gcal_dir` credentials, `bus_url`, or `BARK_KEY` |
 
-## Quick start
+## Manual launch and development
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
-
-```bash
-uv sync
-mkdir -p data
-cp config.example.json data/config.json   # edit paths to point to your own files
-uv run python -m workbench                # http://127.0.0.1:8790
-```
-
-To use a different port (for example `8792`), set `WORKBENCH_PORT`:
-
-```bash
-WORKBENCH_PORT=8792 uv run python -m workbench
-# PowerShell: $env:WORKBENCH_PORT=8792; uv run python -m workbench
-```
-
-Run tests:
-
-```bash
-uv run pytest
-```
-
-> **Note:** On a brand-new install with placeholder paths from `config.example.json`, the web server starts and serves the UI cleanly, showing empty/missing-file states for data sources you have not pointed at your own vault yet.
+With uv, your configuration and files ready, run `uv sync --no-dev` and `uv run --no-dev python -m workbench`. The manual server defaults to port 8790. Set WORKBENCH_PORT to change it. Running `uv run pytest` also downloads development dependencies.
 
 ## Configuration
 
-Everything personal lives in `data/` (gitignored). Copy `config.example.json` to `data/config.json` and fill in the keys you need; optional keys can be omitted or left empty.
+The launcher writes data/config.json. For manual setup, use config.example.json as a reference and replace placeholder paths. The first four keys are required. Omit unused optional keys.
 
 ### Core keys (`data/config.json`)
 
@@ -82,20 +80,49 @@ Everything personal lives in `data/` (gitignored). Copy `config.example.json` to
 | `courses_dir` | Directory containing per-course revision checklists (`复习进度.md`). |
 | `db_path` | SQLite database path (default: `data/workbench.db`). |
 | `vault_name` | Obsidian vault name used in `obsidian://` links. |
+| manage_schedule | Set to true to allow new dates in an existing schedule. Defaults to false. Missing files are never recreated by the server. |
 | `vault_dir` | Root directory of your Obsidian vault (read-only note search, daily radar note, workout/question copies). |
 | `memory_dir` | Folder for long-term memory Markdown files (optional). |
 | `practice_dir` | Folder for hands-on practice files (optional). |
 | `gcal_dir` | Folder containing Google Calendar `credentials.json` / `token.json` (optional). |
-| `timezone` | IANA timezone (default: `Europe/Paris`). |
+| `timezone` | IANA timezone (launcher uses the computer setting, manual default: `Europe/Paris`). |
 | `session_minutes` | Default study block length in minutes (default: `90`). |
 | `day_words` | Extra keywords marking schedule titles as `fixed`, `free`, or `meal` (merged with built-in defaults). |
 | `skills_dir` | Vault subfolder where the generated skills list (`技能清单.md`) is written. |
-| `map_html`, `map_storage_key`, `map_progress_json` | Legacy map path and progress JSON (can be left empty/omitted). |
+| `map_html`, `map_storage_key`, `map_progress_json` | Legacy map path, storage key and progress JSON. Saving AI lesson passes requires the progress path. |
 | `about_me` | One-sentence learner profile passed to the French coach and tutor. |
 | `bus_url` | Opendatasoft `.../exports/json` timetable endpoint for live bus times (empty disables it). |
 | `commute_hint` | Your usual stop and line for chat bus lookups. |
 | `french_scenes` | Custom daily speaking scenes as `[French, translation]` pairs. |
 | `coach_monthly_usd` | Optional monthly spending cap (USD) for the gym AI coach (`null` = no limit). |
+
+### Three minimal UTF-8 files
+
+Adjust dates as needed. Check your drive and paths before replacing missing files.
+
+**日程.json** at schedule_json. Each row gives start, end, title and category. Use an empty object for days to start blank.
+
+```json
+{"updated":"2027-01-20T08:00:00+00:00","days":{"2027-01-20":{"rows":[["09:00","09:30","画云图","flex"]]}}}
+```
+
+**云图入门/复习进度.md** under courses_dir, one folder per course.
+
+```markdown
+---
+考试: 2027-01-28
+---
+- [x] 辨认云层
+- [ ] 画一张云图
+```
+
+**04-AI学习/学习路线.md** under vault_dir, or beside map_progress_json when specified. Use unique step IDs.
+
+```markdown
+## 第1周 ｜ 观察天气 ｜ 2027-01-18
+- wf:cloud 写下观察结果（15）
+- iv:rain 解释为什么会下雨（20）
+```
 
 ### AI Radar keys (`data/config.json`)
 

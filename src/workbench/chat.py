@@ -203,16 +203,20 @@ def about(cfg) -> str:
     return f"\n\n学生背景：{cfg.about_me}" if getattr(cfg, "about_me", "") else ""
 
 
+def no_ai() -> str | None:
+    """structured() 现在用不了 AI 的原因，能用就是 None。页面说「正在生成」前也问它，免得两边各判各的。"""
+    if testmode.on():
+        return testmode.NO_NET
+    return None if _key() else "还没设置 ANTHROPIC_API_KEY"
+
+
 def structured(system: str, content: str, schema: dict, who: str, client=None, max_tokens: int = 2000) -> tuple[dict | None, str | None]:
     """调一次 Claude，要一份照 schema 的 JSON：成功 (结果, None)，失败 (None, 给用户看的一句原因)。who 是这句原因里的称呼。"""
-    if client is None and testmode.on():
-        return None, testmode.NO_NET
+    if client is None and (why := no_ai()):
+        return None, why
     try:
         if client is None:
-            key = _key()
-            if not key:
-                return None, "还没设置 ANTHROPIC_API_KEY"
-            client = anthropic.Anthropic(api_key=key)
+            client = anthropic.Anthropic(api_key=_key())
         msg = client.beta.messages.create(
             model=MODEL, max_tokens=max_tokens, system=system,
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},

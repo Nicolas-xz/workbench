@@ -6,6 +6,8 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
+from workbench.config import learning_dir
+
 from workbench import ai_graph, map_sync
 from workbench.config import load_config
 
@@ -24,7 +26,10 @@ class BadNote(Exception):
 
 
 def notes_dir(cfg) -> Path:
-    return Path(cfg.map_progress_json).parent / "AI学习课"
+    root = learning_dir(cfg)
+    if root is None:
+        raise FileNotFoundError("还没配置学习目录")
+    return root / "AI学习课"
 
 
 @lru_cache(maxsize=2)
@@ -249,6 +254,8 @@ def _entry(l: dict, wrong: list[dict]) -> str:
 def passed(lid: str, wrong: list[dict], cfg=None) -> dict:
     """先记学习记录（写不进就抛 OSError，进度不动），再标进度。同一课只记一段。"""
     cfg = cfg or load_config()
+    if not cfg.map_progress_json:
+        raise BadNote("请先在配置中填写 map_progress_json 来保存进度")
     l = get(lid, cfg)
     recorded = append_record(cfg, _marker(lid), _entry(l, wrong))
     cur = map_sync.read(cfg.map_progress_json)
@@ -282,6 +289,8 @@ def _wk(p: Path):
 def catalog(cfg=None) -> list[dict]:
     """全部课：每个专题文件夹一组（按文件夹名），所有 第NN周 文件夹并成最后一组。"""
     cfg = cfg or load_config()
+    if learning_dir(cfg) is None:
+        return []
     root, done, groups, weeks = notes_dir(cfg), _done(cfg), [], []
     for d in sorted(x for x in root.iterdir() if x.is_dir()) if root.is_dir() else []:
         if t := _topic(d):

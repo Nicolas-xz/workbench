@@ -40,6 +40,8 @@ def _cid(prefix: str, src: str, key: str) -> str:
 
 
 def _parse_record(cfg) -> list[dict]:
+    if lessons.learning_dir(cfg) is None:
+        return []
     rec = lessons.notes_dir(cfg) / lessons.RECORD
     if not rec.is_file():
         return []
@@ -124,6 +126,8 @@ def _enrich_mcq(cfg, items: list[dict]) -> None:
 
 def _passed_feynman(cfg) -> list[dict]:
     """已过关的 AI 课（即使当天 4/4 全对）自动抽出 1 张费曼核心考点卡进入 D+1/3/7/14/30 间隔回测。"""
+    if lessons.learning_dir(cfg) is None:
+        return []
     rec = lessons.notes_dir(cfg) / lessons.RECORD
     if not rec.is_file():
         return []

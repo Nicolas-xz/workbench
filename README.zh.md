@@ -2,9 +2,29 @@
 
 [English](README.md) | **中文说明**
 
-本地优先的个人工作台模板：把日程、周计划、课程复习、健身、AI 学习、法语练习和前沿雷达收到一屏里，可选接上 AI 助手和 MCP 服务。一份安装只服务一个人，个人数据全部留在本机 `data/` 和 Obsidian 知识库里，不进仓库。
+## 三步打开
 
-本文保留完整中文运维说明（前沿雷达抓取、每日整理、测试模式、版本与备份恢复）。快速上手、配置表与截图总览见 [README.md](README.md)。
+1. 在 GitHub 仓库首页点绿色 **Code** 按钮，选 **Download ZIP**。
+2. 在 Windows 下载文件夹里右键 ZIP，点 **全部解压**。打开解压后的文件夹，再打开里面那层能看到 start.cmd 的文件夹。解压到浅一点的文件夹，路径太长会装不上。
+3. 双击 **start.cmd**（隐藏扩展名时找类型为「Windows 命令脚本」的 start）。第一次会询问是否从官方安装 uv，输入 **Y** 回车同意，**N** 取消。uv 会准备 Python 和运行文件，联网等几分钟即可。输入 **1** 回车看演示。
+
+浏览器会打开中文工作台。顶栏写着「这是演示数据」，可以试着勾掉今天的安排、查看课程考试日，或打开健身、学习、法语和前沿。演示按日期存在 `.demo/`，同一天重开保留修改，次日另建一份。演示不连接外部服务。
+
+**关闭和换库**　关闭启动窗口即可停止服务。只关网页不会停。先关掉旧网页和启动窗口，再双击，在菜单里输入 **2**（用我自己的数据）回车。接着问资料放哪，直接回车会在「文档」中新建「我的工作台」，也可输入新文件夹的完整路径。日程从空白开始，在周计划点「新建安排」就能保存。附一门示例课和一份学习路线，可修改。已有 `data/config.json` 时直接沿用，不会问路径或重建文件。保留解压目录里的 `data/` 和资料文件夹，换版本前两处都要备份。
+
+### 打不开时
+
+| 现象 | 下一步 |
+|---|---|
+| 提示文件不全、双击闪退 | 先全部解压，别在 ZIP 里运行。 |
+| 公司电脑禁止脚本 | 请管理员允许该脚本，或换能运行 PowerShell 的电脑。 |
+| 下载断开、准备失败 | 检查网络、磁盘空间和文件夹写入权限，再双击。 |
+| uv 没装成 | 按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装，重新打开启动窗口。 |
+| 端口全被占用 | 关闭自己之前开的工作台窗口再试。脚本会依次尝试 8890–8899，不会关闭其他程序。 |
+
+浏览器没弹出时，把窗口里显示的本机网址复制到浏览器。
+
+本地优先的个人工作台模板：把日程、周计划、课程复习、健身、AI 学习、法语练习和前沿雷达收到一屏里，可选接上 AI 助手和 MCP 服务。一份安装只服务一个人，个人数据全部留在本机 `data/` 和 Obsidian 知识库里，不进仓库。
 
 ## 功能概览
 
@@ -26,18 +46,70 @@
 - **需要 `ANTHROPIC_API_KEY`**：健身 AI 教练、法语「今日一说」AI 点评、每周习惯建议。
 - **可选外部配置**：X 官方 API（`X_BEARER_TOKEN`）、Google 日历（`gcal_dir`）、实时公交（`bus_url`）、Bark 提醒（`BARK_KEY`）。
 
-## 安装与启动
+## 配置与文件样例
 
-需要 Python 3.12+ 和 [uv](https://docs.astral.sh/uv/)：
+双击版已写好 `data/config.json`。手动配置可参考 `config.example.json`，把占位路径改成真实路径。下表前四个键必填，其余不用就省略。路径建议用正斜杠。
 
-```bash
-uv sync
-mkdir -p data
-cp config.example.json data/config.json   # 按自己的路径修改
-uv run python -m workbench                # 默认 http://127.0.0.1:8790
+| 键 | 用途 |
+|---|---|
+| schedule_json | 已存在的日程 JSON 文件 |
+| courses_dir | 课程文件夹，每门课一个子目录 |
+| db_path | 主数据库，通常为 data/workbench.db |
+| vault_name | Obsidian 链接使用的库名 |
+| manage_schedule | true 允许工作台给日程补日期，默认 false。缺文件时均不新建 |
+| vault_dir | 资料库根目录，供笔记、法语、学习和记录使用 |
+| memory_dir、practice_dir、gcal_dir | 记忆、练习场、Google 日历凭据目录 |
+| timezone、session_minutes | IANA 时区和学习时长（分钟），手写配置默认 Europe/Paris、90，双击新建时读取电脑时区 |
+| day_words、skills_dir | 日程分类关键词、技能清单子目录 |
+| map_html、map_storage_key、map_progress_json | 旧地图、存储键和过关进度文件，保存 AI 课过关进度需要最后一项 |
+| about_me、french_scenes | 学习者介绍、法语场景与中文翻译 |
+| bus_url、commute_hint | 到站数据网址和常用线路 |
+| coach_monthly_usd | 健身教练月预算（美元），null 不限 |
+| radar_domains、radar_x_accounts_file、radar_fetch_at | 领域搜索式、账号文件、仅供显示的定时抓取时间（不会创建任务） |
+| radar_x_source、radar_rsshub_dir、radar_x_handles、radar_x_filter_handles | X 来源、RSSHub 目录、关注和过滤名单 |
+| radar_x_max_per_handle、radar_x_max_reads_per_run | 每个账号、每次运行的读取上限 |
+
+### 三种文件的最小样例
+
+保存为 UTF-8，日期改成自己要用的日期。文件丢失先检查数据盘和配置，别用样例覆盖原件。
+
+**日程.json** 放在 schedule_json 指向的位置。每行依次是开始、结束、标题、类别。空日程用空对象作为 days。
+
+```json
+{"updated":"2027-01-20T08:00:00+00:00","days":{"2027-01-20":{"rows":[["09:00","09:30","画云图","flex"]]}}}
 ```
 
-换端口：`WORKBENCH_PORT=8792 uv run python -m workbench`（PowerShell：`$env:WORKBENCH_PORT=8792; uv run python -m workbench`）。密钥优先读环境变量，其次读 `data/.env`（不进 git），最后读 Windows 用户注册表。
+**云图入门/复习进度.md** 放在 courses_dir 下的课程子目录中。
+
+```markdown
+---
+考试: 2027-01-28
+---
+- [x] 辨认云层
+- [ ] 画一张云图
+```
+
+**04-AI学习/学习路线.md** 放在 vault_dir 下。若指定了 map_progress_json，就放在该文件旁边。步骤编号不要重复。
+
+```markdown
+## 第1周 ｜ 观察天气 ｜ 2027-01-18
+- wf:cloud 写下观察结果（15）
+- iv:rain 解释为什么会下雨（20）
+```
+
+### 手动启动与开发
+
+准备好配置和文件后，运行 `uv sync --no-dev`、`uv run --no-dev python -m workbench`（默认 8790，环境变量 WORKBENCH_PORT 可改）。开发测试用 `uv run pytest`，会下载开发包。
+
+密钥优先读环境变量，其次读 data/.env，最后读 Windows 用户注册表。不要写进配置文件。
+
+| 环境变量 | 用途 |
+|---|---|
+| WORKBENCH_PORT、WORKBENCH_TEST_DIR | 手动启动端口、隔离测试目录 |
+| WORKBENCH_CHAT_BACKEND、OLLAMA_BASE_URL、WORKBENCH_CHAT_MODEL | 对话后端、Ollama 地址、模型名 |
+| ANTHROPIC_API_KEY、X_BEARER_TOKEN、BARK_KEY | AI、X 官方接口和 Bark 提醒的可选密钥 |
+
+data/ 还保存数据库、雷达缓存 radar_media/、聊天记录 chat/ 和整理回执 digest_receipts/。
 
 ## 每日整理
 
@@ -172,17 +244,12 @@ git status --short
 git log --oneline --merges -5
 git revert --no-edit -m 1 <合并提交>      # 普通提交去掉 -m 1
 uv sync --check                           # 输出 outdated 时先停服务再装依赖
-$id = (Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8790 -State Listen).OwningProcess
-Stop-Process -Id $id
-Remove-Item Env:WORKBENCH_TEST_DIR -ErrorAction Ignore
-powershell -NoProfile -ExecutionPolicy Bypass -File autostart.ps1
-Start-Sleep 10
-Invoke-RestMethod http://127.0.0.1:8790/api/version
+# 关闭原启动窗口，再双击 start.cmd
 ```
 
-### 恢复 `data/`
+### 恢复本地数据
 
-若启用了计划任务 `Workbench-Watchdog`，拷数据前需先 `Disable-ScheduledTask` / `Stop-ScheduledTask` 并停服务、关掉占用 `.venv` 的 MCP 窗口、避开雷达抓取时段，拷完再 `uv sync`、启动服务并 `Enable-ScheduledTask`。每日备份位于 `~/备份/workbench/<日期>`（不含 `.env`、日志和图片）。
+先关闭服务和使用数据库的其他程序，再从备份恢复。每日备份位于 ~/备份/workbench/<日期>（不含密钥文件、日志和图片）。资料库单独备份。
 
 ## 检查
 

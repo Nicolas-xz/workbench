@@ -131,12 +131,20 @@ async def api_health():
 
 @app.get("/api/version")
 def api_version():
-    return {"web": events.web_version(), "test_mode": testmode.on(), **version.info()}
+    return {"web": events.web_version(), "test_mode": testmode.on(),
+            "demo": testmode.on() and os.environ.get("WORKBENCH_DEMO") == "1", **version.info()}
+
+
+def _with_schedule_mode(cfg, result):
+    if cfg.manage_schedule is True:
+        result["manage_schedule"] = True
+    return result
 
 
 @app.get("/api/today")
 def api_today():
-    return today_view(load_config(), datetime.now().astimezone())
+    cfg = load_config()
+    return _with_schedule_mode(cfg, today_view(cfg, datetime.now().astimezone()))
 
 
 @app.get("/api/review")
@@ -326,7 +334,8 @@ def _bg(fn) -> None:
 def api_schedule_edit(op: dict):
     cfg = load_config()
     try:
-        out = schedule_edit.edit(cfg.schedule_json, op, kept_db=kept.path_for(cfg))
+        out = schedule_edit.edit(cfg.schedule_json, op, kept_db=kept.path_for(cfg),
+                                 manage_schedule=cfg.manage_schedule)
     except schedule_edit.Conflict as e:
         raise HTTPException(409, str(e))
     except (ValueError, KeyError, TypeError) as e:
@@ -1174,7 +1183,8 @@ def _body_db():
 
 @app.get("/api/body")
 def api_body():
-    return body.summary(_body_db(), load_config(), date.today())
+    cfg = load_config()
+    return _with_schedule_mode(cfg, body.summary(_body_db(), cfg, date.today()))
 
 
 class GoalBody(BaseModel):
@@ -1386,7 +1396,7 @@ def _radar_domains(candidates: bool, day: str | None = None):
     path = radar.path_for(cfg)
     db = radar.connect(path)
     try:
-        return radar.get_domains(
+        result = radar.get_domains(
             db,
             radar.load_domain_sources(path.parent),
             candidates=candidates,
@@ -1394,6 +1404,7 @@ def _radar_domains(candidates: bool, day: str | None = None):
             fetch_at=None if candidates else cfg.radar_fetch_at,
             tz=cfg.timezone,
         )
+        return _with_schedule_mode(cfg, result)
     finally:
         db.close()
 

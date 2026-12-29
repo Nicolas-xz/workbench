@@ -308,7 +308,9 @@ def summary(db: sqlite3.Connection, cfg, today: date) -> dict:
     """/api/body 的全部内容。没设目标：goal 为 None，其余要用目标算的都是 None。"""
     goal = get_goal(db)
     ws = weights(db, goal["start_day"] if goal else "")
-    out = {"goal": None, "weights": [{"day": d.isoformat(), "kg": kg, "source": s} for d, kg, s in ws],
+    synced = (cfg and Path(cfg.db_path).with_name("freereps.log").is_file()
+              or db.execute("SELECT EXISTS(SELECT 1 FROM health_daily)").fetchone()[0])
+    out = {"health_synced": bool(synced), "goal": None, "weights": [{"day": d.isoformat(), "kg": kg, "source": s} for d, kg, s in ws],
            "plan": None, "status": None, "trend": None, "targets": None, "rings": None,
            "adjusts": [{"week": w, "day": d, "delta": n, "reason": r}
                        for w, d, n, r in db.execute("SELECT week, day, delta, reason FROM body_adjust ORDER BY week")],

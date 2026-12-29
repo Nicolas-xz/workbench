@@ -162,7 +162,8 @@ def apply(days: dict, op: dict) -> tuple[str, str, list | None, list | None]:
     return line, out_day, old, new
 
 
-def edit(schedule_json: Path, op: dict, today: date | None = None, kept_db: Path | None = None) -> dict:
+def edit(schedule_json: Path, op: dict, today: date | None = None, kept_db: Path | None = None,
+         *, manage_schedule: bool = False) -> dict:
     """op = {"op": "move"|"update"|"add"|"delete", "day", ...}。
     move/update/delete 用 day + start + title 找到原来那一行（标题比较时压掉多余空白），找不到抛 Conflict。
     kept_db：文件里已经没有的过去某天，改留着的那份（kept.py），不写回日程文件；没给就只认文件。
@@ -183,6 +184,12 @@ def edit(schedule_json: Path, op: dict, today: date | None = None, kept_db: Path
             except sqlite3.Error as e:
                 raise KeptBusy(busy) from e
             days.update(lent)
+        if manage_schedule is True and op.get("op") in ("add", "move"):
+            target = op.get("day" if op["op"] == "add" else "to_day")
+            if target is not None and target not in days:
+                if not isinstance(target, str) or date.fromisoformat(target).isoformat() != target:
+                    raise ValueError("日期要写成 YYYY-MM-DD")
+                days[target] = {"rows": []}
         line, out_day, old, new = apply(days, op)
         rows = days[out_day]["rows"]
         if not line:

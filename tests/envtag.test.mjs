@@ -33,3 +33,8 @@ test('测试模式下朗读只用装在本机的语音：Edge 的在线语音会
   speakFrench('oui');
   assert.deepEqual(spoken, ['在线', '本机']);
 });
+
+test('演示使用自己的提示，个人模式不显示', () => {
+  assert.deepEqual(envTags({ test_mode: true, demo: true }), ['这是演示数据']);
+  assert.deepEqual(envTags({ test_mode: false, demo: true }), []);
+});

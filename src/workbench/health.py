@@ -18,7 +18,7 @@ from workbench import extras, french_daily, radar, schedule, testmode, version
 from workbench.config import RETIRED, Config, from_raw, unknown_key
 
 CONFIG = Path("data/config.json")
-STARTUP_LOG = Path("data/autostart.log")  # 和 autostart.ps1 同一个文件
+STARTUP_LOG = Path("data/autostart.log")
 CHECK_TIMEOUT = 2.0  # 每项子检查超过这么久算「慢」（degraded）；读配置 + 其余并发，合起来也在自启脚本的 5 秒内
 
 CONFIG_KEYS = {f.name for f in dataclasses.fields(Config)}
@@ -79,14 +79,23 @@ def check_config(path: Path = CONFIG, raw=_UNSET) -> list[dict]:
     out = [_item("error", "missing", f"config.json 缺必填项 {k}") for k in sorted(CONFIG_REQUIRED - raw.keys())]
     out += _unknown(raw, CONFIG_KEYS | RETIRED.keys(), "config.json ")
     out += [_item("info", "off", f"config.json 的 {k} 已不用（{why}），可以删掉") for k, why in RETIRED.items() if k in raw]
-    out += [_item("warn", "path", f"config.json 的 {k} 指向的路径不存在") for k in CONFIG_PATHS if _missing_path(raw.get(k))]
+    for k in CONFIG_PATHS:
+        if not _missing_path(raw.get(k)):
+            continue
+        # 新库的进度文件在首次过课时写入，目录本身仍要能找到。
+        if k == "map_progress_json" and raw.get("manage_schedule") is True and Path(raw[k]).parent.is_dir():
+            continue
+        out.append(_item("warn", "path", f"config.json 的 {k} 指向的路径不存在"))
     if isinstance(raw.get("db_path"), str) and not Path(raw["db_path"]).parent.exists():
         out.append(_item("warn", "path", "config.json 的 db_path 所在的文件夹不存在"))
     if raw.get("french_scenes") and not french_daily.scenes_ok(raw["french_scenes"]):
         out.append(_item("warn", "bad", 'config.json 的 french_scenes 格式不对（要写成 [["法语", "中文"], …]），先用默认场景'))
     if raw.get("radar_fetch_at") is not None and radar.parse_fetch_at(raw["radar_fetch_at"]) is None:
         out.append(_item("warn", "bad", 'config.json 的 radar_fetch_at 格式不对（要写成 "08:30" 这样的 24 小时制钟点），先不显示下次抓取时间'))
-    out += [_item("info", "off", f"没配 {k}：{why}") for k, why in CONFIG_OPTIONAL.items() if not raw.get(k)]
+    optional = CONFIG_OPTIONAL
+    if raw.get("manage_schedule") is True:
+        optional = {**optional, "map_progress_json": "不保存地图过关进度"}
+    out += [_item("info", "off", f"没配 {k}：{why}") for k, why in optional.items() if not raw.get(k)]
     return out
 
 
