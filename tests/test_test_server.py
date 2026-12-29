@@ -74,7 +74,7 @@ def edit(path, old, new):
 
 
 def run(main, temp, *args):
-    env = os.environ | {"TEMP": str(temp), "TMP": str(temp)}
+    env = os.environ | {"TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)}
     r = subprocess.run([sys.executable, str(main / "tools" / "test_server.py"), *map(str, args)], env=env,
                        capture_output=True, text=True, encoding="utf-8", timeout=150)
     assert SECRET not in r.stdout + r.stderr
@@ -204,7 +204,7 @@ def test_up_says_one_line_when_code_dir_is_missing(main, temp):
 def test_down_after_up_was_killed(main, temp):
     """起到一半掐掉 up：目录在 stderr 里，照它 down，进程和目录都没了。"""
     p = subprocess.Popen([sys._base_executable, str(main / "tools" / "test_server.py"), "up"], stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, encoding="utf-8", env=os.environ | {"TEMP": str(temp), "TMP": str(temp)})
+                         stderr=subprocess.PIPE, text=True, encoding="utf-8", env=os.environ | {"TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)})
     try:
         line = p.stderr.readline()
         d = next(temp.iterdir())

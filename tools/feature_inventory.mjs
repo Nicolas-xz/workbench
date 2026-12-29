@@ -289,6 +289,7 @@ async function runHomeChecks(cdp) {
           return {
             weeks: $$('.ai .k-cells i').length, weeksOn: $$('.ai .k-cells i.on').length, head: t('.ai .ro-h small'), next: t('.ai .ro-n'),
             courses: $$('.cr .k-prog > li').map(x => [x.querySelector('span').textContent, x.querySelector('b').textContent]),
+            bar: !!document.body.querySelector(':scope > .q-bar'), wide: innerWidth >= 1150,
             parts: $$('.hm-gym .k-body-l li').map(x => ({ name: x.querySelector('span')?.textContent, n: x.querySelector('b')?.textContent })), gymNext: t('.hm-gym h2'),
             cards: t('.fr .k-num').match(/^\\d+/)?.[0], line: $$('.fr .k-spark path.line').length,
           };
@@ -301,9 +302,17 @@ async function runHomeChecks(cdp) {
         if (!ui.head.includes(`共 ${total} 周`)) errs.push(`AI 路线该写共 ${total} 周，实际「${ui.head}」`);
         if (route.next && !ui.next.includes(route.next.title)) errs.push(`AI 路线下一步该是「${route.next.title}」，实际「${ui.next}」`);
       }
+      const fmtCourse = c => [c.name, `${Math.round((c.done / c.total) * 100)}%`];
       const wt = Object.fromEntries(weights.map(w => [w.name, w.weight]));
-      const courses = review.filter(c => c.total).sort((a, b) => (wt[b.name] || 0) - (wt[a.name] || 0)).slice(0, 3).map(c => [c.name, `${Math.round((c.done / c.total) * 100)}%`]);
-      if (JSON.stringify(ui.courses) !== JSON.stringify(courses)) errs.push(`课程该是 ${courses.map(c => c.join(" ")).join("、")}，实际 ${ui.courses.map(c => c.join(" ")).join("、")}`);
+      const live = review.filter(c => c.total).sort((a, b) => (wt[b.name] || 0) - (wt[a.name] || 0));
+      const top3 = live.slice(0, 3).map(fmtCourse);
+      const rank = c => (c.days_left != null && c.days_left >= 0 ? c.days_left : Infinity);
+      const near2 = ui.bar && ui.wide && live.length > 2 ? [...live].sort((a, b) => rank(a) - rank(b)).slice(0, 2).map(fmtCourse) : null;
+      const shown = JSON.stringify(ui.courses);
+      if (shown !== JSON.stringify(top3) && (!near2 || shown !== JSON.stringify(near2))) {
+        const want = near2 ? `${top3.map(c => c.join(" ")).join("、")}（或有横条放不下时 ${near2.map(c => c.join(" ")).join("、")}）` : top3.map(c => c.join(" ")).join("、");
+        errs.push(`课程该是 ${want}，实际 ${ui.courses.map(c => c.join(" ")).join("、")}`);
+      }
       if (ui.parts.length !== 6 || ["胸", "背", "腿", "肩", "手臂", "核心"].some(name => !/^\d+(\.5)?$/.test(ui.parts.find(x => x.name === name)?.n))) errs.push(`该有六个部位各带组数，实际 ${JSON.stringify(ui.parts)}`);
       const train = gym.day && (gym.coach?.mode || "train") === "train", gymName = train ? gym.days?.find(x => x.kind === gym.kind)?.name || gym.title : "";
       if (gym.day ? !ui.gymNext.includes(gymName) : !ui.gymNext) errs.push(`健身卡的下一次该是「${gym.day ? gymName || gym.coach.mode : "没有"}」，和健身页一样，实际「${ui.gymNext}」`);
