@@ -253,3 +253,54 @@ def test_1_launch_explained_error_does_not_add_generic_or_blocked_msg(tmp_path):
     assert "未能正常运行" not in out
     assert "If scripts are blocked" not in out
 
+
+# ── 2. 装 uv 时别被旧的 UV_INSTALL_DIR 带偏 ──────────────────────────────────
+
+
+def test_2_uv_install_ignores_stale_uv_install_dir_only_in_child(tmp_path):
+    """旧 UV_INSTALL_DIR 存在时：假安装脚本先看 UV_INSTALL_DIR，清掉后装到 Workbench\\uv，且不改父进程环境变量。"""
+    _copy_starter_files(tmp_path, with_lock=True)
+    real_uv = shutil.which("uv")
+    assert real_uv, "测试环境需要 uv"
+    local_dir = tmp_path / "本地 应用"
+    stale_dir = tmp_path / "old-uv-dir"
+    env_dump = tmp_path / "parent-uv-install-dir.txt"
+
+    # 假安装脚本按官方 install.ps1 优先级：先认 UV_INSTALL_DIR，再认 UV_UNMANAGED_INSTALL
+    fake_installer = (
+        "$dest = if ($env:UV_INSTALL_DIR) { $env:UV_INSTALL_DIR } else { $env:UV_UNMANAGED_INSTALL }\n"
+        "if (-not $dest) { exit 1 }\n"
+        "New-Item -ItemType Directory -Force -Path $dest | Out-Null\n"
+        f"Copy-Item -LiteralPath '{real_uv}' -Destination (Join-Path $dest 'uv.exe') -Force\n"
+        "Write-Host 'everything''s installed!'\n"
+    ).encode("utf-8")
+
+    # launch.py 把父进程传下来的 UV_INSTALL_DIR 写到文件后退出，证明父进程/用户环境未被改写
+    (tmp_path / "tools" / "launch.py").write_text(
+        "import os, pathlib, sys\n"
+        f"pathlib.Path(r'{env_dump}').write_text(os.environ.get('UV_INSTALL_DIR', ''), encoding='utf-8')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+
+    srv, install_url = _start_local_http(fake_installer)
+    try:
+        env = _base_env(tmp_path, with_uv=False)
+        env["LOCALAPPDATA"] = str(local_dir)
+        env["UV_INSTALL_DIR"] = str(stale_dir)
+        res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-File", str(tmp_path / "tools" / "start.ps1"), "-UvInstallUrl", install_url],
+            cwd=tmp_path, env=env, input=b"Y\r\n1\r\n", capture_output=True, timeout=60,
+        )
+        out = _decode(res.stdout + res.stderr)
+        assert res.returncode == 0, out
+        assert "uv 没装成" not in out
+        assert (local_dir / "Workbench" / "uv" / "uv.exe").is_file()
+        assert not (stale_dir / "uv.exe").exists(), "不应装到旧的 UV_INSTALL_DIR"
+        assert env_dump.read_text(encoding="utf-8") == str(stale_dir), "只能清子进程的 UV_INSTALL_DIR，不能改父进程环境"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+

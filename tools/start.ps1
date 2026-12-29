@@ -25,10 +25,10 @@ try {
                 Write-Host '已取消。想继续时再双击 start.cmd。'
                 exit 0
             }
-            $env:UV_UNMANAGED_INSTALL = $bin
+            $safeBin = $bin.Replace("'", "''")
             $safeUrl = $UvInstallUrl.Replace("'", "''")
             try {
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "`$ErrorActionPreference = 'Stop'; irm '$safeUrl' | iex"
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "`$ErrorActionPreference = 'Stop'; Remove-Item Env:UV_INSTALL_DIR -ErrorAction SilentlyContinue; `$env:UV_UNMANAGED_INSTALL = '$safeBin'; irm '$safeUrl' | iex"
                 if ($LASTEXITCODE -or !(Test-Path -LiteralPath $uv)) { throw 'uv' }
             } catch {
                 Exit-Explained 'uv 没装成。请检查网络和下载权限，或从 https://docs.astral.sh/uv/ 安装后重试。'
