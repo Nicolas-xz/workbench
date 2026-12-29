@@ -281,16 +281,22 @@ def _launch_env(dest: Path, browser_log: Path, extra: dict[str, str] | None = No
 
 
 def _run_cmd(cwd: Path, env: dict[str, str], stdin_bytes: bytes = b"\r\n", page: int = 65001, timeout: int = 30):
-    return subprocess.run(
+    proc = subprocess.Popen(
         ["cmd.exe", "/d", "/c", f"chcp {page} >nul && call .\\start.cmd"],
         cwd=cwd,
         env=env,
-        input=stdin_bytes,
-        capture_output=True,
-        timeout=timeout,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         startupinfo=_hidden_startup(),
         creationflags=subprocess.CREATE_NEW_CONSOLE,
     )
+    try:
+        out, err = proc.communicate(input=stdin_bytes, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
 def _start_local_http(body_bytes: bytes, status: int = 200):
@@ -1009,6 +1015,259 @@ def test_4_repeat_launch_message_checks_venv_start(tmp_path):
     assert r2.returncode == 0, out2
     assert "正在启动工作台，请稍等。" in out2
     assert "第一次需要联网下载" not in out2
+
+
+# ── B. 装到一半能自己好、准备阶段串行化 ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("shape", ["tag_only", "empty_scripts", "python_without_marker"])
+def test_b_recovers_three_partial_venv_shapes(tmp_path, shape):
+    """三种残缺 .venv-start（只剩 .gitignore+CACHEDIR.TAG、只剩空 Scripts、有 python.exe 但无完成标记）都能自动重建并提示。"""
+    _copy_starter_files(tmp_path, with_lock=True)
+    (tmp_path / "tools" / "launch.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    env = _base_env(tmp_path)
+    venv = tmp_path / ".venv-start"
+    if shape == "tag_only":
+        venv.mkdir()
+        (venv / ".gitignore").write_text("*\n", encoding="utf-8")
+        (venv / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+    elif shape == "empty_scripts":
+        (venv / "Scripts").mkdir(parents=True)
+    elif shape == "python_without_marker":
+        r_pre = subprocess.run(["uv", "venv", ".venv-start"], cwd=tmp_path, env=env, capture_output=True, text=True)
+        assert r_pre.returncode == 0, r_pre.stderr
+        assert (venv / "Scripts" / "python.exe").is_file()
+        (venv / "stale-leftover.txt").write_text("partial", encoding="utf-8")
+        assert not (venv / ".workbench-ready").exists()
+
+    r1 = _run_cmd(tmp_path, env, stdin_bytes=b"1\r\n", timeout=60)
+    out1 = _decode(r1.stdout + r1.stderr)
+    assert r1.returncode == 0, out1
+    assert "上次没有装完，正在重新准备，可能需要联网，请稍等几分钟" in out1
+    assert (venv / ".workbench-ready").is_file()
+    assert (venv / "Scripts" / "python.exe").is_file()
+
+    moved = list(tmp_path.glob(".venv-start-old-*"))
+    if shape == "python_without_marker":
+        assert not moved, f"uv venv --clear 能清掉时不应改名留旧目录：{moved}"
+        assert not (venv / "stale-leftover.txt").exists()
+    else:
+        assert len(moved) == 1, f"uv venv --clear 清不掉时应改名保留：{moved}"
+        if shape == "tag_only":
+            assert (moved[0] / "CACHEDIR.TAG").is_file()
+        else:
+            assert (moved[0] / "Scripts").is_dir()
+
+    r2 = _run_cmd(tmp_path, env, stdin_bytes=b"1\r\n", timeout=60)
+    out2 = _decode(r2.stdout + r2.stderr)
+    assert r2.returncode == 0, out2
+    assert "正在启动工作台，请稍等。" in out2
+    assert "上次没有装完" not in out2
+
+
+def test_b_failed_sync_does_not_write_ready_marker(tmp_path):
+    """uv sync 失败时绝不写完成标记。"""
+    _copy_starter_files(tmp_path, with_lock=False)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "broken"\nversion = "0.1.0"\ndependencies = ["nonexistent-pkg-xyz-99999"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    r = _run_cmd(tmp_path, _base_env(tmp_path), timeout=60)
+    assert r.returncode == 1
+    assert not (tmp_path / ".venv-start" / ".workbench-ready").exists()
+
+
+def test_b_link_venv_is_refused_and_target_untouched(tmp_path):
+    """如果 .venv-start 是目录链接（junction），拒绝改动且目标文件夹内容不动。"""
+    import _winapi
+
+    work = tmp_path / "app"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("do not touch", encoding="utf-8")
+    _copy_starter_files(work, with_lock=True)
+    _winapi.CreateJunction(str(outside), str(work / ".venv-start"))
+
+    r = _run_cmd(work, _base_env(work), stdin_bytes=b"1\r\n\r\n", timeout=30)
+    out = _decode(r.stdout + r.stderr)
+    assert r.returncode == 1
+    assert "链接" in out
+    assert "If scripts are blocked" not in out
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "do not touch"
+    assert (work / ".venv-start").is_junction()
+
+
+def test_b_concurrent_prepare_waits_and_recovers_after_holder_killed(tmp_path):
+    """第二个窗口在第一个窗口准备期间只等待并提示；前一个完成则直接复用，前一个被强杀则自动接手重建。"""
+    # 1) 前一个窗口正在准备并最终完成
+    dir_ok = tmp_path / "ok"
+    _copy_starter_files(dir_ok, with_lock=True)
+    (dir_ok / "tools" / "launch.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    env_ok = _base_env(dir_ok)
+    lock_file = dir_ok / ".workbench-prepare.lock"
+    (dir_ok / ".venv-start").mkdir()
+    (dir_ok / ".venv-start" / ".gitignore").write_text("*\n", encoding="utf-8")
+    (dir_ok / ".venv-start" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+
+    holder_script = (
+        "$fs = [System.IO.File]::Open($args[0], [System.IO.FileMode]::OpenOrCreate, "
+        "[System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)\n"
+        "Set-Content -LiteralPath $args[1] -Value 'locked'\n"
+        "while (!(Test-Path -LiteralPath $args[2])) { Start-Sleep -Milliseconds 50 }\n"
+        "$fs.Dispose()\n"
+    )
+    holder_ps = dir_ok / "hold.ps1"
+    holder_ps.write_text(holder_script, encoding="utf-8-sig")
+    p_hold = p_wait = None
+    try:
+        p_hold = subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(holder_ps),
+             str(lock_file), str(dir_ok / "locked.flag"), str(dir_ok / "release.flag")],
+            cwd=dir_ok, env=env_ok, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        end = time.monotonic() + 15
+        while not (dir_ok / "locked.flag").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert (dir_ok / "locked.flag").exists()
+
+        p_wait = subprocess.Popen(
+            ["cmd.exe", "/d", "/c", "chcp 65001 >nul && call .\\start.cmd"],
+            cwd=dir_ok, env=env_ok, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=_hidden_startup(), creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        p_wait.stdin.write(b"1\r\n")
+        p_wait.stdin.flush()
+        time.sleep(1.2)
+        assert p_wait.poll() is None, "前一个窗口持准备锁期间，第二个窗口必须等待"
+        assert not list(dir_ok.glob(".venv-start-old-*")), "等待期间绝不能动正在建的 .venv-start"
+        assert (dir_ok / ".venv-start" / "CACHEDIR.TAG").is_file()
+
+        # 模拟前一个窗口完成准备：建好环境、写完成标记、放锁
+        shutil.rmtree(dir_ok / ".venv-start")
+        r_sync = subprocess.run(["uv", "sync", "--no-dev", "--frozen"], cwd=dir_ok,
+                                env={**env_ok, "UV_PROJECT_ENVIRONMENT": ".venv-start"}, capture_output=True, text=True)
+        assert r_sync.returncode == 0, r_sync.stderr
+        (dir_ok / ".venv-start" / ".workbench-ready").write_text("ok\n", encoding="utf-8")
+        (dir_ok / "release.flag").touch()
+        p_hold.wait(timeout=10)
+        p_hold = None
+
+        out_w, err_w = p_wait.communicate(timeout=40)
+        text_w = _decode(out_w + err_w)
+        assert p_wait.returncode == 0, text_w
+        assert "另一个窗口正在准备，请稍等" in text_w
+        assert "上次没有装完" not in text_w
+        assert not list(dir_ok.glob(".venv-start-old-*"))
+        p_wait = None
+    finally:
+        _kill_tree(p_wait)
+        _kill_tree(p_hold)
+
+    # 2) 前一个窗口在准备中途被 TerminateProcess 强杀，锁自动释放，第二个窗口接手重建
+    dir_kill = tmp_path / "killed"
+    _copy_starter_files(dir_kill, with_lock=True)
+    (dir_kill / "tools" / "launch.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+    env_kill = _base_env(dir_kill)
+    (dir_kill / ".venv-start").mkdir()
+    (dir_kill / ".venv-start" / ".gitignore").write_text("*\n", encoding="utf-8")
+    (dir_kill / ".venv-start" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+    holder_ps2 = dir_kill / "hold.ps1"
+    holder_ps2.write_text(holder_script, encoding="utf-8-sig")
+    p_hold2 = p_wait2 = None
+    try:
+        p_hold2 = subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(holder_ps2),
+             str(dir_kill / ".workbench-prepare.lock"), str(dir_kill / "locked.flag"), str(dir_kill / "never.flag")],
+            cwd=dir_kill, env=env_kill, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        end = time.monotonic() + 15
+        while not (dir_kill / "locked.flag").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        p_wait2 = subprocess.Popen(
+            ["cmd.exe", "/d", "/c", "chcp 65001 >nul && call .\\start.cmd"],
+            cwd=dir_kill, env=env_kill, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=_hidden_startup(), creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        p_wait2.stdin.write(b"1\r\n")
+        p_wait2.stdin.flush()
+        time.sleep(1.2)
+        assert p_wait2.poll() is None
+
+        _terminate_single_pid(p_hold2.pid)
+        p_hold2.wait(timeout=5)
+        p_hold2 = None
+
+        out_w2, err_w2 = p_wait2.communicate(timeout=45)
+        text_w2 = _decode(out_w2 + err_w2)
+        assert p_wait2.returncode == 0, text_w2
+        assert "另一个窗口正在准备，请稍等" in text_w2
+        assert "上次没有装完，正在重新准备" in text_w2
+        assert (dir_kill / ".venv-start" / ".workbench-ready").is_file()
+        p_wait2 = None
+    finally:
+        _kill_tree(p_wait2)
+        _kill_tree(p_hold2)
+
+
+def test_b_does_not_clear_venv_currently_in_use(tmp_path):
+    """别的窗口正在用 .venv-start 运行服务时，就算完成标记丢失也绝不清掉或改名 .venv-start。"""
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    browser_log = tmp_path / "opened.log"
+    env = _launch_env(tmp_path, browser_log)
+    p1 = None
+    try:
+        p1 = subprocess.Popen(
+            ["cmd.exe", "/d", "/c", "chcp 65001 >nul && call .\\start.cmd"],
+            cwd=tmp_path, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=_hidden_startup(), creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        p1.stdin.write(b"1\r\n")
+        p1.stdin.flush()
+        state1 = _wait_for_state(tmp_path / ".workbench-run.json", p1, timeout=45)
+        marker = tmp_path / ".venv-start" / ".workbench-ready"
+        assert marker.is_file()
+        marker.unlink()
+
+        r2 = _run_cmd(tmp_path, env, stdin_bytes=b"\r\n", timeout=30)
+        out2 = _decode(r2.stdout + r2.stderr)
+        assert r2.returncode == 1
+        assert "正在使用" in out2 or "正在运行" in out2
+        assert "If scripts are blocked" not in out2
+        assert not list(tmp_path.glob(".venv-start-old-*")), "正在使用的环境绝不能改名"
+        assert (tmp_path / ".venv-start" / "Scripts" / "python.exe").is_file()
+        assert _http_get_json(state1["url"] + "/api/health")["status"] == "ok"
+    finally:
+        _kill_tree(p1)
+
+
+def test_b_post_prepare_check_failure_does_not_loop_forever(tmp_path):
+    """uv sync 成功后若核对仍不通过，应说清原因直接退出，不无限重装。"""
+    _copy_starter_files(tmp_path, with_lock=True)
+    ps1 = tmp_path / "tools" / "start.ps1"
+    orig = ps1.read_text(encoding="utf-8-sig")
+    patched = orig.replace("return ($LASTEXITCODE -eq 0)", "return $false", 1)
+    assert patched != orig
+    ps1.write_text(patched, encoding="utf-8-sig")
+
+    t0 = time.monotonic()
+    r = _run_cmd(tmp_path, _base_env(tmp_path), stdin_bytes=b"\r\n", timeout=20)
+    elapsed = time.monotonic() - t0
+    out = _decode(r.stdout + r.stderr)
+    assert r.returncode == 1
+    assert elapsed < 15, f"准备后核对失败不应无限重装，耗时 {elapsed:.1f}s"
+    assert "未通过校验" in out
+    assert "If scripts are blocked" not in out
+
+
+def test_b_prepare_lock_is_gitignored():
+    """准备阶段锁文件不进 git。"""
+    r = subprocess.run(
+        ["git", "check-ignore", ".workbench-prepare.lock"],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    assert ".workbench-prepare.lock" in r.stdout.splitlines()
 
 
 

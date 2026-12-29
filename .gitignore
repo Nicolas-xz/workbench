@@ -26,6 +26,8 @@ finetune/outputs/
 .claude/orca-handoff.md
 .impeccable/reference/
 /.venv-start/
+/.venv-start-old-*/
 /.demo/
 /.workbench.lock
 /.workbench-run.json
+/.workbench-prepare.lock

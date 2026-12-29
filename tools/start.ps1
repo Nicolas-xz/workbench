@@ -10,8 +10,59 @@ function Exit-Explained([string]$Message) {
     exit $EXPLAINED_EXIT
 }
 
+function Test-IsReparsePoint([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return $false }
+    $item = Get-Item -LiteralPath $Path -Force
+    return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+}
+
+function Assert-SafeChildPath([string]$Root, [string]$ChildPath, [string]$ExpectedName) {
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    $childFull = [System.IO.Path]::GetFullPath($ChildPath).TrimEnd('\', '/')
+    $parentFull = [System.IO.Path]::GetDirectoryName($childFull).TrimEnd('\', '/')
+    $leaf = [System.IO.Path]::GetFileName($childFull)
+    if (($parentFull -ine $rootFull) -or ($leaf -ine $ExpectedName)) {
+        Exit-Explained '运行环境路径异常，已停止。请重新解压后再双击 start.cmd。'
+    }
+}
+
+function Test-VenvComplete([string]$VenvPath, [string]$ReadyMarker) {
+    return (Test-Path -LiteralPath $VenvPath -PathType Container) -and
+           (-not (Test-IsReparsePoint $VenvPath)) -and
+           (Test-Path -LiteralPath $ReadyMarker -PathType Leaf) -and
+           (-not (Test-IsReparsePoint $ReadyMarker)) -and
+           (Test-Path -LiteralPath (Join-Path $VenvPath 'Scripts\python.exe') -PathType Leaf)
+}
+
+function Test-UvSynced([string]$UvExe) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $null = & $UvExe sync --no-dev --frozen --check 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Move-VenvAside([string]$VenvPath, [string]$AsideName) {
+    for ($i = 0; $i -lt 10; $i++) {
+        try {
+            Rename-Item -LiteralPath $VenvPath -NewName $AsideName
+            return
+        } catch {
+            if ($i -eq 9) {
+                Exit-Explained '上次未完成的运行环境正被占用，无法重命名。请关闭相关窗口后再双击 start.cmd。'
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+
+$venvUseLock = $null
 try {
-    Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+    $root = (Get-Item -LiteralPath (Split-Path -Parent $PSScriptRoot)).FullName
+    Set-Location -LiteralPath $root
     if (!(Test-Path -LiteralPath '.\uv.lock')) {
         Exit-Explained '文件不全。请右键 ZIP 选「全部解压」，再到新文件夹双击 start.cmd。'
     }
@@ -37,16 +88,142 @@ try {
         }
     }
 
-    if (Test-Path -LiteralPath '.\.venv-start' -PathType Container) {
-        Write-Host '正在启动工作台，请稍等。'
-    } else {
-        Write-Host '正在准备工作台，第一次需要联网下载，请稍等几分钟。'
+    $venvPath = Join-Path $root '.venv-start'
+    $readyMarker = Join-Path $venvPath '.workbench-ready'
+    $prepLockPath = Join-Path $root '.workbench-prepare.lock'
+    Assert-SafeChildPath $root $venvPath '.venv-start'
+    Assert-SafeChildPath $root $prepLockPath '.workbench-prepare.lock'
+    if (Test-IsReparsePoint $venvPath) {
+        Exit-Explained '.venv-start 是链接，工作台不会改动链接指向的文件夹。请把它移走再试。'
     }
+    if (Test-IsReparsePoint $prepLockPath) {
+        Exit-Explained '.workbench-prepare.lock 是链接，工作台不会写入链接指向的位置。请把它移走再试。'
+    }
+
     $env:UV_PROJECT_ENVIRONMENT = '.venv-start'
-    & $uv sync --no-dev --frozen
-    if ($LASTEXITCODE) {
-        Exit-Explained '准备失败。请检查网络和磁盘空间，把解压后的文件夹放到可写的位置再双击。'
+    $announcedPrepWait = $false
+    $justPrepared = $false
+    while ($null -eq $venvUseLock) {
+        $shared = $null
+        try {
+            if (Test-Path -LiteralPath $prepLockPath -PathType Leaf) {
+                $shared = [System.IO.File]::Open(
+                    $prepLockPath,
+                    [System.IO.FileMode]::Open,
+                    [System.IO.FileAccess]::Read,
+                    [System.IO.FileShare]::Read
+                )
+            }
+        } catch [System.IO.IOException] {
+            if (-not $announcedPrepWait) {
+                Write-Host '另一个窗口正在准备，请稍等。'
+                $announcedPrepWait = $true
+            }
+            Start-Sleep -Milliseconds 200
+            continue
+        }
+
+        if ($null -ne $shared) {
+            if ((Test-VenvComplete $venvPath $readyMarker) -and (Test-UvSynced $uv)) {
+                if (-not $justPrepared) {
+                    Write-Host '正在启动工作台，请稍等。'
+                }
+                $venvUseLock = $shared
+                break
+            }
+            $shared.Dispose()
+            $shared = $null
+            if ($justPrepared) {
+                Exit-Explained '准备完成但运行环境未通过校验。请检查文件夹权限或杀毒软件拦截后再双击 start.cmd。'
+            }
+        }
+
+        $excl = $null
+        try {
+            $excl = [System.IO.File]::Open(
+                $prepLockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None
+            )
+        } catch [System.IO.IOException] {
+            $probeShared = $null
+            try {
+                $probeShared = [System.IO.File]::Open(
+                    $prepLockPath,
+                    [System.IO.FileMode]::Open,
+                    [System.IO.FileAccess]::Read,
+                    [System.IO.FileShare]::Read
+                )
+            } catch [System.IO.IOException] {
+                if (-not $announcedPrepWait) {
+                    Write-Host '另一个窗口正在准备，请稍等。'
+                    $announcedPrepWait = $true
+                }
+                Start-Sleep -Milliseconds 200
+                continue
+            }
+            if ((Test-VenvComplete $venvPath $readyMarker) -and (Test-UvSynced $uv)) {
+                if (-not $justPrepared) {
+                    Write-Host '正在启动工作台，请稍等。'
+                }
+                $venvUseLock = $probeShared
+                break
+            }
+            $probeShared.Dispose()
+            Exit-Explained '另一个工作台窗口正在使用当前环境，无法重新准备。请先关闭那个工作台窗口再试。'
+        }
+
+        try {
+            if (Test-IsReparsePoint $venvPath) {
+                Exit-Explained '.venv-start 是链接，工作台不会改动链接指向的文件夹。请把它移走再试。'
+            }
+            if ((Test-VenvComplete $venvPath $readyMarker) -and (Test-UvSynced $uv)) {
+                continue
+            }
+            $venvExists = Test-Path -LiteralPath $venvPath
+            $markerExists = $venvExists -and (Test-Path -LiteralPath $readyMarker -PathType Leaf)
+            if ($venvExists -and -not $markerExists) {
+                Write-Host '上次没有装完，正在重新准备，可能需要联网，请稍等几分钟。'
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $null = & $uv venv --clear '.venv-start' 2>&1
+                    $clearExit = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                if ($clearExit -ne 0) {
+                    $asideName = ".venv-start-old-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$PID-$([guid]::NewGuid().ToString('N').Substring(0,6))"
+                    Move-VenvAside $venvPath $asideName
+                }
+            } elseif ($venvExists -and $markerExists) {
+                Remove-Item -LiteralPath $readyMarker -Force -ErrorAction SilentlyContinue
+                if (!(Test-Path -LiteralPath (Join-Path $venvPath 'Scripts\python.exe') -PathType Leaf)) {
+                    Write-Host '上次没有装完，正在重新准备，可能需要联网，请稍等几分钟。'
+                    $asideName = ".venv-start-old-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$PID-$([guid]::NewGuid().ToString('N').Substring(0,6))"
+                    Move-VenvAside $venvPath $asideName
+                } else {
+                    Write-Host '正在启动工作台，请稍等。'
+                }
+            } else {
+                Write-Host '正在准备工作台，第一次需要联网下载，请稍等几分钟。'
+            }
+
+            & $uv sync --no-dev --frozen
+            if ($LASTEXITCODE -or !(Test-Path -LiteralPath (Join-Path $venvPath 'Scripts\python.exe') -PathType Leaf)) {
+                Exit-Explained '准备失败。请检查网络和磁盘空间，把解压后的文件夹放到可写的位置再双击。'
+            }
+            Set-Content -LiteralPath $readyMarker -Value 'ok' -Encoding UTF8
+            $justPrepared = $true
+        } finally {
+            if ($null -ne $excl) {
+                $excl.Dispose()
+                $excl = $null
+            }
+        }
     }
+
     do { $choice = Read-Host '1 先看演示 / 2 用我自己的数据（输入 1 或 2 后按回车）' } until ($choice -in '1','2')
     $env:WORKBENCH_ZONE = [TimeZoneInfo]::Local.Id
     $env:WORKBENCH_DOCUMENTS = [Environment]::GetFolderPath('MyDocuments')
@@ -71,4 +248,8 @@ try {
         Write-Host '启动过程出错。请确认文件已全部解压且文件夹可写后重试。'
     }
     exit $EXPLAINED_EXIT
+} finally {
+    if ($null -ne $venvUseLock) {
+        $venvUseLock.Dispose()
+    }
 }
