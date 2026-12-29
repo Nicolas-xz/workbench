@@ -7,6 +7,8 @@ import time
 import webbrowser
 from urllib.request import build_opener, ProxyHandler
 
+EXPLAINED_EXIT = 42
+
 
 def reserve(ports=range(8890, 8900)):
     for port in ports:
@@ -61,3 +63,8 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1]))
     except KeyboardInterrupt:
         pass
+    except SystemExit as exc:
+        if isinstance(exc.code, str):
+            print(exc.code, file=sys.stderr, flush=True)
+            sys.exit(EXPLAINED_EXIT)
+        raise

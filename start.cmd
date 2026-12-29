@@ -6,8 +6,12 @@ if not exist "%~dp0tools\start.ps1" (
   exit /b 1
 )
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\start.ps1"
-if errorlevel 1 (
-  echo If scripts are blocked, ask your administrator to allow tools\start.ps1.
+set "CODE=%ERRORLEVEL%"
+if "%CODE%"=="0" exit /b 0
+if "%CODE%"=="42" (
   pause
   exit /b 1
 )
+echo If scripts are blocked, ask your administrator to allow tools\start.ps1.
+pause
+exit /b 1
