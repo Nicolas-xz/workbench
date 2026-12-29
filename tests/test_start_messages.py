@@ -35,27 +35,47 @@ def prepare(choice):
 """
 
 FAKE_UVICORN = """
-import http.server, json
+import asyncio, http.server, os, pathlib, time
 
 class Config:
     def __init__(self, app, log_level="warning"):
         self.app = app
 
-class _Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = json.dumps({"status": "ok"}).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args):
-        pass
-
 class Server:
     def __init__(self, config):
         self.config = config
     def run(self, sockets):
+        pid_file = os.environ.get("TEST_CHILD_PID_FILE")
+        if pid_file:
+            pathlib.Path(pid_file).write_text(str(os.getpid()), encoding="utf-8")
+        delay = float(os.environ.get("TEST_UVICORN_DELAY_BEFORE_LISTEN", "0"))
+        if delay > 0:
+            time.sleep(delay)
+        app = self.config.app
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status = 200
+                headers = []
+                chunks = []
+                async def receive():
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                async def send(msg):
+                    nonlocal status, headers
+                    if msg["type"] == "http.response.start":
+                        status = msg["status"]
+                        headers = msg.get("headers", [])
+                    elif msg["type"] == "http.response.body":
+                        chunks.append(msg.get("body", b""))
+                scope = {"type": "http", "method": "GET", "path": self.path.split("?", 1)[0], "headers": []}
+                asyncio.run(app(scope, receive, send))
+                body = b"".join(chunks)
+                self.send_response(status)
+                for k, v in headers:
+                    self.send_header(k.decode("latin-1"), v.decode("latin-1"))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
         sock = sockets[0]
         sock.listen(5)
         srv = http.server.ThreadingHTTPServer(sock.getsockname(), _Handler, bind_and_activate=False)
@@ -69,13 +89,35 @@ class Server:
             srv.server_close()
 """
 
+FAKE_API = """
+import json
+async def app(scope, receive, send):
+    if scope.get("type") == "http" and scope.get("path") == "/api/health":
+        body = json.dumps({"status": "ok"}).encode("utf-8")
+        await send({"type": "http.response.start", "status": 200, "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+        return
+    await send({"type": "http.response.start", "status": 404, "headers": [(b"content-length", b"0")]})
+    await send({"type": "http.response.body", "body": b""})
+"""
+
 FAKE_SITECUSTOMIZE = """
-import os, webbrowser
+import os, pathlib, subprocess, sys, webbrowser
 _log = os.environ.get("TEST_BROWSER_LOG")
+_browser_pid_file = os.environ.get("TEST_BROWSER_PID_FILE")
 if _log:
     def _record(url, *args, **kwargs):
         with open(_log, "a", encoding="utf-8") as fh:
             fh.write(url + "\\n")
+        if _browser_pid_file:
+            p = subprocess.Popen(
+                [sys._base_executable, "-c", "import time; time.sleep(60)"],
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+            pathlib.Path(_browser_pid_file).write_text(str(p.pid), encoding="utf-8")
         return True
     webbrowser.open = _record
 """
@@ -156,7 +198,7 @@ def _copy_starter_files(dest: Path, *, with_lock: bool = True, with_fake_runtime
         (tools_dir / "uvicorn.py").write_text(FAKE_UVICORN, encoding="utf-8")
         (tools_dir / "workbench").mkdir(exist_ok=True)
         (tools_dir / "workbench" / "__init__.py").write_text("", encoding="utf-8")
-        (tools_dir / "workbench" / "api.py").write_text("app = object()\n", encoding="utf-8")
+        (tools_dir / "workbench" / "api.py").write_text(FAKE_API, encoding="utf-8")
         (tools_dir / "sitecustomize.py").write_text(FAKE_SITECUSTOMIZE, encoding="utf-8")
 
 
@@ -170,19 +212,63 @@ def _listening_ports_in_range() -> list[int]:
     return busy
 
 
-def _wait_for_url(run_file: Path, proc: subprocess.Popen, timeout: float = 20.0) -> str:
+def _wait_for_state(run_file: Path, proc: subprocess.Popen, *, exclude_token: str | None = None, timeout: float = 20.0) -> dict:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         assert proc.poll() is None, f"进程提前退出({proc.returncode}): {_decode(proc.stdout.read() + proc.stderr.read())}"
         if run_file.exists():
             try:
                 data = json.loads(run_file.read_text(encoding="utf-8"))
-                if data.get("status") == "ready" and data.get("url"):
-                    return data["url"]
+                if (
+                    data.get("status") == "ready"
+                    and data.get("url")
+                    and data.get("token")
+                    and (exclude_token is None or data.get("token") != exclude_token)
+                ):
+                    return data
             except (OSError, ValueError):
                 pass
         time.sleep(0.1)
-    raise AssertionError(f"等待 {run_file} 写入就绪网址超时")
+    raise AssertionError(f"等待 {run_file} 写入新就绪状态超时")
+
+
+def _wait_for_url(run_file: Path, proc: subprocess.Popen, timeout: float = 20.0) -> str:
+    return _wait_for_state(run_file, proc, timeout=timeout)["url"]
+
+
+def _terminate_single_pid(pid: int) -> None:
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(0x0001 | 0x100000, False, pid)
+    assert handle, f"OpenProcess({pid}) 失败: {ctypes.get_last_error()}"
+    try:
+        ok = kernel32.TerminateProcess(handle, 1)
+        assert ok, f"TerminateProcess({pid}) 失败: {ctypes.get_last_error()}"
+        kernel32.WaitForSingleObject(handle, 5000)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _win_pid_running(pid: int) -> bool:
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _http_get_json(url: str, timeout: float = 2.0) -> dict:
+    from urllib.request import ProxyHandler, build_opener
+    opener = build_opener(ProxyHandler({}))
+    with opener.open(url, timeout=timeout) as resp:
+        return json.load(resp)
 
 
 def _launch_env(dest: Path, browser_log: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -433,7 +519,9 @@ def test_3_double_launch_same_folder_reopens_url_pauses_exits_0_and_recovers_aft
         )
         p1.stdin.write(b"1\r\n")
         p1.stdin.flush()
-        url1 = _wait_for_url(tmp_path / ".workbench-run.json", p1)
+        state1 = _wait_for_state(tmp_path / ".workbench-run.json", p1)
+        url1, token1, pid1 = state1["url"], state1["token"], state1["pid"]
+        assert _http_get_json(url1 + launch.INSTANCE_PATH)["token"] == token1
         ports_after_1 = set(_listening_ports_in_range()) - before_ports
         assert len(ports_after_1) == 1
 
@@ -478,8 +566,21 @@ def test_3_double_launch_same_folder_reopens_url_pauses_exits_0_and_recovers_aft
         )
         p3.stdin.write(b"1\r\n")
         p3.stdin.flush()
-        url3 = _wait_for_url(tmp_path / ".workbench-run.json", p3)
+        state3 = _wait_for_state(tmp_path / ".workbench-run.json", p3, exclude_token=token1)
+        url3, token3, pid3 = state3["url"], state3["token"], state3["pid"]
         assert url3.startswith("http://127.0.0.1:889")
+        assert token3 != token1 and pid3 != pid1
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            lines = browser_log.read_text(encoding="utf-8").splitlines()
+            if len(lines) >= 3:
+                break
+            time.sleep(0.1)
+        assert browser_log.read_text(encoding="utf-8").splitlines() == [url1, url1, url3]
+        assert _http_get_json(url3 + "/api/health")["status"] == "ok"
+        assert _http_get_json(url3 + launch.INSTANCE_PATH)["token"] == token3
+        ports_after_3 = set(_listening_ports_in_range()) - before_ports
+        assert len(ports_after_3) == 1
     finally:
         _kill_tree(p3)
         _kill_tree(p2)
@@ -528,27 +629,33 @@ def test_3_second_waits_while_first_starting_then_opens_url(tmp_path):
         _kill_tree(p1)
 
 
-def test_3_second_reports_failure_and_does_not_start_another_when_first_fails(tmp_path):
-    """第一份启动失败时，正在等待的第二份说清楚结果，不另起一份。"""
+def test_3_second_takes_over_when_first_fails_and_third_waits_for_second(tmp_path):
+    """第一份启动失败或关闭时，正在等的第二份直接拿到锁不放、说清楚并接手启动；第三份等第二份打开。"""
+    before_ports = set(_listening_ports_in_range())
     _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
     browser_log = tmp_path / "opened.log"
     prepare_log = tmp_path / "prepare.log"
-    gate = tmp_path / "gate"
+    gate1 = tmp_path / "gate1"
+    gate2 = tmp_path / "gate2"
     env1 = _launch_env(tmp_path, browser_log, {
         "TEST_PREPARE_LOG": str(prepare_log),
-        "TEST_PREPARE_GATE": str(gate),
+        "TEST_PREPARE_GATE": str(gate1),
         "TEST_PREPARE_FAIL": "1",
     })
-    env2 = _launch_env(tmp_path, browser_log, {"TEST_PREPARE_LOG": str(prepare_log)})
+    env2 = _launch_env(tmp_path, browser_log, {
+        "TEST_PREPARE_LOG": str(prepare_log),
+        "TEST_PREPARE_GATE": str(gate2),
+    })
+    env3 = _launch_env(tmp_path, browser_log, {"TEST_PREPARE_LOG": str(prepare_log)})
 
-    p1 = p2 = None
+    p1 = p2 = p3 = None
     try:
         p1 = subprocess.Popen(
             [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
             cwd=tmp_path, env=env1, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         end = time.monotonic() + 15
-        while not (tmp_path / "gate.entered").exists() and time.monotonic() < end:
+        while not (tmp_path / "gate1.entered").exists() and time.monotonic() < end:
             time.sleep(0.05)
 
         p2 = subprocess.Popen(
@@ -558,17 +665,224 @@ def test_3_second_reports_failure_and_does_not_start_another_when_first_fails(tm
         time.sleep(0.6)
         assert p2.poll() is None
 
-        (tmp_path / "gate.go").touch()
+        (tmp_path / "gate1.go").touch()
         p1.wait(timeout=15)
-        out2, err2 = p2.communicate(timeout=15)
+
+        end = time.monotonic() + 15
+        while not (tmp_path / "gate2.entered").exists() and time.monotonic() < end:
+            assert p2.poll() is None, _decode(p2.stdout.read() + p2.stderr.read())
+            time.sleep(0.05)
+        assert (tmp_path / "gate2.entered").exists(), "第一份失败后第二份应直接拿锁接手启动"
+
+        p3 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env3, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        time.sleep(0.6)
+        assert p3.poll() is None, "第二份接手启动中，第三份应等待，不能挤掉或报错退出"
+
+        (tmp_path / "gate2.go").touch()
+        out3, err3 = p3.communicate(timeout=20)
+        text3 = _decode(out3 + err3)
+        assert p3.returncode == 0, text3
+        state2 = _wait_for_state(tmp_path / ".workbench-run.json", p2)
+        url2 = state2["url"]
+        assert "工作台已经开着" in text3 and url2 in text3
+        assert browser_log.read_text(encoding="utf-8").splitlines() == [url2, url2]
+        assert len(set(_listening_ports_in_range()) - before_ports) == 1
+        assert prepare_log.read_text(encoding="utf-8").splitlines() == ["1", "1"]
+
+        _kill_tree(p2)
+        out2, err2 = p2.communicate(timeout=10)
         text2 = _decode(out2 + err2)
-        assert p2.returncode != 0, text2
-        assert "启动失败" in text2 or "已关闭" in text2
-        assert prepare_log.read_text(encoding="utf-8").splitlines() == ["1"], "第一份失败后第二份不能另起一份"
-        assert not browser_log.exists()
+        assert "前一个窗口没有启动成功或已关闭，由这个窗口启动" in text2
+        p2 = None
+    finally:
+        _kill_tree(p3)
+        _kill_tree(p2)
+        _kill_tree(p1)
+
+
+@pytest.mark.parametrize("stale_choice", ["1", "2"])
+def test_3_stale_ready_state_ignored_while_first_holds_lock_before_writing(tmp_path, stale_choice):
+    """拿锁到写 starting 之间留有旧 ready（同模式或异模式、且 PID 指向活进程、甚至端口上有无关服务）：第二份核对标识失败就继续等，不误打开旧网址也不误报模式冲突。"""
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    browser_log = tmp_path / "opened.log"
+    decoy_srv, decoy_url = _start_local_http(b'{"status":"ok","token":"wrong-token"}')
+    decoy_base = decoy_url.rsplit("/", 1)[0]
+    (tmp_path / ".workbench-run.json").write_text(
+        json.dumps({"pid": os.getpid(), "token": "stale-token", "choice": stale_choice, "status": "ready", "url": decoy_base}),
+        encoding="utf-8",
+    )
+    pause_gate = tmp_path / "lock_gate"
+    wrapper = tmp_path / "run_p1.py"
+    wrapper.write_text(
+        "import pathlib, sys, time\n"
+        "if __name__ == '__main__':\n"
+        "    sys.path.insert(0, str(pathlib.Path('tools').resolve()))\n"
+        "    import launch\n"
+        "    orig = launch.write_run_state\n"
+        "    gate = pathlib.Path(sys.argv[2])\n"
+        "    paused = [False]\n"
+        "    def hooked(path, state):\n"
+        "        if not paused[0]:\n"
+        "            paused[0] = True\n"
+        "            gate.with_suffix('.entered').write_text('1', encoding='utf-8')\n"
+        "            end = time.monotonic() + 20\n"
+        "            while not gate.with_suffix('.go').exists() and time.monotonic() < end:\n"
+        "                time.sleep(0.05)\n"
+        "        return orig(path, state)\n"
+        "    launch.write_run_state = hooked\n"
+        "    sys.exit(launch.main(sys.argv[1]))\n",
+        encoding="utf-8",
+    )
+    env = _launch_env(tmp_path, browser_log)
+    p1 = p2 = None
+    try:
+        p1 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(wrapper), "1", str(pause_gate)],
+            cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        end = time.monotonic() + 15
+        while not pause_gate.with_suffix(".entered").exists() and time.monotonic() < end:
+            assert p1.poll() is None, _decode(p1.stdout.read() + p1.stderr.read())
+            time.sleep(0.05)
+
+        p2 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        time.sleep(0.8)
+        assert p2.poll() is None, "旧 ready 标识对不上时必须继续等，不能误开旧网址或误报模式冲突"
+        assert not browser_log.exists(), "不能打开旧网址"
+
+        pause_gate.with_suffix(".go").touch()
+        out2, err2 = p2.communicate(timeout=20)
+        text2 = _decode(out2 + err2)
+        assert p2.returncode == 0, text2
+        state1 = _wait_for_state(tmp_path / ".workbench-run.json", p1, exclude_token="stale-token")
+        url1 = state1["url"]
+        assert url1 != decoy_base
+        assert "工作台已经开着" in text2 and url1 in text2
+        assert browser_log.read_text(encoding="utf-8").splitlines() == [url1, url1]
     finally:
         _kill_tree(p2)
         _kill_tree(p1)
+        decoy_srv.shutdown()
+        decoy_srv.server_close()
+
+
+def test_3_terminate_parent_only_stops_child_and_keeps_browser_alive(tmp_path):
+    """只对 launch.py 用 TerminateProcess：服务几秒内退出、端口放掉、浏览器不被关，重开后只有一份服务；子进程还没监听时杀父进程也成立。"""
+    before_ports = set(_listening_ports_in_range())
+    _copy_starter_files(tmp_path, with_lock=True, with_fake_runtime=True)
+    browser_log = tmp_path / "opened.log"
+    browser_pid_file = tmp_path / "browser.pid"
+    child_pid_file = tmp_path / "child.pid"
+    env = _launch_env(tmp_path, browser_log, {
+        "TEST_BROWSER_PID_FILE": str(browser_pid_file),
+        "TEST_CHILD_PID_FILE": str(child_pid_file),
+    })
+
+    p1 = p2 = p_early = None
+    browser_pid = child_pid1 = early_child_pid = None
+    try:
+        p1 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        state1 = _wait_for_state(tmp_path / ".workbench-run.json", p1)
+        url1, token1, parent_pid1 = state1["url"], state1["token"], state1["pid"]
+        port1 = int(url1.rsplit(":", 1)[1])
+        end = time.monotonic() + 10
+        while not browser_pid_file.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        browser_pid = int(browser_pid_file.read_text(encoding="utf-8"))
+        child_pid1 = int(child_pid_file.read_text(encoding="utf-8"))
+        assert _win_pid_running(browser_pid) and _win_pid_running(child_pid1)
+
+        # 只杀父进程 launch.py（不杀进程树）
+        _terminate_single_pid(parent_pid1)
+        p1.wait(timeout=5)
+        p1 = None
+
+        # 服务子进程应在几秒内自己退出且端口放掉
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            if not _win_pid_running(child_pid1) and port1 not in _listening_ports_in_range():
+                break
+            time.sleep(0.1)
+        assert not _win_pid_running(child_pid1), "父进程被单杀后，服务子进程未退出"
+        assert port1 not in _listening_ports_in_range(), "父进程被单杀后，服务端口未释放"
+        assert _win_pid_running(browser_pid), "父进程退出时不许把浏览器跟着关掉"
+
+        # 重开后只有一份服务
+        env2 = _launch_env(tmp_path, browser_log)
+        p2 = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env2, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        state2 = _wait_for_state(tmp_path / ".workbench-run.json", p2, exclude_token=token1)
+        assert _http_get_json(state2["url"] + launch.INSTANCE_PATH)["token"] == state2["token"]
+        assert len(set(_listening_ports_in_range()) - before_ports) == 1
+        _kill_tree(p2)
+        p2 = None
+
+        # 子进程刚起、还没开始监听时杀父进程也要成立
+        early_child_pid_file = tmp_path / "early-child.pid"
+        env_early = _launch_env(tmp_path, browser_log, {
+            "TEST_CHILD_PID_FILE": str(early_child_pid_file),
+            "TEST_UVICORN_DELAY_BEFORE_LISTEN": "3.0",
+        })
+        p_early = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(tmp_path / "tools" / "launch.py"), "1"],
+            cwd=tmp_path, env=env_early, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        end = time.monotonic() + 15
+        while not early_child_pid_file.exists() and time.monotonic() < end:
+            assert p_early.poll() is None, _decode(p_early.stdout.read() + p_early.stderr.read())
+            time.sleep(0.05)
+        early_child_pid = int(early_child_pid_file.read_text(encoding="utf-8"))
+        _terminate_single_pid(p_early.pid)
+        p_early.wait(timeout=5)
+        p_early = None
+
+        end = time.monotonic() + 6
+        while time.monotonic() < end and _win_pid_running(early_child_pid):
+            time.sleep(0.1)
+        assert not _win_pid_running(early_child_pid), "子进程监听前父进程被单杀，子进程仍滞留"
+        assert set(_listening_ports_in_range()) == before_ports
+    finally:
+        for pid in (browser_pid, child_pid1, early_child_pid):
+            if pid and _win_pid_running(pid):
+                _terminate_single_pid(pid)
+        _kill_tree(p_early)
+        _kill_tree(p2)
+        _kill_tree(p1)
+
+
+def test_3_probe_bypasses_proxy_and_times_out_quickly(monkeypatch):
+    """核对标识不走系统代理，且遇到只连不回的端口会短超时返回 False。"""
+    srv, url = _start_local_http(b'{"token":"tok-abc"}')
+    base = url.rsplit("/", 1)[0]
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    silent = socket.socket()
+    try:
+        assert launch.probe_instance(base, "tok-abc") is True
+        assert launch.probe_instance(base, "wrong") is False
+
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        silent_port = silent.getsockname()[1]
+        t0 = time.monotonic()
+        assert launch.probe_instance(f"http://127.0.0.1:{silent_port}", "tok-abc") is False
+        elapsed = time.monotonic() - t0
+        assert elapsed < 3.5, f"核对标识超时过长：{elapsed:.2f}s"
+    finally:
+        silent.close()
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_3_second_times_out_at_60s_default_without_starting_another(tmp_path, monkeypatch):

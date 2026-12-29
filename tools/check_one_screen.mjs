@@ -46,9 +46,21 @@ if (routes.some(r => /^#\/map/.test(r))) { console.error("不检查 #/map"); pro
 // 严格探测：不跟随重定向，必须 HTTP 200 且包含工作台特有标记才允许启动浏览器检查
 await probeWorkbench(base);
 
+const SETTLE_MS = Math.max(0, Number(process.env.ONE_SCREEN_SETTLE_MS || 2500));
+const RENDER_WAIT_MS = Math.max(500, Number(process.env.ONE_SCREEN_RENDER_WAIT_MS || 5000));
+
+// 前沿页刚进来先放「加载中」占位，高度也是稳的；等占位换掉（data-state="ready" 或已经显示读取失败）再算画出来。只影响 radar，别的页等法不变
+const RADAR_READY_EXPR = `(() => {
+  if (!(${APP_READY_EXPR})) return false;
+  const app = document.querySelector('#app');
+  const kids = [...app.children];
+  if (kids.every(c => c.matches('p.note'))) return true;
+  return !!app.querySelector('.pg-radar .main[data-state="ready"], .pg-radar .main .k-state.error');
+})()`;
+
 // 量雷达总览时问接口今天有几个领域；顺带多量一个单领域页（第一个有内容的）
 const radarApi = routes.includes("#/radar")
-  ? await fetch(new URL("/api/radar/domains", base), { redirect: "manual" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+  ? await fetch(new URL("/api/radar/domains", base), { redirect: "manual", signal: AbortSignal.timeout(RENDER_WAIT_MS) }).then(r => (r.ok ? r.json() : null)).catch(() => null)
   : null;
 const radarDomains = radarApi?.domains ?? null;
 if (radarDomains?.length) routes.push(`#/radar?d=${(radarDomains.find(d => d.items.length) ?? radarDomains[0]).id}`);
@@ -71,9 +83,6 @@ const SIZES = [
   { name: "矮手机", width: 390, height: 700, mobile: true },
   { name: "矮手机", width: 375, height: 667, mobile: true },
 ];
-
-const SETTLE_MS = Math.max(0, Number(process.env.ONE_SCREEN_SETTLE_MS || 2500));
-const RENDER_WAIT_MS = Math.max(500, Number(process.env.ONE_SCREEN_RENDER_WAIT_MS || 5000));
 
 // 前沿总览首屏完整性检查：有内容的领域都有卡、不左右越界、首屏无半张卡（比首屏高的也不放过）、首屏至少整张露出 RADAR_MIN 那么多张
 // 数是在编的数据（tests/radar_rig.mjs）上量的页面真实张数，cards 连封面、「每天几条」一起数，domains 只数领域卡。
@@ -122,6 +131,13 @@ function buildMeasureExpr(expectedHash, width, radar = null) {
     }
     if (!allowPageScroll && se.scrollHeight > H + 2) out.push('整页要往下滑 ' + (se.scrollHeight - H) + 'px');
     if (se.scrollWidth > W + 2) out.push('整页横向溢出 ' + (se.scrollWidth - W) + 'px');
+    if (${JSON.stringify(RADAR.test(expectedHash))}) {
+      const radarErr = app?.querySelector('.pg-radar .main .k-state.error');
+      if (radarErr) {
+        const txt = (radarErr.querySelector('p')?.textContent || radarErr.textContent || '').trim();
+        out.push('前沿页显示读取失败' + (txt ? '：' + txt : ''));
+      }
+    }
     const radar = ${JSON.stringify(radar)};
     if (radar) {
       const wall = document.querySelector('#app .pg-radar .wall[data-state="ready"]');
@@ -393,14 +409,15 @@ async function measureSizes(sizes) {
           state.docError = e.message || String(e);
         }
 
-        // 等主文档与 #app 渲染出来（不被慢字体阻塞）
+        // 等主文档与 #app 渲染出来（不被慢字体阻塞）；前沿页还要等读取占位换掉
         let rendered = false;
+        const readyExpr = RADAR.test(expectedHash) ? RADAR_READY_EXPR : APP_READY_EXPR;
         const deadline = Date.now() + RENDER_WAIT_MS;
         while (Date.now() < deadline) {
           if (state.docError) break;
           if (state.docStatus !== null && (state.docStatus < 200 || state.docStatus >= 300)) break;
           try {
-            const { result } = await cdp.send("Runtime.evaluate", { expression: APP_READY_EXPR, returnByValue: true });
+            const { result } = await cdp.send("Runtime.evaluate", { expression: readyExpr, returnByValue: true });
             if (result?.value === true) { rendered = true; break; }
           } catch {}
           await sleep(150);
@@ -472,7 +489,7 @@ for (const { s, r, skipped, state, rendered, settled, measured, measureErr } of 
   for (const msg of new Set(state.pageErrors)) bad.push(msg);
   if (!state.docError && state.docStatus !== null && state.docStatus >= 200 && state.docStatus < 300) {
     if (!rendered) {
-      bad.push(`等待应用渲染超时（#${"app"} 无子元素）`);
+      bad.push(RADAR.test(r) ? "等待应用渲染超时（前沿页未就绪）" : `等待应用渲染超时（#${"app"} 无子元素）`);
     } else if (measureErr) {
       bad.push(measureErr);
     } else if (measured) {

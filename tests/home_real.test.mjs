@@ -1245,13 +1245,13 @@ T('学习卡无报警横条时：下一步收一行留全文，3 门课都留着
   r.api['/api/review'] = courses;
   r.api['/api/review/weights'] = weights;
   r.api['/api/route'] = { ...r.api['/api/route'], next: { title: longNext, href: '#/lesson?id=1' } };
-  r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: [] };
+  if (!OWN.skip) r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: [] };
   const bad = [];
   for (const [withBar, sizes] of [
     [false, [[1912, 948], [1440, 900], [1280, 720]]],
-    [true, [[1912, 948], [1440, 900], [1280, 720]]],
+    ...(OWN.skip ? [] : [[true, [[1912, 948], [1440, 900], [1280, 720]]]]),
   ]) {
-    r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: withBar ? [{ id: 'h', kind: 'dd', text: '编：状态超线' }] : [] };
+    if (!OWN.skip) r.api['/api/quant'] = { ...r.api['/api/quant'], alerts: withBar ? [{ id: 'h', kind: 'dd', text: '编：状态超线' }] : [] };
     await home({}, sizes[0]);
     if (withBar) await r.until("document.querySelector('.q-bar')", '警报横条');
     for (const size of sizes) {

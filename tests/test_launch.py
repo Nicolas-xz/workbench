@@ -23,23 +23,70 @@ def test_ports():
 
 def test_health_before_browser():
     child = Mock()
-    child.is_alive.side_effect = [True, True, True, False]
+    child.is_alive.side_effect = [True, True, True, True, False]
     with patch.object(launch, "build_opener") as factory:
         probe = factory.return_value.open
-        probe.side_effect = [OSError(), BytesIO(b"{}"), BytesIO(b'{"status":"ok"}')]
-        assert launch.ready("http://localhost:8890", child)
-        assert probe.call_count == 3
-        assert probe.call_args.args[0].endswith("/api/health")
-        assert not launch.ready("http://localhost:8890", child)
+        probe.side_effect = [
+            OSError(),
+            BytesIO(b'{"token":"wrong"}'),
+            BytesIO(b'{"token":"tok-1"}'),
+            BytesIO(b"{}"),
+            BytesIO(b'{"token":"tok-1"}'),
+            BytesIO(b'{"status":"ok"}'),
+        ]
+        assert launch.ready("http://127.0.0.1:8890", child, "tok-1")
+        urls = [c.args[0] for c in probe.call_args_list]
+        assert any(u.endswith(launch.INSTANCE_PATH) for u in urls)
+        assert urls[-1].endswith("/api/health")
+        assert all(c.kwargs.get("timeout", 99) <= 3.0 for c in probe.call_args_list)
+        assert not launch.ready("http://127.0.0.1:8890", child, "tok-1")
+
+
+def test_wrap_app_answers_token_and_delegates():
+    import asyncio
+    import json
+
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append((scope["type"], scope.get("path")))
+        if scope["type"] == "http":
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b'{"status":"ok"}'})
+
+    wrapped = launch._wrap_app(inner, "secret-token-42")
+
+    async def call_http(path):
+        msgs = []
+        async def recv():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        async def send(m):
+            msgs.append(m)
+        await wrapped({"type": "http", "method": "GET", "path": path, "headers": []}, recv, send)
+        return msgs
+
+    inst_msgs = asyncio.run(call_http(launch.INSTANCE_PATH))
+    assert inst_msgs[0]["status"] == 200
+    assert json.loads(inst_msgs[1]["body"].decode("utf-8")) == {"token": "secret-token-42"}
+    assert seen == []
+
+    health_msgs = asyncio.run(call_http("/api/health"))
+    assert health_msgs[1]["body"] == b'{"status":"ok"}'
+    assert seen == [("http", "/api/health")]
+
+    asyncio.run(wrapped({"type": "lifespan"}, None, None))
+    assert seen == [("http", "/api/health"), ("lifespan", None)]
 
 
 @pytest.mark.parametrize("up", [False, True])
 def test_main_opens_browser_once_after_ready(tmp_path, monkeypatch, up):
+    assert not hasattr(launch, "_pid_alive")
     monkeypatch.chdir(tmp_path)
     calls = Mock()
     calls.ready.return_value = up
     child = calls.context.return_value.Process.return_value
     child.exitcode = 0
+    child.is_alive.return_value = False
     monkeypatch.setitem(sys.modules, "starter", Mock(prepare=calls.prepare))
     monkeypatch.setattr(launch.multiprocessing, "get_context", calls.context)
     monkeypatch.setattr(launch, "ready", calls.ready)
@@ -50,8 +97,9 @@ def test_main_opens_browser_once_after_ready(tmp_path, monkeypatch, up):
         with pytest.raises(SystemExit, match="没能启动"):
             launch.main("1")
     calls.prepare.assert_called_once_with("1")
-    sock, = calls.context.return_value.Process.call_args.kwargs["args"]
-    url, waited = calls.ready.call_args.args
+    sock, token = calls.context.return_value.Process.call_args.kwargs["args"]
+    url, waited, ready_token = calls.ready.call_args.args
+    assert isinstance(token, str) and len(token) >= 16 and ready_token == token
     assert waited is child and url.startswith("http://127.0.0.1:889") and sock.fileno() == -1
     assert calls.open.call_args_list == ([call(url)] if up else [])
     steps = [c[0] for c in calls.mock_calls if c[0] in ("prepare", "ready", "open")]
