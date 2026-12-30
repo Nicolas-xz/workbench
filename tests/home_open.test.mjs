@@ -615,7 +615,7 @@ for (const [size, chip, , id] of EDIT) test(`周计划详情：没动时间就�
   await lateWeek(size);
   const bad = [], day = api['/api/week'].days[0].date;
   for (const [a, b, title] of LATE) {
-    const tries = size[0] > 820 ? [['改标题', () => set('#wksEdTitle', '编的新名'), { new_title: '编的新名', kind: 'flex' }], ['改类型', () => ev("document.querySelector('[data-ecat=ai]').click()"), { new_title: title, kind: 'proj' }]] : [['什么都没动', () => {}, null]];
+    const tries = size[0] > 820 ? [['改标题', () => set('#wksEdTitle', '编的新名'), { new_title: '编的新名', kind: 'flex' }], ['改类型', () => ev("document.querySelector('[data-ecat=ai]').click()"), { new_title: title, kind: 'proj', cat: 'ai' }]] : [['什么都没动', () => {}, null]];
     for (const [what, act, want] of [...tries, ['时间改了又改回来', async () => { await set(`${id}Time`, '20:30'); await set(`${id}Time`, a); }, null]]) {
       await openRow(chip, id, title);
       await act();

@@ -663,3 +663,134 @@ def test_doing_what_the_message_says_leaves_exactly_one(app, monkeypatch, cut, v
         want = None
         assert move() is None  # 照着做：再试一次
     assert spots() == [(to, "21:00")]
+
+
+def categories(app):
+    return app.get("/api/week").json()["categories"]
+
+
+CHANGE = dict(op="update", day=WED, start="14:00", title="看书", cat="sport")
+
+
+def test_category_rewrite(app):
+    app.edit(**CHANGE)
+    assert categories(app) == {"看书": "sport"}
+    app.write({TUE: [READ, ["15:00", "16:00", "看书", "class"]], WED: [READ]})
+    app.look()
+    assert categories(app) == {"看书": "sport"}
+    assert app.rows(TUE)[1][3] == "class"
+    app.edit(400, op="update", day=TUE, start="15:00", title="看书", cat="habit")
+    app.write({TUE: [LUNCH]})
+    assert categories(app) == {}
+
+
+def test_category_note(app):
+    app.edit(**CHANGE)
+    notes = app.cfg.schedule_json.with_name(schedule_edit.NOTES).read_text(encoding="utf-8")
+    assert "的「看书」类别从「习惯」改成「健身」。" in notes
+    out = app.edit(**{**CHANGE, "new_title": "写 小结", "cat": "ai"})
+    assert out["new"][3] == "proj"
+    assert "「看书」改成「写 小结」" in out["note"] and "类别从「健身」改成「AI 学习」" in out["note"]
+
+
+def test_category_rename(app):
+    app.edit(op="add", day=TUE, start="11:00", end="12:00", title="晨间   阅读", cat="habit")
+    app.edit(op="update", day=TUE, start="11:00", title="晨间 阅读", new_title="午饭")
+    app.write({TUE: [LUNCH, ["11:00", "12:00", "晨间  阅读", "must"]]})
+    assert categories(app) == {"晨间 阅读": "habit", "午饭": "habit"}
+    app.edit(op="update", day=TUE, start="11:00", title="晨间 阅读", cat="sport")
+    app.edit(op="update", day=TUE, start="11:00", title="晨间 阅读", new_title="午饭", cat="sport")
+    assert categories(app) == {"午饭": "sport"}
+
+
+@pytest.mark.parametrize("cat", ["class", "other", None, []])
+def test_category_invalid(app, cat):
+    app.edit(400, **{**CHANGE, "cat": cat})
+    app.edit(400, op="add", day=TUE, start="11:00", end="12:00", title="新安排", cat=cat)
+
+
+@HURT
+def test_category_locked(app, store, how):
+    p = app.cfg.schedule_json
+    before = p.read_bytes()
+    store(how)
+    app.edit(503, **CHANGE, new_title="练字")
+    app.edit(503, op="add", day=TUE, start="11:00", end="12:00", title="编的任务", cat="ai")
+    assert p.read_bytes() == before and not p.with_name(schedule_edit.NOTES).exists()
+    out = app.edit(op="update", day=WED, start="14:00", title="看书", new_title="练字")
+    assert out["note"] == "周三 3-13 14:00 的「看书」改成「练字」。"
+
+
+def test_category_write_failure(app, monkeypatch):
+    app.edit(**CHANGE)
+    def fail(*args):
+        raise PermissionError
+    monkeypatch.setattr(schedule_edit, "_write_atomic", fail)
+    app.edit(503, **{**CHANGE, "cat": "ai"})
+    assert categories(app) == {"看书": "sport"}
+    app.kept.write_bytes(b"bad database")
+    assert categories(app) == {} and app.rows(WED) == FULL[WED]
+
+
+def test_category_commit_failure(app, monkeypatch):
+    p, connect = app.cfg.schedule_json, sqlite3.connect
+    before = p.read_bytes()
+
+    class Cut(sqlite3.Connection):
+        def commit(self):
+            raise sqlite3.OperationalError("模拟提交失败")
+
+    with monkeypatch.context() as m:
+        m.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **k, factory=Cut))
+        app.edit(503, **CHANGE, new_title="散步")
+    assert p.read_bytes() == before and not p.with_name(schedule_edit.NOTES).exists()
+    assert categories(app) == {}
+
+
+def test_category_retained_day(app):
+    app.write(AFTER)
+    app.edit(**{**CHANGE, "day": MON})
+    assert categories(app) == {"看书": "sport"}
+    assert MON not in app.file()
+
+
+def test_category_replan_undo(app):
+    app.edit(op="update", day=TUE, start="12:00", title="午饭", cat="perso")
+    assert "error" not in mcp_server.replan_today(ops=[{"op": "delete", "start": "12:00", "title": "午饭"}])
+    assert categories(app) == {}
+    assert "error" not in mcp_server.undo_replan()
+    assert categories(app) == {"午饭": "perso"}
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["copy", "keep"])
+def test_rename_without_cat_respects_target(app, existing):
+    app.edit(**CHANGE)
+    if existing:
+        app.edit(op="update", day=TUE, start="12:00", title="午饭", cat="ai")
+    app.edit(op="update", day=WED, start="14:00", title="看书", new_title="午饭")
+    assert categories(app) == {"午饭": "ai" if existing else "sport"}
+    app.write(FULL)
+    assert categories(app)["看书"] == "sport"
+
+
+@pytest.mark.parametrize("failure", ["readonly", "commit"])
+def test_rename_without_cat_kept_failure(app, store, monkeypatch, failure):
+    app.edit(**CHANGE)
+    p, connect = app.cfg.schedule_json, sqlite3.connect
+    before, notes = p.read_bytes(), p.with_name(schedule_edit.NOTES).read_bytes()
+
+    class Cut(sqlite3.Connection):
+        def commit(self):
+            raise sqlite3.OperationalError("模拟提交失败")
+
+    if failure == "readonly":
+        store("只读")
+    else:
+        monkeypatch.setattr(sqlite3, "connect", lambda path, *a, **k: connect(
+            path, *a, **k, **({"factory": Cut} if path == app.kept else {})))
+    app.edit(503, **CHANGE, new_title="散步")
+    assert p.read_bytes() == before and p.with_name(schedule_edit.NOTES).read_bytes() == notes
+    app.edit(op="update", day=WED, start="14:00", title="看书", new_title="散步")
+    assert app.file()[WED]["rows"][-1][2] == "散步"
+    assert "「看书」改成「散步」" in p.with_name(schedule_edit.NOTES).read_text(encoding="utf-8")
+    assert categories(app) == {}

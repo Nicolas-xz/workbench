@@ -22,13 +22,19 @@ const ROUTE=/\b\d{1,2}[AB]\b|\d+ ?路|公交|大巴|\bctre\b|\bcentre\b|出门|�
 const date=d=>+d.slice(5,7)+' 月 '+ +d.slice(8)+' 日'
 const cats=[['AI 学习','learn','proj'],['上课','course','class'],['健身','gym','must'],['习惯','sync','must'],['私事','inbox','flex'],['吃饭','plan','life']]
 const ids=['ai','class','sport','habit','perso','meal']
-// 后端把吃饭和起床、睡觉、通勤都存成「生活」，只能从标题认；别的生活类不进周计划格子
+// 后端把吃饭和起床、睡觉、通勤都存成「生活」，没指定过类别时从标题认；别的生活类不进周计划格子
 const MEAL=/饭|餐|吃|repas|déj|dîner/i
-function category([,,raw,k]){
+function savedCategory(chosen,title){
+ const saved=ids.indexOf(chosen?.[norm(title)])
+ return saved===1?-1:saved
+}
+function category([,,raw,k],chosen){
+ if(k==='class')return 1
+ const saved=savedCategory(chosen,raw)
+ if(saved>=0)return saved
  const s=raw.trim()
  if(/^(早餐|午餐|晚餐|早饭|午饭|晚饭|Petit-déj|Déjeuner|Dîner)/i.test(s))return 5
  if(k==='life')return MEAL.test(s)?5:-1
- if(k==='class')return 1
  if(/打电话|appel/i.test(s))return 4
  if(/^健身|力量训练|肩背训练|游泳|骑行|晨跑|\b(sport|gym|jambes|pect|dos)\b/i.test(s))return 2
  if(k==='flex')return 4
@@ -146,14 +152,6 @@ const LAST = 23 * 60 + 59;
 function slot(time, dur) {
   const s = mnOf(time) ?? 14 * 60, e = Math.min(LAST, s + dur);
   return { start: fmtM(s), end: fmtM(e), min: e - s, err: e > s ? '' : '23:59 开始排不下了，开始时间往前挪一点。', say: (s + dur > LAST ? '当天最晚排到 23:59。' : '') + (s < 360 ? '6 点前的不在周计划白天格里，请看早晚栏。' : '') };
-}
-function catToBackendKind(catId, origK) {
-  if (origK === 'class') return 'class';
-  if (catId === 'ai') return origK === 'must' ? 'must' : 'proj';
-  if (catId === 'sport' || catId === 'habit') return 'must';
-  if (catId === 'perso') return 'flex';
-  if (catId === 'meal') return 'life';
-  return origK || 'proj';
 }
   const OVER = '晚上 12 点以后算第二天 0 点起，已经超出这 7 天，先换一天。', OUT = '这一晚不在这 7 天里，先刷新页面再加。';
   const NO_TODAY = '这 7 天里没有今天，先刷新页面再加。', TURNED = '刚过零点，今天换了一天，看一眼日期再加。';
@@ -330,13 +328,13 @@ export async function render(host,alive,query=new URLSearchParams()){
  function refresh(){
    all=(week?.days||[]).map(d=>{
      const day=d.date
-     const list=d.rows.filter(row=>category(row)>=0).map(row=>{
+     const list=d.rows.filter(row=>category(row,week.categories)>=0).map(row=>{
        const [a,b,raw,k]=row,start=a?mins(a):1440,end=b&&a?mins(b)+(b<=a?1440:0):start+30
        const room=raw.match(/·\s*([A-Za-z0-9 ]+)$/)?.[1]?.trim()||raw.match(/\((?:ctre|centre)\s+([^)]+)\)/i)?.[1]||''
        // 【…】前缀只放进全名；后面没有正文的不算前缀，照旧显示
        const full=shown(raw).replace(/\s*·\s*[A-Za-z0-9 ]+$/,''),pre=full.match(/^【[^】]*】\s*(?=\S)/)?.[0]||''
        const [head,...steps]=full.slice(pre.length).split(/[；→]|：(?=.*[；→])/).map(s=>s.trim()).filter(Boolean)
-       const name=head||shown(raw),title=head?pre+head:name,cat=category(row)
+       const name=head||shown(raw),title=head?pre+head:name,cat=category(row,week.categories)
        const record=log?.find(r=>isRecord(r,{day,start:a,title:raw}))
        const x={d,row,start,end,title,name,short:shortLabel(raw,title,name),room,steps,cat,done:!!record,record,locked:k==='class'||shut(d)||!a,meal:cat===5,past:at(day)>=end}
        const twins=d.rows.filter(r=>r[0]===a&&norm(r[2])===norm(raw))
@@ -456,7 +454,7 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  const keyOf=x=>({day:x.d.date,start:x.row[0],title:x.row[2]})
  // 一次保存要分几步写：哪步成了就记进 x.at（服务器上现在的样子），失败时说清哪些已经改好
- const stateOf=x=>x.at??={...keyOf(x),seen:keyOf(x),end:x.row[1]||'',kind:x.row[3],mark:x.record?keyOf(x):null,note:x.record?.note,owe:recall().findLast(o=>ours(o,keyOf(x)))}
+ const stateOf=x=>x.at??={...keyOf(x),seen:keyOf(x),end:x.row[1]||'',kind:x.row[3],cat:ids[x.cat],mark:x.record?keyOf(x):null,note:x.record?.note,owe:recall().findLast(o=>ours(o,keyOf(x)))}
  // 原位置上那件还在，就是没挪成：后来记的位置上是另外一件，不算它的
  const ours=(o,k)=>sameKey(o.from,k)||!hits(week.days,o.from)&&o.spots.some(y=>sameKey(y,k))
  // 这一条管得着哪几个位置上的勾：如今放着别的事的不管。own 是手上这件自己的位置，日程还没重读也认得出
@@ -465,16 +463,22 @@ export async function render(host,alive,query=new URLSearchParams()){
  const sameKey=(a,b)=>a.day===b.day&&a.start===b.start&&norm(a.title||'')===norm(b.title||'')
  // 写日程的一步。want 是写成以后该多出来的那一行（删除没有）。没回音时重读那天，比写之前多一条就是写成了
  async function put(s,op,want){
-   const had=want?hits(week.days,want):0,landed=days=>want?hits(days,want)>had:!hits(days,op)
+   const had=want?hits(week.days,want):0
+   function landed(fresh){
+     if(!want)return !hits(fresh.days,op)
+     const now=hits(fresh.days,want)
+     // 健身和习惯的行完全一样，只能查同名类别来确认这一步。
+     return now>had||!!(now&&op.op==='update'&&op.cat&&fresh.categories?.[norm(want.title)]===op.cat)
+   }
    // 新的那条已经在了、或者还没读到最新的：同一件再挪就会多一条，不发
    if(want&&half&&sameKey(half.op,op)&&(half.week===week||hits(week.days,half.want)))throw half.e
    try{await send('/api/schedule/edit',op)}catch(e){
      if(e.code===424){half={op,want,week,e};const w=await load(WEEK);if(Array.isArray(w?.days))week=w;else dialog?.querySelector('[id$=Save]')?.toggleAttribute('disabled',true)}
      if(surely(e)&&e.code!==409)throw e
-     const fresh=(await load(WEEK))?.days
-     if(!Array.isArray(fresh)){s.unsure={landed,want};throw Object.assign(e,{blind:true})}
+     const fresh=await load(WEEK)
+     if(!Array.isArray(fresh?.days)){s.unsure={landed,want};throw Object.assign(e,{blind:true})}
      if(landed(fresh)&&(want||e.code!==409))return
-     if(op.op!=='add'&&!hits(fresh,op))throw Object.assign(e,{gone:true})
+     if(op.op!=='add'&&!hits(fresh.days,op))throw Object.assign(e,{gone:true})
      s.unsure={landed,want} // 也许写得慢，还在路上：再点时先看一眼
      throw e
    }
@@ -483,12 +487,12 @@ export async function render(host,alive,query=new URLSearchParams()){
  // 上次没说准的那一步、上次没读到日程就要新建的：先看到底写成没有，再决定写不写
  async function recheck(s,to){
    if(!s.unsure&&(s.day||!error))return
-   const fresh=(await load(WEEK))?.days
-   if(!Array.isArray(fresh))throw Error('还是读不到最新的日程，先不写，免得写两遍，可以重试。')
+   const fresh=await load(WEEK)
+   if(!Array.isArray(fresh?.days))throw Error('还是读不到最新的日程，先不写，免得写两遍，可以重试。')
    const {landed,want}=s.unsure||{}
    s.unsure=null
    if(landed?.(fresh))want?Object.assign(s,want):s.gone=true
-   if(to&&!s.day&&hits(fresh,placeOf(to)))throw Error(clash(to))
+   if(to&&!s.day&&hits(fresh.days,placeOf(to)))throw Error(clash(to))
  }
  // 这几个位置里，后端现在记着勾的
  async function ticked(places){
@@ -570,10 +574,21 @@ export async function render(host,alive,query=new URLSearchParams()){
    else if(s.mark)await record(s.mark,false)
    paid(s);s.mark=null
  }
- function save(x,to,after=true){
+ // 预览和提交共用同一判断。改名时旧选择由后端顺带复制，页面只需提示。
+ function categoryEdit(s,{title,kind,cat},picked=false){
+   const renamed=s.day&&norm(title)!==norm(s.title)
+   const target=savedCategory(week?.categories,title)
+   const copy=renamed&&target<0&&savedCategory(week?.categories,s.title)>=0
+   const replace=renamed&&target>=0&&ids[target]!==cat
+   // 「午饭」改名「外卖」仍是 life，若不记下类别，重读就会被当作普通生活项隐藏。
+   const hidden=(!s.day||renamed)&&category(['','',title,kind],week?.categories)<0
+   const writeCat=(picked&&cat!==s.cat)||replace||hidden
+   return {writeCat,hint:writeCat||copy?'同名的安排会一起换':''}
+ }
+ function save(x,to,after=true,picked=false){
    const s=stateOf(x),fresh=!s.day
    const place=()=>to.day!==s.day||to.start!==s.start||to.end!==s.end
-   if(!s.unsure&&to.title===s.title&&to.kind===s.kind&&!place()&&!s.owe)return shutBox()
+   if(!s.unsure&&to.title===s.title&&to.cat===s.cat&&!place()&&!s.owe)return shutBox()
    if(!s.unsure&&!sameKey(to,s)&&hits(week.days,placeOf(to)))return complain(clash(to))
    write(x.row?.[2]??to.title,async()=>{
      const done=[]
@@ -586,11 +601,16 @@ export async function render(host,alive,query=new URLSearchParams()){
        done.push(name)
      }
      await recheck(s,to)
-     if(!s.day)await step('新安排',async()=>{await put(s,{op:'add',...to},to);Object.assign(s,to)})
-     if(to.title!==s.title||to.kind!==s.kind)await step(to.title!==s.title?'标题':'类别',async()=>{
-       const want={...placeOf(s),end:s.end,title:to.title,kind:to.kind}
+     const {writeCat}=categoryEdit(s,to,picked)
+     if(!s.day)await step('新安排',async()=>{
+       const {cat,...row}=to
+       await put(s,{op:'add',...row,...(writeCat&&{cat})},to)
+       Object.assign(s,to)
+     })
+     else if(to.title!==s.title||writeCat)await step(to.title!==s.title?'标题':'类别',async()=>{
+       const want={...placeOf(s),end:s.end,title:to.title,kind:to.kind,cat:to.cat}
        if(!sameKey(want,s))owe(s,placeOf(want))
-       await put(s,{op:'update',...placeOf(s),new_title:to.title,kind:to.kind},want)
+       await put(s,{op:'update',...placeOf(s),new_title:to.title,kind:to.kind,...(writeCat&&{cat:to.cat})},want)
        Object.assign(s,want)
      })
      if(place())await step('时间',async()=>{
@@ -630,10 +650,12 @@ export async function render(host,alive,query=new URLSearchParams()){
  },x.done?'已撤销完成':'已完成',{item:x})}
  // 同一天、同一开始、同名的两件，后端只认得排在前面那件：先给它改个名字，两件才分得开
  function twins(x){
-   const [a]=x.twins,s={day:x.d.date,start:a[0],title:a[2],end:a[1]||'',kind:a[3]},fixed=a[3]==='class'||shut(x.d)
+   const [a]=x.twins,s={day:x.d.date,start:a[0],title:a[2],end:a[1]||'',kind:a[3],cat:ids[category(a,week.categories)]},fixed=a[3]==='class'||shut(x.d)
    const name=h('input',{id:'wksTwin',value:a[2]}),which=a[1]?'（'+a[0]+' – '+a[1]+'）':''
+   const say=el('wks-nlpsay')
+   name.oninput=()=>say.textContent=categoryEdit(s,{...s,title:name.value}).hint
    modal('分不清是哪一件',el('summary',shown(x.row[2])),date(x.d.date)+' '+(a[0]||'没定时间')+' 有 '+x.twins.length+' 件同名的。现在勾、改、挪、删，动的都是排在前面的那件'+which+'，所以先停在这里。',
-     fixed?'前面那件是课表来的，这里改不了名字，要到日程文件（日程.json）里改。':[h('label',{},'先给前面那件'+which+'改个名字',name),x.record&&el('sub','已经打的勾留给没改名的那件。')],h('output',{class:'wks-err',role:'alert'}),
+     fixed?'前面那件是课表来的，这里改不了名字，要到日程文件（日程.json）里改。':[h('label',{},'先给前面那件'+which+'改个名字',name),say,x.record&&el('sub','已经打的勾留给没改名的那件。')],h('output',{class:'wks-err',role:'alert'}),
      !fixed&&btn('action','改名',()=>{const title=name.value.trim();if(!title||norm(title)===norm(a[2]))return complain('换一个不一样的名字。');save({row:a,at:s},{...s,title},false)}))
  }
  const more=(d,row)=>kit({getWeek:()=>({days:all}),weights,after(){}}).actions().more(d,row)
@@ -656,7 +678,7 @@ export async function render(host,alive,query=new URLSearchParams()){
    const output=h('output',{class:'wks-err',id:prefix+'Err',role:'alert'})
    const preview=el('wks-nlpchips'),say=el('wks-nlpsay')
    const field=(label,node)=>h('label',{},label,node)
-   let parsed
+   let parsed,autoKind,suggested=kind.value,picked=false
    const created={at:{}} // 新建的：存成以前是空的，没回音时再点也知道是同一件
    function when(){
      if(x&&time.value===x.row[0]&&+dur.value===length&&(+day.value===i||x.row[1]>x.row[0]))
@@ -664,10 +686,16 @@ export async function render(host,alive,query=new URLSearchParams()){
      if(x&&!x.row[1])return {start:time.value,end:'',min:length,say:''}
      return slot(time.value,+dur.value)
    }
+   function selection(){
+     const cat=+kind.value
+     const k=x&&cat===x.cat?x.row[3]:(!picked&&autoKind)||cats[cat][2]
+     return {title:parsed?.title||title.value.trim(),kind:k,cat:ids[cat]}
+   }
    function show(){
      categories.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(ids[+kind.value]===b.dataset.ecat)))
      const p=when()
-     say.textContent=p.say
+     const {hint}=categoryEdit(x?stateOf(x):created.at,selection(),picked)
+     say.textContent=[p.say,hint].filter(Boolean).join(' ')
      const name=x?'':(parsed?.title??title.value).trim() // 认日期、几点会从标题里拿走字，存之前看得见剩下什么
      preview.textContent=(name?'「'+name+'」':'')+day.selectedOptions[0]?.textContent+' '+p.start+(p.end?'–'+p.end+' · '+durText(p.min):'')+' '+cats[+kind.value][0]
    }
@@ -680,25 +708,32 @@ export async function render(host,alive,query=new URLSearchParams()){
        parsed=parseQuick(title.value,list,draft)
        day.value=parsed.dayIdx;time.value=parsed.time
        if(![...dur.options].some(o=>+o.value===parsed.dur))dur.append(new Option(durText(parsed.dur),parsed.dur))
-       dur.value=parsed.dur;kind.value=ids.indexOf(parsed.cat)
+       dur.value=parsed.dur
+       if(!picked){
+         const saved=savedCategory(week?.categories,parsed.title)
+         autoKind=cats[saved>=0?saved:ids.indexOf(parsed.cat)][2]
+         // 快速输入认的是要存的 kind，框里显示的和周计划重读同一行时一致。
+         const visible=category(['','',parsed.title,autoKind],week?.categories)
+         kind.value=visible<0?ids.indexOf(parsed.cat):visible
+         suggested=kind.value
+       }
        output.textContent=parsed.err
        show()
      }
      day.onchange=()=>draft.dayIdx=+day.value
      time.onchange=()=>draft.time=time.value
      dur.onchange=()=>draft.dur=+dur.value
-     kind.onchange=()=>draft.cat=ids[+kind.value]
    }
+   kind.oninput=()=>{if(kind.value!==suggested)picked=true}
+   kind.onchange=()=>{kind.oninput();show()}
    const keep=btn('action wks-bpri','保存',()=>{
      if(parsed?.on&&parsed.on!==ymd(new Date())){title.oninput();output.textContent=TURNED;return}
-     const t=parsed?.title||title.value.trim(),p=when(),d=list[day.value],cat=+kind.value
-     const err=parsed?.err||p.err||(!t||!time.value||!d?'请填标题、日期和时间。':'')
+     const choice=selection(),p=when(),d=list[day.value]
+     const err=parsed?.err||p.err||(!choice.title||!time.value||!d?'请填标题、日期和时间。':'')
        ||(shut(d)&&'这天的日程还没排出来，存不进去，先换一天。')
-       ||(cat===5&&category(['','',t,'life'])!==5&&'吃饭的安排，标题里要有「饭」「餐」或「吃」，不然周计划认不出来。')
      output.textContent=err||''
      if(err)return
-     const k=x&&cat===x.cat?x.row[3]:catToBackendKind(ids[cat],x?.row[3])
-     save(x||created,{day:d.date,start:p.start,end:p.end||'',title:t,kind:k})
+     save(x||created,{day:d.date,start:p.start,end:p.end||'',...choice},true,picked)
    })
    keep.id=prefix+'Save'
    title.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)keep.click()}
@@ -734,14 +769,11 @@ export async function render(host,alive,query=new URLSearchParams()){
      const s=x?stateOf(x):created.at
      if(!s.day)return edited
      // 改回开框时的值，也可能和刚写成的那一步不同。
-     if(!edited&&x)return s.title!==x.row[2]||s.kind!==x.row[3]||s.day!==x.d.date||s.start!==x.row[0]||s.end!==(x.row[1]||'')
+     if(!edited&&x)return s.title!==x.row[2]||s.cat!==ids[x.cat]||s.day!==x.d.date||s.start!==x.row[0]||s.end!==(x.row[1]||'')
      if(note?.tagName==='TEXTAREA'&&note.value!==note.defaultValue)return true
      if(!time.value)return true // 预览用的默认时间不算填过
      const p=when(),d=list[day.value],cat=+kind.value
-     // 「习惯」等不同选项可能写成同一个后端类别。
-     if(x&&cat!==x.cat&&s.kind===x.row[3])return true
-     const k=x&&cat===x.cat?x.row[3]:catToBackendKind(ids[cat],x?.row[3])
-     return (parsed?.title||title.value.trim())!==s.title||k!==s.kind||d?.date!==s.day||p.start!==s.start||(p.end||'')!==s.end
+     return (parsed?.title||title.value.trim())!==s.title||ids[cat]!==s.cat||d?.date!==s.day||p.start!==s.start||(p.end||'')!==s.end
    }})
  }
  function row(x){

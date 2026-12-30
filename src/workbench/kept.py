@@ -34,10 +34,36 @@ def connect(path: Path, wait: float | None = None) -> sqlite3.Connection:
     try:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, entry TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS categories(title TEXT PRIMARY KEY, cat TEXT NOT NULL)")
     except BaseException:  # 不关的话 Windows 上这个坏库删不掉、换不了
         db.close()
         raise
     return db
+
+
+def title_key(title: str) -> str:
+    return " ".join((title or "").split())
+
+
+def category(db, title: str) -> str | None:
+    row = db.execute("SELECT cat FROM categories WHERE title=?", (title_key(title),)).fetchone()
+    return row[0] if row else None
+
+
+def categories(path: Path, days: list[dict]) -> dict[str, str]:
+    """只查这次显示的标题。旧库还没建表、库暂时打不开时，页面仍按原规则判断。"""
+    titles = {title_key(r[2]) for d in days for r in d["rows"] if r[3] != "class" and isinstance(r[2], str)}
+    try:
+        if titles and path.exists():
+            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=QUICK)) as db:
+                return {t: c for t in titles if (c := category(db, t))}
+    except (sqlite3.Error, OSError, ValueError):
+        pass
+    return {}
+
+
+def set_category(db, title: str, cat: str) -> None:
+    db.execute("INSERT OR REPLACE INTO categories VALUES(?, ?)", (title_key(title), cat))
 
 
 def take(db, day: str) -> dict | None:

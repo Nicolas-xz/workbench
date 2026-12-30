@@ -4,6 +4,7 @@
 import errno
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -13,10 +14,12 @@ from datetime import date
 from pathlib import Path
 
 from workbench import kept
-from workbench.kept import HM
+from workbench.kept import HM, title_key as _norm
 
 NOTES = "给日程助手的话.md"
 KINDS = {"class", "must", "proj", "flex", "life"}
+CATEGORIES = {"ai": "AI 学习", "sport": "健身", "habit": "习惯", "perso": "私事", "meal": "吃饭"}
+CATEGORY_KIND = {"ai": "proj", "sport": "must", "habit": "must", "perso": "flex", "meal": "life"}
 WD = "一二三四五六日"
 _LOCK = threading.Lock()  # 同一进程里 edit / dayflow 共用这一把锁，避免读改写互相覆盖
 
@@ -71,8 +74,20 @@ def queue(schedule_json: Path, kept_db: Path | None):
                 db.close()
 
 
-def _norm(s: str) -> str:
-    return " ".join((s or "").split())
+def _guess(row: list) -> str:
+    """首次指定类别时，按周计划 category 的顺序还原备注里的旧类别。"""
+    title, kind = row[2].strip(), row[3]
+    if re.match(r"早餐|午餐|晚餐|早饭|午饭|晚饭|Petit-déj|Déjeuner|Dîner", title, re.I) or kind == "life":
+        return "meal"
+    if re.search(r"打电话|appel", title, re.I):
+        return "perso"
+    if re.search(r"^健身|力量训练|肩背训练|游泳|骑行|晨跑|\b(sport|gym|jambes|pect|dos)\b", title, re.I | re.ASCII):
+        return "sport"
+    if kind == "flex":
+        return "perso"
+    if kind == "proj" or re.search(r"^(学习路线|编码课|学习地图)|parcours\s*ia|\b(py\d|pj\d|python)\b", title, re.I | re.ASCII):
+        return "ai"
+    return "habit"
 
 
 def _hm(s: str, empty_ok: bool = False) -> str:
@@ -119,10 +134,14 @@ def _note(schedule_json: Path, line: str, today: date) -> None:
     _write_atomic(p, text, raw.startswith(b"\xef\xbb\xbf"))
 
 
-def apply(days: dict, op: dict) -> tuple[str, str, list | None, list | None]:
+def apply(days: dict, op: dict, *, previous: str | None = None) -> tuple[str, str, list | None, list | None]:
     """在内存里改 days（日程.json 的 "days"），不碰文件。
     返回（留给排程的那句话，改完落在哪天，改前那一行，改后那一行）；add 没有改前，delete 没有改后，没变化时那句话是空的。"""
     kind = op.get("op")
+    cat = op.get("cat")
+    if "cat" in op and (kind not in ("add", "update") or not isinstance(cat, str) or cat not in CATEGORIES
+                        or op.get("kind") == "class"):
+        raise ValueError("类别不对")
     day = op.get("day")
     if day not in days:
         raise ValueError(f"日程里没有 {day} 这一天")
@@ -145,12 +164,15 @@ def apply(days: dict, op: dict) -> tuple[str, str, list | None, list | None]:
         k = op.get("kind") or "flex"
         if k not in KINDS:
             raise ValueError("类型不对")
+        if cat:
+            k = CATEGORY_KIND[cat]
         s, e = _hm(op.get("start")), _hm(op.get("end"))
         if e <= s:
             raise ValueError("结束要晚于开始")
         new = [s, e, title, k]
         days[day]["rows"].append(new)
-        line = f"在{_label(day)} {s}–{e} 加了「{title}」。"
+        extra = f"，类别是「{CATEGORIES[cat]}」" if cat else ""
+        line = f"在{_label(day)} {s}–{e} 加了「{title}」{extra}。"
         out_day, old = day, None
     elif kind == "delete":
         fixed(days[day]["rows"][find(day)])
@@ -178,13 +200,26 @@ def apply(days: dict, op: dict) -> tuple[str, str, list | None, list | None]:
         k = op.get("kind") or r[3]
         if k not in KINDS:
             raise ValueError("类型不对")
-        if k != r[3]:
+        if cat or k != r[3]:
             fixed(r)
-        if title == _norm(r[2]) and k == r[3]:
+        before = (previous or _guess(r)) if cat else None
+        if cat and (cat != before or not op.get("kind")):
+            k = CATEGORY_KIND[cat]
+        renamed = title != _norm(r[2])
+        if not renamed and k == r[3] and (not cat or cat == previous):
             return "", day, r, r
+        if cat and not renamed:
+            title = r[2]
         old, new = r, [r[0], r[1], title, k]
         days[day]["rows"][i] = new
-        line = f"{_label(day)} {r[0]} 的「{r[2]}」改成「{title}」。"
+        line = f"{_label(day)} {r[0]} 的「{r[2]}」"
+        if renamed or not cat:
+            line += f"改成「{title}」"
+        if cat and cat != before:
+            line += ("，" if renamed else "") + f"类别从「{CATEGORIES[before]}」改成「{CATEGORIES[cat]}」"
+        elif cat and not renamed:
+            line += f"类别定为「{CATEGORIES[cat]}」"
+        line += "。"
         out_day = day
     else:
         raise ValueError("op 只能是 move / update / add / delete")
@@ -222,7 +257,19 @@ def edit(schedule_json: Path, op: dict, today: date | None = None, kept_db: Path
                 if not isinstance(target, str) or date.fromisoformat(target).isoformat() != target:
                     raise ValueError("日期要写成 YYYY-MM-DD")
                 days[target] = {"rows": []}
-        line, out_day, old, new = apply(days, op)
+        category_busy = "类别暂时存不了，这次什么都没动，稍后再试"
+        previous = None
+        if db and op.get("op") == "update" and "cat" in op:
+            try:
+                previous = kept.category(db, op.get("title"))
+            except sqlite3.Error as e:
+                raise KeptBusy(category_busy) from e
+        line, out_day, old, new = apply(days, op, previous=previous)
+        cat = op.get("cat")
+        if cat:
+            busy = category_busy
+            if not db:
+                raise KeptBusy(busy)
         rows = days[out_day]["rows"]
         if not line:
             return {"rows": rows}
@@ -234,22 +281,45 @@ def edit(schedule_json: Path, op: dict, today: date | None = None, kept_db: Path
         here = {d: days[d] for d in (op["day"], out_day) if d not in lent}  # 要写回文件的那几天
         done = half = False  # 新位置写上了没有；是不是还差删旧位置
         try:
+            if cat:
+                kept.set_category(db, new[2], cat)
+                kept.put(db, here)
+                same()
             if lent:
                 kept.put(db, {d: days.pop(d) for d in lent})
-            if out_day in lent:  # 挪进留着的那天：先存好再从文件里拿走，断在中间宁可多一行，不能丢
+            if out_day in lent and not cat:  # 挪进留着的那天：先存好再从文件里拿走，断在中间宁可多一行，不能丢
                 db.commit()
                 done, half = True, bool(here)
                 db.execute("BEGIN IMMEDIATE")  # 提交就放了锁：重新排队，再核一遍
                 same()
             if here:
-                _write_atomic(p, json.dumps(data, ensure_ascii=False, indent=1), raw.startswith(b"\xef\xbb\xbf"))
-                done, half = True, out_day not in lent and bool(lent)
+                text = json.dumps(data, ensure_ascii=False, indent=1)
+                bom = raw.startswith(b"\xef\xbb\xbf")
+                _write_atomic(p, text, bom)
+                done, half = not cat, out_day not in lent and bool(lent)
+            if cat:
+                # 文件换名失败会随连接关闭回滚。提交失败则在日程锁内恢复原文件。
+                try:
+                    db.commit()
+                except sqlite3.Error:
+                    if here:
+                        if p.read_bytes().decode("utf-8-sig") != text:
+                            raise Conflict("日程刚被改过，请刷新后再试")
+                        _write_atomic(p, raw.decode("utf-8-sig"), bom)
+                    raise
+                done = True
             try:
                 _note(p, line, today)
             except (OSError, ValueError):  # 日程已经写好了：备注写不进去不能报「写不了」，不然用户再点一次就多一行
                 pass
-            if db:
+            if db and not cat:
                 kept.put(db, here)  # 留着的那份当场跟上：回话之前就存好，文件马上被重写也不怕
+                # 没指定类别的改名已经写成。只在新名没有选择时顺带复制，失败也不撤回改名。
+                if (op["op"] == "update" and old[3] != "class" and new[3] != "class"
+                        and _norm(old[2]) != _norm(new[2]) and not kept.category(db, new[2])):
+                    inherited = kept.category(db, old[2])
+                    if inherited:
+                        kept.set_category(db, new[2], inherited)
                 db.commit()
         except (sqlite3.Error, OSError, Conflict) as e:
             if half:

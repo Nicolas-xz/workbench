@@ -147,7 +147,7 @@ def week_view(cfg: Config, start: date, n: int = 7) -> dict:
             "rows": [list(r) for r in day.rows] if day else [],
             "source": day.source if day else ("managed" if managed else None),
         })
-    return {"start": start.isoformat(), "days": days}
+    return {"start": start.isoformat(), "days": days, "categories": kept.categories(kept.path_for(cfg), days)}
 
 
 def gym_days(cfg: Config, week_start: date) -> list[tuple[date, str]]:

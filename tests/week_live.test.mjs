@@ -20,6 +20,10 @@ test('周计划接真数据',async t=>{
    const [path,b]=entry;
    if(path==='/api/schedule/edit'){
      const day=days.find(d=>d.date===b.day),i=day?.rows.findIndex(x=>x[0]===b.start&&x[2]===b.title);
+     const key=t=>t.trim().replace(/\s+/g,' '),chosen=r.api['/api/week'].categories??={};
+     if(b.cat)chosen[key(b.new_title||b.title)]=b.cat;
+     else if(b.op==='update'&&i>=0&&day.rows[i][3]!=='class'&&b.kind!=='class'&&Object.hasOwn(chosen,key(b.title)))
+       chosen[key(b.new_title)]??=chosen[key(b.title)];
      if(b.op==='add')day.rows.push([b.start,b.end,b.title,b.kind]);
      else if(!(i>=0))lost.push(b);
      else if(b.op==='delete')day.rows.splice(i,1);
@@ -90,6 +94,47 @@ test('周计划接真数据',async t=>{
    '-2':[['11:00','11:15',LONG,'flex'],['11:00','11:15','两件同时的短事','must'],['23:00','00:30','跨夜整理','must']],
    0:[...DAY,['12:00','12:40','午饭','life'],['19:30','21:00','拼模型','flex'],['23:00','23:59','睡前收拾','must']],
    1:[['','',"没定时间的事",'flex'],['08:00','08:15','短事一','must']]};
+
+ for(const size of [PC,PHONE])for(const [title,from,to,index,kind] of [
+   ['阅读','habit','sport',2,'must'],['健身操','sport','habit',3,'must'],
+   ['阅读','habit','ai',0,'proj'],['健身操','sport','perso',4,'flex']
+ ])await t.test('类别保存 '+size[0]+' '+from+'→'+to,async()=>{
+   plan({0:[['14:00','15:00',title,'must'],['16:00','17:00',title,'must'],['17:00','18:00',title,'class']]});
+   await go(size);
+   await tap(title);
+   const select='document.querySelector("dialog[open] select[name=kind]")';
+   assert.equal(await ev('[...'+select+'.options].some(o=>o.text==="上课")'),false);
+   if(size===PC)await click('[data-ecat='+to+']');
+   else await ev(`(()=>{const e=${select};e.value=${index};e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+   const hint=await text('dialog .wks-nlpsay');
+   await click('dialog [id$=Save]');
+   await until('!document.querySelector("dialog[open]")&&!document.querySelector(".pg-week[aria-busy]")');
+   assert.deepEqual(edits().map(b=>[b.op,b.cat,b.kind]),[['update',to,kind]]);
+   assert.match(hint,/同名的安排会一起换/);
+   await go(size);
+   assert.equal(await count('.event.wks-cat-'+to),2);
+   assert.equal(await count('.event.wks-cat-class'),1);
+   await tap(title);
+   assert.equal(await ev(select+'.value'),String(index));
+   await key('Escape');
+   await until('!document.querySelector("dialog[open]")');
+   await click('.pg-week .create');
+   assert.equal(await ev('[...'+select+'.options].some(o=>o.text==="上课")'),false);
+ });
+
+ await t.test('新建同名安排时先带出保存过的类别',async()=>{
+   plan({0:[['14:00','15:00','健身操','must']]});
+   r.api['/api/week'].categories={'健身操':'habit'};
+   await go();
+   await click('.pg-week .create');
+   await set('wksNlpIn','18:00 健身操');
+   assert.equal(await ev('document.querySelector("dialog select[name=kind]").value'),'3');
+   await click('#wksNSave');
+   await saved(1,'新建同名安排');
+   assert.equal('cat' in edits()[0],false,'自动带出的类别不回写');
+   assert.equal(edits()[0].kind,'must');
+   await until('document.querySelectorAll(".event.wks-cat-habit").length===2');
+ });
 
  await t.test('首次读不到有重试；断线留着旧数据并写明是什么时候的，恢复后消失',async()=>{
    plan({0:DAY},[[0,'09:00','写周报']]);
@@ -524,6 +569,134 @@ test('周计划接真数据',async t=>{
  const shutAsk=async()=>{await key('Escape');await leave();await until('!document.querySelector("dialog.pg-week")')};
  const idle=()=>until('!document.querySelector(".pg-week[aria-busy]")');
  const rest=(ms=400)=>new Promise(k=>setTimeout(k,ms));
+
+ for(const size of [PC,PHONE]){
+   const field=size===PC?'wksEd':'wksMs',input=size===PC?'wksNlpIn':'wksMaIn';
+   const select='document.querySelector("dialog[open] select[name=kind]")';
+   const add=async title=>{await click('.pg-week .create');await set(input,'18:00 '+title)};
+   const submit=async()=>{
+     await click('dialog[open] [id$=Save]');
+     await idle();await until('!document.querySelector("dialog[open]")');
+   };
+   const sent=()=>edits().map(b=>[b.op,'cat' in b]);
+   await t.test('自动新建不改变同名安排 '+size[0],async()=>{
+     plan({0:[['14:00','15:00','去健身房','flex']]});
+     await go(size);await add('去健身房');
+     const shown=await ev(select+'.value');
+     await submit();
+     await go(size);
+     assert.deepEqual(sent(),[['add',false]]);
+     assert.equal(await ev(find('去健身房 14:00')+'.item.cat'),4);
+     assert.equal(await ev(find('去健身房 18:00')+'.item.cat'),3);
+     await tap('去健身房 18:00');
+     assert.equal(await ev(select+'.value'),shown,'自动类别和重读一致');
+   });
+   await t.test('只改标题不写类别 '+size[0],async()=>{
+     plan({0:DAY});await go(size);await tap('写周报');
+     await set(field+'Title','健身操');await submit();
+     assert.deepEqual(sent(),[['update',false]]);
+     await until('document.querySelector(".event.wks-cat-sport")');
+   });
+   await t.test('只改时间不写类别 '+size[0],async()=>{
+     plan({0:DAY});await go(size);await tap('写周报');
+     await set(field+'Time','10:00');await submit();
+     assert.deepEqual(sent(),[['move',false]]);
+   });
+   await t.test('改名撞上不同的已存类别要提示并带上框中选择 '+size[0],async()=>{
+     plan({0:DAY});r.api['/api/week'].categories={'整理照片':'habit'};
+     await go(size);await tap('写周报');
+     await set(field+'Title','整理照片');
+     const hint=await text('dialog .wks-nlpsay');
+     await submit();
+     assert.deepEqual(edits().map(b=>b.cat),['perso']);
+     assert.match(hint,/同名的安排会一起换/);
+     await go(size);
+     assert.equal(await ev(find('整理照片 14:00')+'.item.cat'),4);
+   });
+   await t.test('改名沿用旧选择时提示，新名同名项一起变 '+size[0],async()=>{
+     plan({0:[['14:00','15:00','看书','must'],['16:00','17:00','整理照片','proj']]});
+     r.api['/api/week'].categories={'看书':'sport'};
+     await go(size);await tap('看书');
+     await set(field+'Title','整理照片');
+     const hint=await text('dialog .wks-nlpsay');
+     await submit();await go(size);
+     assert.deepEqual(sent(),[['update',false]]);
+     assert.equal(await count('.event.wks-cat-sport'),2);
+     assert.match(hint,/同名的安排会一起换/);
+   });
+   await t.test('午饭改名外卖，提示并保留吃饭类别 '+size[0],async()=>{
+     plan({0:[['12:00','13:00','午饭','life']]});
+     await go(size);await tap('午饭');await set(field+'Title','外卖');
+     const hint=await text('dialog .wks-nlpsay');
+     await submit();await go(size);
+     assert.deepEqual(edits().map(b=>[b.cat,b.kind]),[['meal','life']]);
+     assert.match(hint,/同名的安排会一起换/);
+     assert.equal(await count('.event.wks-cat-meal'),1);
+     await tap('外卖');assert.equal(await ev(select+'.value'),'5');
+   });
+   await t.test('新建外卖选吃饭，重读仍在 '+size[0],async()=>{
+     plan({0:DAY});await go(size);await add('外卖');
+     await ev(`(()=>{const e=${select};e.value=5;e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+     assert.match(await text('dialog .wks-nlpsay'),/同名的安排会一起换/);
+     await submit();await go(size);
+     assert.deepEqual(edits().map(b=>[b.cat,b.kind]),[['meal','life']]);
+     assert.equal(await count('.event.wks-cat-meal'),1);
+   });
+   await t.test('新建点开类别下拉后不换选项，不写类别 '+size[0],async()=>{
+     plan({0:DAY});await go(size);await add('看书');
+     assert.equal(await ev(select+'.value'),'3');
+     await ev(select+'.scrollIntoView({block:"center"})');
+     await r.settled();
+     const b=await rect(select),x=b.x+b.w/2,y=b.y+b.h/2;
+     await mouse('mousePressed',x,y);await mouse('mouseReleased',x,y);
+     await key('Escape'); // 只收起原生菜单。没有展开的话，Esc 会关编辑框或弹出放弃确认。
+     assert.equal(await ev('!!'+select+'&&!document.querySelector("dialog .gy-quit")'),true);
+     assert.equal(await ev(select+'.value'),'3');
+     await ev(select+'.click()');
+     assert.deepEqual(await ev('__errs'),[]);
+     await submit();
+     assert.deepEqual(sent(),[['add',false]]);
+     assert.equal(edits()[0].kind,'must');
+   });
+   await t.test('新建类别下拉值没变，收到事件也不写类别 '+size[0],async()=>{
+     plan({0:DAY});await go(size);await add('看书');
+     await ev(`(()=>{const e=${select};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+     await submit();
+     assert.deepEqual(sent(),[['add',false]]);
+   });
+   await t.test('改名和已存类别相同不写类别，时间失败改回后不问 '+size[0],async()=>{
+     plan({0:DAY});r.api['/api/week'].categories={'整理照片':'perso'};
+     await go(size);await tap('写周报');
+     await set(field+'Title','整理照片');await set(field+'Time','10:00');
+     assert.doesNotMatch(await text('dialog .wks-nlpsay'),/同名的安排会一起换/);
+     r.after=([,b])=>{if(b.op==='update')r.why[EDIT]='编的拒绝'};
+     await click('dialog[open] [id$=Save]');
+     await until('/标题已经改好，时间没改成/.test(document.querySelector("dialog .wks-err").textContent)');
+     await idle();await set(field+'Time','09:00');await shut();
+     assert.deepEqual(sent(),[['update',false]]);
+   });
+   await t.test('自动新建丢回包再点只写一件 '+size[0],async()=>{
+     plan({0:DAY});await go(size);await fault(EDIT,'lost');r.broken.add('/api/week');
+     await add('去健身房');await click('dialog[open] [id$=Save]');
+     await until('/说不准存上没有/.test(document.querySelector("dialog .wks-err").textContent)');
+     await idle();r.broken.clear();await submit();
+     assert.deepEqual(sent(),[['add',false]]);
+     assert.equal(rowsOf().filter(t=>t.includes('去健身房')).length,1);
+   });
+ }
+
+ await t.test('同一个 kind 换类别丢回包，重读确认，不多发；新建先选的类别不被标题覆盖',async()=>{
+   plan({0:[['14:00','15:00','阅读','must']]});
+   await go();
+   await fault(EDIT,'lost');
+   await tap('阅读');await click('[data-ecat=sport]');await click('#wksEdSave');
+   await idle();await until('!document.querySelector("dialog.pg-week")&&document.querySelector(".event.wks-cat-sport")');
+   await click('.pg-week .create');
+   await ev(`(()=>{const e=document.querySelector('dialog select[name=kind]');e.value=4;e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+   await set('wksNlpIn','18:00 健身操');await click('#wksNSave');
+   await idle();await until('!document.querySelector("dialog.pg-week")&&document.querySelector(".event.wks-cat-perso")');
+   assert.deepEqual(edits().map(b=>[b.op,b.cat,b.kind]),[['update','sport','must'],['add','perso','flex']]);
+ });
 
  await t.test('写成了但回包丢了：新建只有一条，改名挪时间带勾走完，删除和勾都算成',async()=>{
    plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
@@ -1375,6 +1548,8 @@ test('周计划接真数据',async t=>{
      await fault(EDIT,how);r.broken.add('/api/week');
      await remove();
      await until('/说不准删掉没有/.test(document.querySelector("dialog.pg-week")?.innerText)');await idle();await shut();
+     // idle 只等到写完，报错和关框触发的重读还在路上。等离线按钮画好再恢复接口。
+     if(!reopen)await until('document.querySelector(".pg-week .offline button")');
      r.broken.clear();
      if(reopen)await go(PC,{keep:true});else await click('.pg-week .offline button');
      if(!gone){await rest();assert.equal(log.length,1,at);await later();await sync()}
