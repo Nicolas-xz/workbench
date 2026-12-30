@@ -415,13 +415,65 @@ export function toast(text, { undo, bad } = {}) {
 // 弹窗里只填一个数：onSubmit 返回 promise，没存进去就把原因写在下面，填的还在
 export function numberForm({ label, unit, min, max, step = 1, value, submit = '记下', note, onSubmit }) {
   const input = h('input', { type: 'number', inputmode: 'decimal', required: true, min, max, step, value }), say = h('p', { class: 'k-note', role: 'alert' }), go = h('button', { class: 'k-btn primary', type: 'submit' }, h('span', null, submit));
-  return h('form', { class: 'k-form', onsubmit: async e => {
+  const form = h('form', { class: 'k-form', onsubmit: async e => {
     e.preventDefault();
-    go.disabled = true;
+    go.disabled = form.saving = true;
     say.textContent = '';
     try { await onSubmit(input.valueAsNumber); } catch (err) { say.textContent = `没记上：${err.message}`; }
-    go.disabled = false;
+    go.disabled = form.saving = false;
   } }, h('label', null, h('span', null, label), h('span', { class: 'k-input' }, input, h('small', null, unit))), note, say, go);
+  return form;
+}
+// 填了没保存就要关：× 、点外面、Esc、后退、改地址都先问一句。正在保存时一律关不掉，保存完自己关。
+// 没改过字（或改了又改回原样）直接关。fields 缺省取弹层里所有输入框；busy 返回真表示正在保存。
+// dirty(改过字没有)：页面自己判断有没有「真没存」的，缺省是字和打开时不一样。
+export function holdUnsaved(d, { fields, busy, ask, host, focus, dirty } = {}) {
+  const list = fields || [...d.querySelectorAll('input, select, textarea')];
+  list.forEach(e => { e.dataset.was = e.value; });
+  const changed = () => list.find(e => e.value !== e.dataset.was);
+  let bar, later;
+  const unsaved = () => (dirty ? dirty(!!changed()) : !!changed());
+  d.dirty = unsaved;
+  // 继续编辑或提交时撤销上次离开的意图，不抢当前输入框的焦点。
+  const resume = () => {
+    bar?.remove();
+    bar = later = null;
+  };
+  d.addEventListener('input', resume);
+  d.addEventListener('submit', resume, true);
+  d.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (bar && b && !bar.contains(b) && !b.closest('header')) resume();
+  }, true);
+  const stay = () => {
+    resume();
+    changed()?.focus();
+    focus?.();
+  };
+  function hold(go, reason) {
+    if (busy?.()) return true;
+    if (bar) {
+      if (go) later = go; // 问着的时候又要去别的地址：放弃就去最后要去的那个
+      if (reason === 'escape') stay();
+      return true;
+    }
+    if (!unsaved()) return false;
+    later = go;
+    const keep = button({ label: '继续填', kind: 'primary', onClick: stay });
+    const discard = button({ label: '放弃', onClick: () => {
+      if (busy?.() || !bar?.contains(discard)) return;
+      const to = later;
+      resume();
+      d.close();
+      to?.();
+    } });
+    bar = h('div', { class: 'gy-quit' }, h('p', { role: 'alert' }, ask?.() || '填了还没保存，确定放弃？'), h('div', { class: 'gy-row' }, discard, keep));
+    (host?.() || d).append(bar);
+    keep.focus();
+    return true;
+  }
+  d.holdClose = hold;
+  return hold;
 }
 // 弹出一张清单（全部安排、更多页面）；浏览器自带的 dialog 管焦点和 Esc
 export function sheet({ title, body, linked = false, returnFocus, hold }) {

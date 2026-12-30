@@ -519,6 +519,9 @@ test('周计划接真数据',async t=>{
  const EDIT='/api/schedule/edit',DONE='/api/log/done';
  const rowsOf=(n=0)=>days.find(d=>d.date===plus(today,n)).rows.map(x=>x.slice(0,3).join(' '));
  const box=()=>text('dialog.pg-week'),shut=async()=>{await key('Escape');await until('!document.querySelector("dialog.pg-week")')};
+ // 字真的没存上：先问一句，点「放弃」才关
+ const leave=async()=>{await until('document.querySelector("dialog.pg-week .gy-quit")');await ev('[...document.querySelectorAll("dialog.pg-week .gy-quit button")].find(b=>b.textContent.trim()==="放弃").click()')};
+ const shutAsk=async()=>{await key('Escape');await leave();await until('!document.querySelector("dialog.pg-week")')};
  const idle=()=>until('!document.querySelector(".pg-week[aria-busy]")');
  const rest=(ms=400)=>new Promise(k=>setTimeout(k,ms));
 
@@ -616,6 +619,25 @@ test('周计划接真数据',async t=>{
    assert.equal(await ev('JSON.parse(localStorage.wb_week_marks).length'),0);
  });
 
+ await t.test('标题已经写成、只有完成记录没跟上：Esc 直接关不问；再改一次标题，Esc 要问',async()=>{
+   plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
+   await go();
+   await fault(DONE,'drop');
+   await tap('写周报');await set('wksEdTitle','写周报二');await click('#wksEdSave');
+   await until('/标题已经改好，完成记录没改成/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   await idle();await shut();
+   assert.equal(await count('dialog.pg-week .gy-quit'),0,'标题已在服务器上，不问');
+   plan({0:DAY},[[0,'09:00','写周报','写了两页']]);
+   await go();
+   await fault(DONE,'drop');
+   await tap('写周报');await set('wksEdTitle','写周报二');await click('#wksEdSave');
+   await until('/标题已经改好，完成记录没改成/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
+   await idle();await set('wksEdTitle','写周报三');await key('Escape');
+   await until('document.querySelector("dialog.pg-week .gy-quit")');
+   assert.equal(await count('dialog.pg-week'),1,'又改了一次，要问，框还在');
+   await leave();await until('!document.querySelector("dialog.pg-week")');
+ });
+
  await t.test('上一件还在存就点另一件的完成：有提示；上一件失败不冲掉正在填的，关了再说是哪一件',async()=>{
    plan({0:DAY});
    await go();
@@ -666,7 +688,7 @@ test('周计划接真数据',async t=>{
    await shut();
    await click('.pg-week .create');await set('wksNlpIn','17:30 练琴');await click('#wksNSave');
    assert.match(await text('dialog.pg-week .wks-err'),/已经有一件同名的/);
-   await shut();
+   await shutAsk();
    const next=await rect(column(3));
    await pull('修自行车',p=>[next.x+next.w/2,p.y]);
    assert.match(await text('.notice'),/已经有一件同名的/);
@@ -815,7 +837,7 @@ test('周计划接真数据',async t=>{
    await tap('修自行车');await key('Escape');await until('!document.querySelector("dialog.pg-week")');
    await click('.pg-week .create');await set('wksNlpIn','18:00 看书');await rest(700);
    assert.equal(await ev('document.getElementById("wksNlpIn")?.value'),'18:00 看书','新开的弹层和填的字还在');
-   await ev('history.back()');await rest(700);
+   await ev('history.back()');await leave();await rest(700);
    assert.deepEqual([await count('dialog.pg-week'),await ev('location.hash'),await ev('!!history.state.weekPanel')],[0,'#/week',false],'后退一次正好关掉它');
  });
 
@@ -1064,7 +1086,7 @@ test('周计划接真数据',async t=>{
    const add=async()=>{await click('.pg-week .create');await set('wksNlpIn','18:00 看书');await click('#wksNSave')};
    await add();
    await until('/说不准存上没有/.test(document.querySelector("dialog.pg-week .wks-err").textContent)');
-   await idle();await shut();
+   await idle();await shutAsk();
    await add();
    await until('/读不到最新的日程，先不写/.test(document.querySelector("dialog.pg-week .wks-err")?.textContent)');
    assert.equal(r.posts.length,1,'读不到时不写');
@@ -1121,7 +1143,7 @@ test('周计划接真数据',async t=>{
    assert.equal(await ev(errText),'时间没改成：'+HALF);
    await click('dialog.pg-week .tomorrow');await idle();await rest();
    assert.equal(await ev(errText),'时间没改成：'+HALF);
-   await shut();
+   await shutAsk();
    await tap('修自行车');await set('wksEdTime','15:30');await click('#wksEdSave');
    await until(errText);
    assert.equal(await ev(errText),'时间没改成：'+HALF);

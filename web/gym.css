@@ -254,7 +254,6 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-daily small { text-align: right; }
 .pg-gym .gy-daily b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pg-gym .gy-why-list { display: grid; gap: 6px; }
-.pg-gym .gy-quit { position: sticky; bottom: 0; display: grid; gap: 8px; padding: 12px 0; background: var(--surface); border-top: 1px solid var(--line); }
 .pg-gym .gp-foot .gy-quit { padding: 0; border: 0; }
 .pg-gym .gp-foot:has(.gy-quit) > :not(.gy-quit) { display: none; }
 .pg-gym .gy-opts { display: grid; }

@@ -203,7 +203,11 @@ export function installSheets(holdModal) {
     const top = stack.at(-1);
     if (top?.dismiss && top.id === old?.id) {
       const to = location.href;
-      if (holdModal(back ? undefined : () => afterSheet(() => { location.href = to; }))) {
+      if (holdModal(back ? undefined : () => afterSheet(() => {
+        // 已退回底页。接下来是确认过的跳转，不能当作相对关闭时多退了一步。
+        landing = null;
+        location.href = to;
+      }))) {
         local();
         restoring = true;
         history.go(back ? 1 : -1);

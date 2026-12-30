@@ -298,6 +298,7 @@ export async function render(root, alive) {
       note: g && b.lost != null ? k.progressList([{ label: b.lost < 0 ? '比开始多了' : '已经减了', value: b.progress || 0, max: 1, text: `${fmtNum(Math.abs(b.lost))} kg，目标 ${g.lo === g.hi ? '' : fmtNum(g.lo) + ' 到 '}${fmtNum(g.hi)} kg` }]) : null,
       onSubmit: async kg => { await actP.write(() => post('/api/body/weight', { day: dateKey, kg })); box.close(); say('体重记下了'); } });
     const box = k.sheet({ title: '记体重', body: form, returnFocus: () => actP.box.querySelector('[aria-label="记一次体重"]') });
+    k.holdUnsaved(box, { busy: () => form.saving });
     form.querySelector('input').focus();
   }
   const drawAct = guard(unread(actP, '身体数据'), b => {

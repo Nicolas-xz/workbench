@@ -1,6 +1,6 @@
 import { afterSheet } from './sheet-history.js';
 import { activityEmpty, sleepEmpty } from './empty-copy.js';
-import { h, icon, num, cells, card, button, iconButton, tag, topBar, dial, sparkline, bodyMap, progressList, sheet, tip, emptyState } from './kit.js';
+import { h, icon, num, cells, card, button, iconButton, tag, topBar, dial, sparkline, bodyMap, progressList, sheet, holdUnsaved, tip, emptyState } from './kit.js';
 import { every, live, onLeave, foldButton } from './app.js';
 import { getJson, postJson } from './ui.js';
 import { LATER, cups, madeUp, makeUp, owed, send, tap } from './water.js';
@@ -483,30 +483,10 @@ export async function gymPage(host, here, train) {
   function pop(name, body, { wide, keepText, onClose, src, ask } = {}) { // src：里面的数是哪一份的，旧了就写几点读到的
     box?.close();
     mark();
-    const d = box = sheet({ title: name, hold, body: h('div', { class: 'pg-gym gp-in' }, body, src && aged().includes(src) && h('p', { class: 'k-note' }, `这些是 ${clockOf(src)} 读到的，暂时读不到更新的`)) }), fields = keepText ? [] : [...d.querySelectorAll('input, select, textarea')];
+    const d = box = sheet({ title: name, body: h('div', { class: 'pg-gym gp-in' }, body, src && aged().includes(src) && h('p', { class: 'k-note' }, `这些是 ${clockOf(src)} 读到的，暂时读不到更新的`)) }), fields = keepText ? [] : [...d.querySelectorAll('input, select, textarea')];
     if (wide) d.style.width = `min(${wide}px, calc(100vw - 32px))`;
-    // 填过没存：× 、点外面、Esc、后退都先问；问的时候再按一次 Esc 是继续填
-    let bar;
-    fields.forEach(e => { e.dataset.was = e.value; });
-    d.dirty = () => fields.some(e => e.value !== e.dataset.was);
-    const stayHere = () => {
-      bar.remove();
-      bar = null;
-      fields.find(e => e.value !== e.dataset.was)?.focus();
-    };
-    function hold(go, reason) {
-      if (d.busy) return true;
-      if (bar) {
-        if (reason === 'escape') stayHere();
-        return true;
-      }
-      if (!d.dirty()) return false;
-      const stay = button({ label: '继续填', kind: 'primary', onClick: stayHere });
-      bar = h('div', { class: 'gy-quit' }, h('p', { role: 'alert' }, ask?.() || '填了还没保存，确定放弃？'), h('div', { class: 'gy-row' }, button({ label: '放弃', onClick: () => { d.close(); go?.(); } }), stay));
-      (d.querySelector('.gp-foot') || d.querySelector('.gp-in')).append(bar);
-      stay.focus();
-      return true;
-    }
+    // 填过没存：× 、点外面、Esc、后退、改地址都先问；问的时候再按一次 Esc 是继续填
+    const hold = holdUnsaved(d, { fields, busy: () => d.busy, ask, host: () => d.querySelector('.gp-foot') || d.querySelector('.gp-in') });
     d.quit = () => { if (!hold(undefined, 'escape')) d.close(); };
     d.addEventListener('close', () => {
       onClose?.();

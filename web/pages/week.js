@@ -1,4 +1,4 @@
-import {h,card,icon,topBar,tip,dial,sheet,span,clock,hideTip} from '../kit.js'
+import {h,card,icon,topBar,tip,dial,sheet,holdUnsaved,span,clock,hideTip} from '../kit.js'
 import {every,live,onLeave,foldButton} from '../app.js'
 import {load,ymd,kit,WEEK} from '../plan.js'
 import {shown,tidy,minutes,postJson} from '../ui.js'
@@ -722,12 +722,27 @@ export async function render(host,alive,query=new URLSearchParams()){
    // 过去的事挪到真正的明天，以后的事挪到它的后一天
    const after=x&&shift(x.d.date<today?today:x.d.date,1),next=x&&all.find(d=>d.date===after)
    const later=x?.d.date>today?'挪到后一天同一时间':'挪到明天同一时间'
-   modal(x?'安排详情':'新建安排',x&&el('summary',shown(x.row[2])+'，'+range(x)),
+   const box=modal(x?'安排详情':'新建安排',x&&el('summary',shown(x.row[2])+'，'+range(x)),
      x?.steps.length>0&&h('ol',{},x.steps.map(s=>h('li',{},s))),x?.room&&el('room','地点 '+x.room),lines&&extra,
      x?.locked?el('locked',x.row[3]==='class'?'课程时间由课表固定，这里不能改':'这件事只能看，不能在这里改'):fields,output,
      done?[note,done]:x&&!x.meal&&el('sub','完成记录还没读到，先不能勾'),links.map(g=>h('a',{class:'link',href:g.href},g.text)),
      x&&!x.locked&&[next&&x.end<1440&&(shut(next)?after>=nextWeek&&el('sub','下周还没排，先挪不过去'):btn('tomorrow',later,()=>save(x,{...stateOf(x),day:after},false))),
      btn('delete','删除',()=>modal('删除这件安排？',x.title,h('output',{class:'wks-err',role:'alert'}),btn('action','确认删除',()=>remove(x))))])
+   // 填了没保存先问一句；正在存这一件时关不掉。删除、完成这些按钮照旧
+   holdUnsaved(box,{busy:()=>writing&&busy===box,dirty:edited=>{
+     // 和服务器上现在的样子比：标题、时间已经写成的不算没存；备注、还没写的字照旧算
+     const s=x?stateOf(x):created.at
+     if(!s.day)return edited
+     // 改回开框时的值，也可能和刚写成的那一步不同。
+     if(!edited&&x)return s.title!==x.row[2]||s.kind!==x.row[3]||s.day!==x.d.date||s.start!==x.row[0]||s.end!==(x.row[1]||'')
+     if(note?.tagName==='TEXTAREA'&&note.value!==note.defaultValue)return true
+     if(!time.value)return true // 预览用的默认时间不算填过
+     const p=when(),d=list[day.value],cat=+kind.value
+     // 「习惯」等不同选项可能写成同一个后端类别。
+     if(x&&cat!==x.cat&&s.kind===x.row[3])return true
+     const k=x&&cat===x.cat?x.row[3]:catToBackendKind(ids[cat],x?.row[3])
+     return (parsed?.title||title.value.trim())!==s.title||k!==s.kind||d?.date!==s.day||p.start!==s.start||(p.end||'')!==s.end
+   }})
  }
  function row(x){
    const when=(x.d.date<monday(today)?'上':'')+wd(x.d.date)
@@ -1113,7 +1128,7 @@ export async function render(host,alive,query=new URLSearchParams()){
  }
  const observer=new ResizeObserver(()=>{if(root.querySelector('.phone,.desktop')&&compact.matches!==!!root.querySelector('.phone'))render();else fit()})
  const keydown=e=>{
-   if(e.key==='Escape')shutBox()
+   if(e.key==='Escape'&&!e.defaultPrevented)shutBox() // 编辑框的 Esc 先由它自己问一句
    if(!dialog?.open&&e.key?.toLowerCase()==='r'&&!e.ctrlKey&&!e.metaKey&&!e.altKey)replay()
  }
  observer.observe(root)

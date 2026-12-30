@@ -436,3 +436,6 @@
 @media (prefers-reduced-motion: reduce) {
   .k-app, .k-app *, .k-app *::before, .k-app *::after, .k-tip, .k-tip *, .k-toast, .k-sheet { transition: none !important; animation: none !important; }
 }
+/* 填了没保存，关之前问一句（健身、周计划、记体重共用） */
+.k-sheet .gy-quit { position: sticky; bottom: 0; display: grid; gap: 8px; padding: 12px 0; background: var(--surface); border-top: 1px solid var(--line); }
+.k-sheet .gy-quit .gy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
