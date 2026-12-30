@@ -1,3 +1,4 @@
+import { afterSheet } from './sheet-history.js';
 import { activityEmpty, sleepEmpty } from './empty-copy.js';
 import { h, icon, num, cells, card, button, iconButton, tag, topBar, dial, sparkline, bodyMap, progressList, sheet, tip, emptyState } from './kit.js';
 import { every, live, onLeave, foldButton } from './app.js';
@@ -361,8 +362,7 @@ export async function gymPage(host, here, train) {
     setLive(null);
     release(() => !train);
     const plain = () => { if (alive() && !train && location.hash.startsWith('#/gym/train')) history.replaceState(history.state, '', '#/gym'); };
-    if (inBox()) addEventListener('popstate', plain, { once: true, signal: quit.signal }); // 弹层那一步还没退完就换网址，退回去又成了训练页
-    else plain();
+    afterSheet(plain);
     document.title = '健身 · 工作台';
   };
   const gate = g => { S.gate = g; draw(); if (!D.next || D.volume === undefined) reload(); };
@@ -478,57 +478,42 @@ export async function gymPage(host, here, train) {
   const restDial = () => { const t = Math.max(0, Math.ceil((pause.end - Date.now()) / 1000)); return dial({ value: t / pause.total, big: mmss(t), label: '休息' }); };
 
   // ===== 弹层 =====
-  let box, backing = false, from, away = null; // away：填了一半要去的网址；backing：关弹层时自己退的那一步历史还没退完；from：开弹层时的网址
-  const inBox = () => !!history.state?.gy;
-  const mine = () => history.pushState({ ...history.state, gy: 1 }, '');
+  let box;
   // keepText：打的字另有地方留着（教练那句），关掉不用问
   function pop(name, body, { wide, keepText, onClose, src, ask } = {}) { // src：里面的数是哪一份的，旧了就写几点读到的
     box?.close();
     mark();
-    const d = box = sheet({ title: name, body: h('div', { class: 'pg-gym gp-in' }, body, src && aged().includes(src) && h('p', { class: 'k-note' }, `这些是 ${clockOf(src)} 读到的，暂时读不到更新的`)) }), fields = keepText ? [] : [...d.querySelectorAll('input, select, textarea')];
+    const d = box = sheet({ title: name, hold, body: h('div', { class: 'pg-gym gp-in' }, body, src && aged().includes(src) && h('p', { class: 'k-note' }, `这些是 ${clockOf(src)} 读到的，暂时读不到更新的`)) }), fields = keepText ? [] : [...d.querySelectorAll('input, select, textarea')];
     if (wide) d.style.width = `min(${wide}px, calc(100vw - 32px))`;
-    if (!inBox()) mine(); // 手机后退键先关弹层；从一层开到另一层不多记一步
-    from = location.hash;
     // 填过没存：× 、点外面、Esc、后退都先问；问的时候再按一次 Esc 是继续填
     let bar;
     fields.forEach(e => { e.dataset.was = e.value; });
     d.dirty = () => fields.some(e => e.value !== e.dataset.was);
-    d.quit = () => {
-      if (d.busy) return; // 正在存：等它有回音
-      if (bar) { bar.remove(); bar = null; away = null; return fields.find(e => e.value !== e.dataset.was)?.focus(); }
-      if (!d.dirty()) return d.close();
-      const stay = button({ label: '继续填', kind: 'primary', onClick: d.quit });
-      bar = h('div', { class: 'gy-quit' }, h('p', { role: 'alert' }, ask?.() || '填了还没保存，确定放弃？'), h('div', { class: 'gy-row' }, button({ label: '放弃', onClick: () => d.close() }), stay));
+    const stayHere = () => {
+      bar.remove();
+      bar = null;
+      fields.find(e => e.value !== e.dataset.was)?.focus();
+    };
+    function hold(go, reason) {
+      if (d.busy) return true;
+      if (bar) {
+        if (reason === 'escape') stayHere();
+        return true;
+      }
+      if (!d.dirty()) return false;
+      const stay = button({ label: '继续填', kind: 'primary', onClick: stayHere });
+      bar = h('div', { class: 'gy-quit' }, h('p', { role: 'alert' }, ask?.() || '填了还没保存，确定放弃？'), h('div', { class: 'gy-row' }, button({ label: '放弃', onClick: () => { d.close(); go?.(); } }), stay));
       (d.querySelector('.gp-foot') || d.querySelector('.gp-in')).append(bar);
       stay.focus();
-    };
-    d.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); d.quit(); } });
-    d.addEventListener('cancel', e => { e.preventDefault(); d.quit(); });
-    d.addEventListener('click', e => { if (e.target === d || e.target.closest('.k-sheet > header button')) { e.preventDefault(); e.stopImmediatePropagation(); if (!bar) d.quit(); } }, true);
+      return true;
+    }
+    d.quit = () => { if (!hold(undefined, 'escape')) d.close(); };
     d.addEventListener('close', () => {
       onClose?.();
-      if (box === d) { box = null; if (inBox() && location.hash === from) { backing = true; history.back(); } }
+      if (box === d) box = null;
       if (document.activeElement === document.body) refocus(); // 打开它的按钮可能已经重画掉了
     });
     return d;
-  }
-  function onBack() {
-    if (backing) { backing = false; const to = away; away = null; if (to) location.hash = to; else if (box) mine(); return; }
-    if (!box || inBox() || location.hash !== from) return;
-    if (box.busy || box.querySelector('.gy-quit')) return mine();
-    const d = box;
-    d.quit();
-    if (d.querySelector('.gy-quit')) mine();
-  }
-  // 填了没存就改地址：网址还没变就拦下来问，点「放弃」再过去。hashchange 不行：换页的路由先注册，轮到这里弹层已经关了。开弹层自己 pushState 也会到这里，网址没变的不管
-  // shortcut: 没有 Navigation API 的旧浏览器拦不住，公共弹层认了 kit 的 sheet 以后换成公共的那道
-  function onAway(e) {
-    const to = new URL(e.destination.url).hash;
-    if (!box || backing || !e.cancelable || to === location.hash || !box.busy && !box.dirty()) return;
-    e.preventDefault();
-    if (box.busy) return; // 正在存：等它有回音
-    away = to;
-    if (!box.querySelector('.gy-quit')) box.quit();
   }
   const shut = () => box?.close();
   // 弹层里存：等的时候整张不能点；没成就写在弹层里，填的还在
@@ -1148,16 +1133,12 @@ export async function gymPage(host, here, train) {
   };
   const hold = e => { if (box?.busy || box?.dirty()) e.preventDefault(); }; // 填了没存就刷新、关标签页：浏览器问一句
   addEventListener('beforeunload', hold);
-  addEventListener('popstate', onBack);
-  window.navigation?.addEventListener('navigate', onAway);
   addEventListener('online', online);
   addEventListener('storage', other);
   document.addEventListener('visibilitychange', awake);
   onLeave(() => {
     quit.abort();
     removeEventListener('beforeunload', hold);
-    removeEventListener('popstate', onBack);
-    window.navigation?.removeEventListener('navigate', onAway);
     removeEventListener('online', online);
     removeEventListener('storage', other);
     document.removeEventListener('visibilitychange', awake);
@@ -1170,7 +1151,6 @@ export async function gymPage(host, here, train) {
     if (lock) { lock.then(l => l?.release()); lock = null; }
     if (train) { setLive(null); release(() => me === turn || !location.hash.startsWith('#/gym/train')); }
   });
-  if (inBox()) history.replaceState({ ...history.state, gy: undefined }, ''); // 刷新或前进回来的，弹层已经不在了
   draw();
   const again = () => (train && reenter() ? enter() : S.gate || lined.size ? null : (!train && owing()) || reload()); // 正在存：存完自己会重读
   const listen = () => { live(['gym'], again); every(again, 60000); };

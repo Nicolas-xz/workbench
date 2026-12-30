@@ -1,8 +1,8 @@
 import { extra } from '../extra.js';
 import { LATER, madeUp, makeUp, owed, send, tap } from '../water.js';
 import { nextGym } from '../gym-home.js';
-import { shown, tidy, minutes, endMin as end, openModal, fmtNum } from '../ui.js';
-import { doneKey, detail } from '../calendar.js';
+import { shown, tidy, minutes, endMin as end, fmtNum } from '../ui.js';
+import { doneKey, detail, openCalendarModal } from '../calendar.js';
 import { goLinks, noCode } from '../golinks.js';
 import { every, foldButton, live, onLeave } from '../app.js';
 import { ymd, load, post, keep, last, drop, doneSet, kit } from '../plan.js';
@@ -161,8 +161,22 @@ export async function render(root, alive) {
     const sent = setDone(day, row, on), key = doneKey(day.date, row), me = latest.get(key);
     sent.catch(() => { if (latest.get(key) === me) k.toast(on ? '没记上，稍后再点一次' : '没改成，稍后再点一次', { bad: true }); });
   }
-  const openRow = r => { document.querySelector('.k-sheet')?.close(); openModal(detail(dayNow(), r, { ...actions(), done: isDone(r) })); };
-  const rowOf = r => k.checkRow({ time: r[0], label: label(r[2]), done: isDone(r), onChange: r[3] === 'life' ? null : on => mark(r, on), onOpen: () => openRow(r) });
+  const visibleInToday = selector => [...dayP.box.querySelectorAll(selector)].find(b => b.checkVisibility());
+  function openRow(r, row) {
+    const fromAll = !!row.closest('.hm-all');
+    const view = `[data-row-key="${CSS.escape(row.dataset.rowKey)}"] .k-row-t`;
+    document.querySelector('.k-sheet')?.close();
+    openCalendarModal(detail(dayNow(), r, { ...actions(), done: isDone(r) }), () => {
+      if (!alive()) return;
+      return (fromAll && visibleInToday('.k-more')) || visibleInToday(view) ||
+        visibleInToday('.k-more') || visibleInToday('.k-card-h a');
+    });
+  }
+  const rowOf = r => {
+    const row = k.checkRow({ time: r[0], label: label(r[2]), done: isDone(r), onChange: r[3] === 'life' ? null : on => mark(r, on), onOpen: () => openRow(r, row) });
+    row.dataset.rowKey = doneKey(dateKey, r);
+    return row;
+  };
 
   const bandData = () => { const xs = work(); return { from: Math.min(BAND.from, ...xs.map(r => Math.floor(startOf(r) / 60) * 60)), to: Math.max(BAND.to, ...xs.map(end)), now: Math.floor(secs() / 60),
     items: xs.map(r => ({ start: startOf(r), end: end(r), label: label(r[2]), done: isDone(r), icon: ICON[goLinks(r, { weights })[0]?.href.split('?')[0].replace('#/gym/train', '#/gym')] })) }; };
@@ -207,7 +221,7 @@ export async function render(root, alive) {
   nowP.put2 = box => swap(nowP.body, () => nowP.body.firstChild.replaceWith(box)); // 时间带留着，做完的那格才能就地变色
   function drawToday() {
     const xs = work(), over = missed(), main = xs.filter(r => !over.includes(r)), n = xs.filter(isDone).length, lateText = `过期没勾 ${over.length} 件`;
-    const all = () => { allBox = h('div', { class: 'hm-all' }); fillAll(); k.sheet({ title: '今天安排', body: allBox }); };
+    const all = () => { allBox = h('div', { class: 'hm-all' }); fillAll(); k.sheet({ title: '今天安排', body: allBox, returnFocus: () => visibleInToday('.k-more') }); };
     dayP.note.textContent = xs.length && !blind ? `做完 ${n} / ${xs.length}` : '';
     const list = main.length ? main : over;
     const fitBox = (rows, opt) => { const b = k.fitList(rows, opt); b.querySelector('.k-more').hidden = true; return b; };
@@ -283,7 +297,7 @@ export async function render(root, alive) {
     const g = b.goal, form = k.numberForm({ label: '今天的体重', unit: 'kg', min: 30, max: 250, step: 0.1,
       note: g && b.lost != null ? k.progressList([{ label: b.lost < 0 ? '比开始多了' : '已经减了', value: b.progress || 0, max: 1, text: `${fmtNum(Math.abs(b.lost))} kg，目标 ${g.lo === g.hi ? '' : fmtNum(g.lo) + ' 到 '}${fmtNum(g.hi)} kg` }]) : null,
       onSubmit: async kg => { await actP.write(() => post('/api/body/weight', { day: dateKey, kg })); box.close(); say('体重记下了'); } });
-    const box = k.sheet({ title: '记体重', body: form });
+    const box = k.sheet({ title: '记体重', body: form, returnFocus: () => actP.box.querySelector('[aria-label="记一次体重"]') });
     form.querySelector('input').focus();
   }
   const drawAct = guard(unread(actP, '身体数据'), b => {
@@ -459,7 +473,7 @@ export async function render(root, alive) {
       const field = b => b.querySelector('.k-field').textContent, same = [...radarP.box.querySelectorAll('[data-id]')].filter(b => b.dataset.id === at.dataset.id);
       (same.find(b => field(b) === field(at)) || same[0])?.focus({ preventScroll: true });
     }
-    if (history.state?.radarModal) openReader(); // 刷新前讲解层开着：接着开
+    if (history.state?.sheet?.kind === 'homeReader' || history.state?.radarModal || new URLSearchParams(location.hash.split('?')[1]).has('open')) openReader(); // 刷新前讲解层开着：接着开
   });
   // 取不到就当没有，不挂全站「同步失败」
   const qGet = url => fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(WAIT) }).then(r => (r.ok ? r.json() : null)).catch(() => null);

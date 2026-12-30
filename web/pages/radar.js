@@ -1,3 +1,4 @@
+import { afterSheet, closeSheet, pushSheet, registerDialog, replaceSheet, watchSheet } from '../sheet-history.js';
 // 前沿：扫一眼就有一条想点的，点开在正中间读完整。
 // 总览 = 封面 + 每天几条 + 七个领域各一张卡；点领域进列表；讲解层开在正中。
 // 主页也借讲解层用：reader(root, alive, { data, changed })，用法见 web/pages/today.js
@@ -571,11 +572,13 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
       dialog = h('dialog', {
         class: 'reader',
         onclick: e => { if (e.target === dialog) leave(); },
+        onclose: e => { if (e.target === dialog) leave(); },
         oncancel: e => { e.preventDefault(); leave(); },
         onkeydown: e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); },
       }, flip('上一条', 'before', -1),
       h('article', { class: 'sheet' }, h('header', { class: 'sheet-h' }), h('div', { class: 'read' }), say, h('footer', { class: 'acts' })),
       flip('下一条', 'after', 1));
+      registerDialog(dialog);
       host.append(dialog);
     } else tell('');
     const o = item(id);
@@ -605,10 +608,14 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
 
 // 给主页用：点开居中讲解层、翻条、标已读、后退键关掉、刷新后接着开
 export async function reader(root, alive, { data, changed = () => {}, api = realApi }) {
-  const host = h('div', { class: 'pg-radar k-app' }), nav = backing();
+  const host = h('div', { class: 'pg-radar k-app' });
   const all = () => data?.domains?.flatMap(d => d.items) || [];
   let last = null, lastId = null, lastField = '';
-  const mark = (id, how) => history[`${how}State`](keepState({ radarModal: true, radarOpen: id }), '');
+  const mark = (id, replace) => {
+    const url = `#/?open=${encodeURIComponent(id)}`;
+    if (replace) replaceSheet(url);
+    else pushSheet('homeReader', url);
+  };
   const hasPrevFor = o => {
     const d = data?.domains?.find(x => x.items.includes(o));
     if (!d) return true;
@@ -625,8 +632,11 @@ export async function reader(root, alive, { data, changed = () => {}, api = real
       const top = data?.top?.id, xs = all().sort(byScore).map(o => o.id);
       return xs.includes(top) ? [top, ...xs.filter(x => x !== top)] : xs;
     },
-    turn: id => { mark(id, 'replace'); layer.show(id); },
-    leave: () => { if (nav.going) return; layer.hide(); nav.back(); },
+    turn: id => { mark(id, true); layer.show(id); },
+    leave: () => {
+      layer.hide();
+      if (!closeSheet('homeReader')) { replaceSheet('#/', { radarModal: false }); restoreFocus(); }
+    },
   });
   root.append(host);
   const fieldOf = b => b?.querySelector('.k-field')?.textContent;
@@ -637,39 +647,26 @@ export async function reader(root, alive, { data, changed = () => {}, api = real
     const same = [...card.querySelectorAll('[data-id]')].filter(b => b.dataset.id === lastId && b.checkVisibility());
     (same.find(b => fieldOf(b) === lastField) || same[0] || card.querySelector('.k-lead, .k-item, a[href="#/radar"]'))?.focus({ preventScroll: true });
   };
-  const onPop = e => {
-    if (!alive()) { layer.destroy(); host.remove(); return removeEventListener('popstate', onPop); }
-    const then = nav.done();
-    if (e.state?.radarModal && e.state.radarOpen) layer.show(e.state.radarOpen);
+  const restore = () => {
+    const id = new URLSearchParams(location.hash.split('?')[1]).get('open') || (history.state?.radarModal && history.state.radarOpen);
+    if (id) { lastId = id; layer.show(id); }
     else { layer.hide(); restoreFocus(); }
-    then?.();
   };
-  const onNavClick = e => {
-    if (!alive()) return document.removeEventListener('click', onNavClick, true);
-    if (!history.state?.radarModal) return;
-    const a = e.target.closest?.('#side a[href^="#/"], #rail a[href^="#/"]');
-    if (!a) return;
-    e.preventDefault();
-    layer.hide();
-    location.replace(a.getAttribute('href'));
-  };
-  addEventListener('popstate', onPop);
-  document.addEventListener('click', onNavClick, true);
+  const stop = watchSheet('homeReader', restore);
   onLeave(() => {
-    removeEventListener('popstate', onPop);
-    document.removeEventListener('click', onNavClick, true);
+    stop();
     layer.destroy();
     host.remove();
   });
-  if (history.state?.radarModal && history.state.radarOpen) layer.show(history.state.radarOpen);
+  restore();
   return {
     open(id, from) {
-      nav.soon(() => {
+      afterSheet(() => {
         if (layer.id === id) return;
         last = from;
         lastId = id;
         lastField = fieldOf(from);
-        mark(id, layer.id ? 'replace' : 'push');
+        mark(id, !!layer.id);
         layer.show(id);
       });
     },
@@ -715,9 +712,12 @@ export async function render(root, alive) {
   const when = () => (isToday() ? '今天' : '那天');
 
   const same = (a, b) => ['day', 'domain', 'open'].every(k => a[k] === b[k]);
-  const urlFor = v => radarHash({ day: v.day, d: v.domain });
+  const urlFor = v => {
+    const base = radarHash({ day: v.day, d: v.domain });
+    return v.open ? base.replace('#/radar', `#/radar/${encodeURIComponent(v.open)}`) : base;
+  };
 
-  const go = (level, change) => pageNav.soon(() => {
+  const go = (level, change) => afterSheet(() => pageNav.soon(() => {
     const was = view, to = { ...view, ...change };
     if (same(to, was)) return;
     if (level === 'domain') {
@@ -725,30 +725,33 @@ export async function render(root, alive) {
     }
     view = to;
     if (level === 'open') {
-      history.pushState(keepState({ radar: view, pushed: 'open' }), '');
+      pushSheet('radar', urlFor(view), { radar: view, pushed: 'open' });
     } else {
       history.pushState(keepState({ radar: view, pushed: level }), '', urlFor(view));
     }
     enter(was);
-  });
+  }));
 
-  const swap = change => {
+  const swap = change => afterSheet(() => {
     const was = view;
     view = { ...view, ...change };
     const hashChanged = was.day !== view.day || was.domain !== view.domain;
-    history.replaceState(keepState({ radar: view }), '', hashChanged ? urlFor(view) : undefined);
+    if (view.open) replaceSheet(urlFor(view), { radar: view });
+    else replaceSheet(hashChanged ? urlFor(view) : undefined, keepState({ radar: view }));
     enter(was);
-  };
+  });
 
-  const leave = level => {
+  const leave = level => afterSheet(() => {
     const was = view, to = { ...view, [level]: null };
     if (pageNav.going || same(to, was)) return;
-    if (level === 'open') layer.hide();
-    if (history.state?.pushed === level) return pageNav.back();
+    if (level === 'open') {
+      layer.hide();
+      if (closeSheet('radar')) return;
+    } else if (history.state?.pushed === level) return pageNav.back();
     view = to;
     history.replaceState(keepState({ radar: view, pushed: null }), '', urlFor(view));
     enter(was);
-  };
+  });
 
   async function enter(was) {
     if (view.open && view.day === was.day && view.domain === was.domain) return layer.show(view.open);
@@ -1222,25 +1225,20 @@ export async function render(root, alive) {
     await enter(was);
     then?.();
   };
-  const onDocNavClick = e => {
-    if (!alive()) return;
-    if (history.state?.pushed !== 'open') return;
-    const a = e.target.closest?.('#side a[href^="#/"], #rail a[href^="#/"]');
-    if (!a) return;
-    e.preventDefault();
-    layer.hide();
-    location.replace(a.getAttribute('href'));
-  };
+  const unwatch = watchSheet('radar', state => {
+    const was = view;
+    view = state?.radar || asked();
+    enter(was);
+  });
 
   addEventListener('popstate', onPop);
-  document.addEventListener('click', onDocNavClick, true);
   live(['radar'], refresh);
   every(tellNext, 1000);
   onLeave(() => {
     ro.disconnect();
     body.removeEventListener('load', fit, true);
     removeEventListener('popstate', onPop);
-    document.removeEventListener('click', onDocNavClick, true);
+    unwatch();
     layer.destroy();
     if (!location.hash.startsWith('#/radar')) {
       savedOnly = false;

@@ -1,3 +1,4 @@
+import { topSheet } from './sheet-history.js';
 // 各页面共用的小件：DOM、取数、圆环、计数、液态滑块、弹层（手机底部弹层能往下拖着关）
 
 import { envTags } from './envtag.js';
@@ -202,12 +203,20 @@ export const lockModal = on => { locked = on; };
 // guard 返回 true 时拦下 Esc / 点遮罩 / 切路由（例如表单填了没存，先问一句）；openModal 之后设，关掉时清掉
 // guard(go)：用户在弹层里点「放弃」后调 go，接着去原本要去的页；dirty() 只回答「有没有没存的」，给刷新/关页用
 let guard = null, dirty = null;
-export const guardModal = (fn, isDirty) => { guard = fn; dirty = isDirty; };
+export const guardModal = (fn, isDirty) => {
+  const d = topSheet();
+  if (d?.open && d !== scrim) { d.holdClose = fn; d.isDirty = isDirty; }
+  else { guard = fn; dirty = isDirty; }
+};
 const tryClose = () => { if (!locked && !(guard && guard())) closeModal(); };
 // 切路由前调：返回 true 表示弹层拦下了，先别切；正在保存时不问「放弃」，直接留在原页，等保存结果出来
-export const holdModal = go => scrim.classList.contains('on') && (locked || (!!guard && guard(go)));
+export const holdModal = go => {
+  const d = topSheet();
+  if (d?.open && d !== scrim) return !!d.holdClose?.(go, go ? 'navigate' : 'back');
+  return scrim.classList.contains('on') && (locked || (!!guard && guard(go)));
+};
 // 刷新、关标签页：有没存的就让浏览器问一句（这里只能用浏览器自己的对话框）
-addEventListener('beforeunload', e => { if (scrim.classList.contains('on') && dirty && dirty()) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('beforeunload', e => { if (topSheet()?.isDirty?.() || (scrim.classList.contains('on') && dirty && dirty())) { e.preventDefault(); e.returnValue = ''; } });
 scrim.addEventListener('click', e => { if (e.target === scrim) tryClose(); });
 // Esc 自己接：拦下 keydown，浏览器就不发关闭请求（连按 Esc 时 cancel 会变成拦不住，没存的表单就丢了）
 addEventListener('keydown', e => { if (e.key === 'Escape' && scrim.classList.contains('on')) { e.preventDefault(); tryClose(); } });

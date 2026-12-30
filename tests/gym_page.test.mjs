@@ -542,7 +542,7 @@ it('填了没存：Esc、点外面、×、后退都先问；「继续填」字�
     await close();
     await tap('放弃', BOX);
     await until(SHUT, how);
-    await until('!history.state?.gy', how + '：历史退回来');
+    await until('!history.state?.sheet', how + '：历史退回来');
     assert.equal(await ev('location.hash'), '#/gym', how);
   }
   assert.ok(await ev('history.length') <= i0 + 1, '开关几次不越积越多');
@@ -562,7 +562,7 @@ it('弹层开着点后退只关弹层；弹层开着切页，历史不多留、�
   await until(`document.querySelector('.gy-hero.lift')`);
   assert.equal(await ev(`document.querySelectorAll('dialog').length&&!!document.querySelector('dialog.k-sheet')`), false);
   await ev('history.back()');
-  await until(`location.hash==='#/gym'&&${CARD}`);
+  await until(`location.hash==='#/gym'&&!history.state?.sheet&&${CARD}`);
   assert.equal(await ev(`!!document.querySelector('dialog.k-sheet')`), false);
 });
 

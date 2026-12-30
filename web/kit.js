@@ -1,3 +1,4 @@
+import { registerDialog, temporarySheet } from './sheet-history.js';
 // 代码零件：一个零件一个函数，传数据进去，拿回一个 DOM 节点。样子全在 kit.css，颜色只认 --accent。
 // 背景、图表、图标都是 CSS 和 SVG 画的，不贴图。文字一律走文本节点，不拼 HTML。
 import { figure } from './figure.js';
@@ -423,10 +424,27 @@ export function numberForm({ label, unit, min, max, step = 1, value, submit = '�
   } }, h('label', null, h('span', null, label), h('span', { class: 'k-input' }, input, h('small', null, unit))), note, say, go);
 }
 // 弹出一张清单（全部安排、更多页面）；浏览器自带的 dialog 管焦点和 Esc
-export function sheet({ title, body }) {
-  const d = h('dialog', { class: 'k-sheet', 'aria-label': title }, h('header', null, h('h2', null, title), iconButton({ icon: 'close', label: '关上', plain: true, onClick: () => d.close() })), ...[body].flat());
-  d.addEventListener('click', e => { if (e.target === d) d.close(); });
-  d.addEventListener('close', () => d.remove());
+export function sheet({ title, body, linked = false, returnFocus, hold }) {
+  const from = document.activeElement;
+  const request = reason => { if (!d.holdClose?.(undefined, reason)) d.close(); };
+  const d = h('dialog', { class: 'k-sheet', 'aria-label': title }, h('header', null, h('h2', null, title), iconButton({ icon: 'close', label: '关上', plain: true, onClick: () => request('close') })), ...[body].flat());
+  d.holdClose = hold;
+  d.addEventListener('click', e => { if (e.target === d) request('outside'); });
+  d.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && d.holdClose) { e.preventDefault(); request('escape'); }
+  });
+  d.addEventListener('cancel', e => {
+    if (d.holdClose) { e.preventDefault(); request('escape'); }
+  });
+  if (linked) registerDialog(d);
+  const finish = linked ? null : temporarySheet(() => d.close(), d);
+  // close 事件异步触发。同步登记退回，紧跟的开层、改地址才能排到它后面。
+  d.addEventListener('beforetoggle', e => { if (e.newState === 'closed') finish?.(); });
+  d.addEventListener('close', () => {
+    finish?.();
+    d.remove();
+    if (!from?.isConnected && document.activeElement === document.body) returnFocus?.()?.focus({ preventScroll: true });
+  });
   document.body.append(d);
   d.showModal();
   return d;

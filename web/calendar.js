@@ -1,4 +1,16 @@
 import { el, shown, tidy, minutes, endMin, kindName, openModal, closeModal } from './ui.js';
+import { temporarySheet } from './sheet-history.js';
+
+export function openCalendarModal(nodes, returnFocus) {
+  openModal(nodes);
+  const finish = temporarySheet(closeModal);
+  const scrim = document.getElementById('scrim');
+  scrim.addEventListener('closed', () => {
+    finish();
+    if (document.activeElement === document.body || scrim.contains(document.activeElement))
+      returnFocus?.()?.focus({ preventScroll: true });
+  }, { once: true });
+}
 import { ymd } from './plan.js';
 
 const WD = ['日', '一', '二', '三', '四', '五', '六'];
@@ -85,7 +97,12 @@ export function detail(day, row, actions = {}) {
     const box = el('div', null, { className: 'golinks' });
     box.append(...go.map(g => {
       const a = el('a', g.text, { className: 'golink', href: g.href });
-      if (g.href.startsWith('#')) a.onclick = closeModal;
+      if (g.href.startsWith('#')) a.onclick = e => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        if (location.hash === g.href) closeModal();
+        else location.replace(g.href);
+      };
       return a;
     }));
     nodes.push(box);
@@ -168,7 +185,7 @@ export function addForm(date, start, days, onEdit) {
   tIn.onkeydown = ev => { if (ev.key === 'Enter') ok.click(); };
   const acts = el('div', null, { className: 'acts' });
   acts.append(ok);
-  openModal([x, el('h3', '加一件事'), row1, tIn, acts, msg]);
+  openCalendarModal([x, el('h3', '加一件事'), row1, tIn, acts, msg]);
   tIn.focus();
 }
 
@@ -216,7 +233,7 @@ export function weekCalendar(week, { now, height, mode, dayIndex = 0, animate = 
       b.style.cssText = `--c:var(--k-${k});top:${top}px;height:${h}px;` +
         `left:calc(3px + (100% - 6px) * ${lane} / ${n});width:calc((100% - 6px) / ${n} - 2px);animation-delay:${di * .03 + Math.min(i, 8) * .004}s`;
       let dragged = false;
-      b.onclick = () => { if (dragged) { dragged = false; return; } openModal(detail(d, row, { ...actions, done: ok })); };
+      b.onclick = () => { if (dragged) { dragged = false; return; } openCalendarModal(detail(d, row, { ...actions, done: ok })); };
       if (onMove && row[1] && k !== 'class') {
         if (k !== 'life') b.append(el('i', null, { className: 'rz', title: '往下拖改结束时间' }));
         // 只接鼠标：触屏上拖会和滚动打架，手机上点开用「改时间」

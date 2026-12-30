@@ -60,10 +60,11 @@ const LIB = `
 
 const LANES = 5;
 test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, async t => {
-  const srv = await startRadarServer();
+  // 每个标签页独占端口，长连的事件流不会挤占其他页的连接。
+  const servers = [];
   const { cdp: main, close } = await launchHeadlessBrowser('radar-page-');
   let cleaned = false;
-  const cleanup = async () => { if (cleaned) return; cleaned = true; await close().catch(() => {}); srv.close(); };
+  const cleanup = async () => { if (cleaned) return; cleaned = true; await close().catch(() => {}); for (const srv of servers) srv.close(); };
   t.after(cleanup);
   let seq = 0;
 
@@ -79,6 +80,8 @@ test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, as
     }] : ['Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' }])).catch(() => {});
   };
   const newTab = async () => {
+    const srv = await startRadarServer();
+    servers.push(srv);
     const sid = `tab-${++seq}`;
     const { targetId } = await main.send('Target.createTarget', { url: 'about:blank', newWindow: true });
     const { sessionId } = await main.send('Target.attachToTarget', { targetId, flatten: false });
@@ -117,7 +120,7 @@ test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, as
         };
       })()`,
     });
-    return Object.assign(tab, { send, clockInit: clockInit.identifier });
+    return Object.assign(tab, { srv, send, clockInit: clockInit.identifier });
   };
 
   const store = new AsyncLocalStorage(), free = [], queue = [], jobs = [], notes = [];
@@ -136,7 +139,7 @@ test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, as
     await cdp.send('Page.navigate', { url: 'about:blank' });
     let late;
     const cur = tab(), came = new Promise((yes, no) => {
-      cur.arrived = u => u.startsWith(srv.base) && yes();
+      cur.arrived = u => u.startsWith(cur.srv.base) && yes();
       late = setTimeout(() => no(new Error('页面 10 秒没打开')), 10000);
     });
     came.catch(() => {});
@@ -146,7 +149,8 @@ test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, as
     await run(`for (let i = 0; i < 120 && !document.querySelector('#app .pg-radar'); i++) await new Promise(r => setTimeout(r, 50)); ${waitBody ? "for (let i = 0; i < 120 && !document.querySelector('#app .pg-radar :is(.lead, .pill, .k-state, .k-load)'); i++) await new Promise(r => setTimeout(r, 50));" : ''} await new Promise(r => setTimeout(r, 150)); ${LIB}`);
   };
   const at = async (spec = '', hash = '#/radar', { waitBody = true } = {}) => {
-    srv.reset(tab().sid, spec);
+    const { srv, sid } = tab();
+    srv.reset(sid, spec);
     await openUrl(`${srv.base}/${hash}`);
     await ready(waitBody);
     if (waitBody && !spec.split('.').includes('slow')) {
@@ -155,7 +159,8 @@ test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, as
     }
   };
   const fromWeek = async (spec = '', hash = '#/radar') => {
-    srv.reset(tab().sid, spec);
+    const { srv, sid } = tab();
+    srv.reset(sid, spec);
     await openUrl(`${srv.base}/#/week`);
     await run(`for (let i = 0; i < 100 && !document.querySelector('#app > *'); i++) await new Promise(r => setTimeout(r, 50)); location.hash = ${JSON.stringify(hash)};`);
     await ready(true);
@@ -596,16 +601,14 @@ test('前沿页新版全套检查', { concurrency: LANES, timeout: 240_000 }, as
       await fromWeek('');
       await run(`scrollTo(0, 48); await openLead(); await wait(150)`);
       await mouse(`$('.sheet-h [data-act=close]')`, 2, 60);
-      await sleep(400);
-      assert.equal(await run(`return here() && !reader() && !!$('.lead')`), true);
+      assert.equal(await run(`return until(() => here() && !reader() && !!$('.lead'))`), true);
       // 进领域 & 回总览
       await fromWeek('');
       await mouse(`$$('.domain .k-link')[0]`, 2, 60);
       await sleep(400);
       assert.equal(await run(`return here() && $$('.pill').length === 7 && !reader()`), true);
       await mouse(`by('回总览')`, 2, 60);
-      await sleep(400);
-      assert.equal(await run(`return here() && !!$('.lead') && !$('.pill')`), true);
+      assert.equal(await run(`return until(() => here() && !!$('.lead') && !$('.pill'))`), true);
       // 换天（丁 1：until 里不调用会抛异常的 need）
       await fromWeek('');
       await mouse(`$$('.day')[4]`, 2, 60);

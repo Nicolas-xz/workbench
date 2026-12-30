@@ -252,9 +252,6 @@ const isRecord=(r,k)=>r.kind==='done'&&r.day===k.day&&(r.start||'')===(k.start||
 const hits=(days,k)=>(days.find(d=>d.date===k.day)?.rows||[]).filter(r=>r[0]===k.start&&norm(r[2])===norm(k.title)&&(k.end==null||(r[1]||'')===k.end&&r[3]===k.kind)).length
 
 export async function render(host,alive,query=new URLSearchParams()){
- let going=false // 退回去的那一步还没走到
- const goBack=()=>{if(!going&&history.state?.weekPanel){going=true;history.back()}}
- goBack() // 上次开着弹层就走了，多压的那条退掉，后退不用多按
  const root=el('pg-week k-app fit wks-root')
  const notice=h('div',{class:'notice',role:'status'}) // 一直留在页上，读屏才念得到后来写进去的话
  host.append(root)
@@ -395,7 +392,6 @@ export async function render(host,alive,query=new URLSearchParams()){
  function modal(title,...kids){
    hideTip()
    const from=dialog?.from||(root.contains(document.activeElement)?place0(document.activeElement):null)
-   if(!going&&!history.state?.weekPanel)history.pushState({...history.state,weekPanel:true},'')
    shutBox()
    const box=dialog=sheet({title,body:el('pg-week',el('panel',kids))})
    box.from=from
@@ -406,8 +402,7 @@ export async function render(host,alive,query=new URLSearchParams()){
      if(dialog!==box||!alive())return
      dialog=null
      const say=owed;owed=null
-     if(say)return say() // 接着开下一个：历史里那条留着给它用，先退再压会撞在一起
-     goBack()
+     if(say)return say() // 接着开下一个，公共弹层会等上一次退完
      if(!root.contains(document.activeElement))refocus(from)
      if(loose.length)reload()
    })
@@ -1117,25 +1112,15 @@ export async function render(host,alive,query=new URLSearchParams()){
    for(const node of root.querySelectorAll('.column:not(.wide) .event'))node.classList.toggle('cut',node.querySelector('.title span').textContent!==node.item.short)
  }
  const observer=new ResizeObserver(()=>{if(root.querySelector('.phone,.desktop')&&compact.matches!==!!root.querySelector('.phone'))render();else fit()})
- const back=()=>{
-   const ours=going
-   going=false
-   if(history.state?.weekPanel)return
-   // 上一个弹层退的那一步现在才到，新的已经开了：给它补一条，不关它
-   if(ours&&dialog?.open)history.pushState({...history.state,weekPanel:true},'')
-   else shutBox()
- }
  const keydown=e=>{
    if(e.key==='Escape')shutBox()
    if(!dialog?.open&&e.key?.toLowerCase()==='r'&&!e.ctrlKey&&!e.metaKey&&!e.altKey)replay()
  }
  observer.observe(root)
  addEventListener('keydown',keydown)
- addEventListener('popstate',back)
  onLeave(()=>{
    abortDrag?.();observer.disconnect();shutBox();clearTimeout(noticeTimer)
    removeEventListener('keydown',keydown)
-   removeEventListener('popstate',back)
    for(const type of ['pointerup','pointercancel','blur'])window.removeEventListener(type,release,true)
  })
  render()

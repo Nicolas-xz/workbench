@@ -1,3 +1,4 @@
+import { afterSheet, temporarySheet } from '../sheet-history.js';
 import { shown, tidy, getJson, postJson, openModal, closeModal } from '../ui.js';
 import { every, live, onLeave, retryLater } from '../app.js';
 import { h, icon, card, dial, segmented, toast } from '../kit.js';
@@ -203,14 +204,9 @@ function chapterPath(course, current) {
 
 const teacherText = text => h('p', { class: 'teacher' }, shown(text).split(/\*\*([^*]+)\*\*/g).map((part, i) => (i % 2 ? h('strong', null, part) : part)));
 
-// 弹层用站里现成的 openModal（Esc、点遮罩、切页都会关）；压一条历史，手机后退先关它。
-// 返回「关掉它，历史退完后跑 then」的函数
-let sheet = null;
-// 弹层开着时切页，弹层那条历史留在中间：退回到它时再退一步
-addEventListener('popstate', () => { if (!sheet && history.state?.pgReview) history.back(); });
-// 用手指或鼠标点本页任何按钮、开关弹层以后，连点的后几下（同一处 40 像素内、离上一下不到 500 毫秒）不算：
+// 用手指或鼠标点本页任何按钮以后，连点的后几下（同一处 40 像素内、离上一下不到 500 毫秒）不算：
 // 否则下一个顶上来的东西也被点到（下一条问题也记成弄懂了、勾又取消掉、穿到弹层下面）。别处照常；键盘、读屏、程序发的点击 detail 是 0，不拦
-let tapped = null, guard = null, last = 0; // last：这一串连点里上一下的时间
+let guard = null, last = 0; // last：这一串连点里上一下的时间
 const same = e => e.detail && guard && e.timeStamp - guard.timeStamp < 500 && Math.hypot(e.clientX - guard.clientX, e.clientY - guard.clientY) < 40;
 addEventListener('mousedown', e => { if (same(e)) e.preventDefault(); }, true); // 不让焦点跑到下层按钮上
 addEventListener('click', e => {
@@ -219,30 +215,20 @@ addEventListener('click', e => {
   // 被吞的那下不重新计时（不然每 400 毫秒一点永远不算）；手快的连击（不到 300 毫秒一下）照旧顺延，第三下不穿下去
   if (same(e)) { if (burst) guard = e; e.preventDefault(); e.stopImmediatePropagation(); return; }
   if (!e.detail) return;
-  tapped = e;
   guard = e.target.closest?.('.pg-review button,.rv-stack button') ? e : null;
-  setTimeout(() => { if (tapped === e) tapped = null; });
 }, true);
-const arm = () => { if (tapped) guard = tapped; };
 function openSheet(title, body, back) {
   const scrim = document.getElementById('scrim');
-  const mine = sheet = { then: null };
+  let done;
   openModal([h('button', { type: 'button', class: 'x pg-review-x', 'aria-label': '关闭', onclick: () => closeModal() }, '×'), h('h2', { class: 'pg-review-t' }, title), div('pg-review pg-review-sheet k-app', body)]);
   scrim.ariaLabel = title;
-  const base = window.navigation?.currentEntry?.key;
-  history.pushState({ ...history.state, pgReview: true }, '');
-  arm();
+  const finish = temporarySheet(closeModal);
   scrim.addEventListener('closed', () => {
     scrim.ariaLabel = '详情';
-    sheet = null;
-    arm();
-    const done = () => { mine.then?.(); if (document.activeElement === document.body) back(); };
-    if (!history.state?.pgReview) return done();
-    addEventListener('popstate', done, { once: true });
-    // 按目标条目退而不是「退一步」：关弹层的同时用户也按了后退，两次都落在课程页，不多退一页
-    if (base) navigation.traverseTo(base).finished.catch(() => {}); else history.back();
+    finish();
+    afterSheet(() => { done?.(); if (document.activeElement === document.body) back(); });
   }, { once: true });
-  return then => { mine.then = then; closeModal(); };
+  return then => { done = then; closeModal(); };
 }
 
 export async function render(root, alive, q) {
@@ -515,12 +501,9 @@ export async function render(root, alive, q) {
       for (const f of data) for (const it of f.items) if (keyOf({ it, path: f.path }) === key) it.done = done;
     },
   };
-  const pop = () => { if (sheet && !history.state?.pgReview) closeModal(); };
-  addEventListener('popstate', pop);
   onLeave(() => {
     view = null;
     observer.disconnect();
-    removeEventListener('popstate', pop);
     guard = null; // 换页后同一处点一次就有效
     note.remove();
     failBox.remove();

@@ -1,4 +1,5 @@
 import { shown, getJson, postJson, openModal, closeModal } from '../ui.js';
+import { temporarySheet } from '../sheet-history.js';
 import { every, live, onLeave, retryLater } from '../app.js';
 import { h, icon, card, button, iconButton, segmented, toast, fitList, emptyState, errorState, loadingState, tip, hideTip } from '../kit.js';
 import { mountSphere, spiral } from '../knowsphere.js';
@@ -120,7 +121,6 @@ const readable = r => {
 const askable = c => !!c && !!txt(c.id) && !!txt(c.q) && (c.mode === 'mcq' ? Array.isArray(c.choices) && c.choices.length > 1 && c.choices.every(txt) && !!c.choices[c.correct_idx] : !!txt(c.answer));
 
 export async function render(root, alive) {
-  if (history.state?.learn) history.back(); // 开着弹层刷新，弹层没了，它占的那一步还在：退掉，不然第一次按后退没反应
   const page = div('pg-learn k-app fit'), body = div('ln-board');
   page.append(body);
   root.append(page);
@@ -161,24 +161,21 @@ export async function render(root, alive) {
     location.replace(e.currentTarget.href);
   } });
 
-  // ===== 弹层：站里共用的 openModal；压一条历史，手机后退先关它 =====
+  // ===== 回测换题时沿用同一张弹层 =====
   const scrim = document.getElementById('scrim');
-  let backing = false; // 正在退那一步，还没退完
-  const hold = () => { if (!backing && !history.state?.learn) history.pushState({ ...history.state, learn: true }, ''); };
-  const onpop = () => { if (backing) { backing = false; if (open) hold(); } else if (open && !history.state?.learn) closeModal(); };
-  addEventListener('popstate', onpop);
   function popup(title, box, redraw) {
     const fresh = !open;
     if (fresh) from = spotOf(document.activeElement);
     open = { redraw };
     openModal([h('div', { class: 'pg-learn k-app pg-learn-sheet' }, h('header', null, h('h2', null, title), iconButton({ icon: 'close', label: '关上', plain: true, onClick: closeModal })), box)], false);
     scrim.ariaLabel = title;
-    hold();
-    if (fresh) scrim.addEventListener('closed', () => {
+    if (!fresh) return;
+    const finish = temporarySheet(closeModal);
+    scrim.addEventListener('closed', () => {
+      finish();
       open = null;
       scrim.ariaLabel = '详情';
       placeToast();
-      if (history.state?.learn) { backing = true; history.back(); }
       if (scrim.contains(document.activeElement)) document.activeElement.blur(); // 打开它的钮重画过，浏览器还不回去，焦点就留在关掉的弹层里：那不算人走到别处
       if (alive()) focusOn(from);
     }, { once: true });
@@ -594,7 +591,6 @@ export async function render(root, alive) {
     view = null;
     sphere?.stop();
     fit.disconnect();
-    removeEventListener('popstate', onpop);
     if (bubbleBox) {
       if (!bubbleBox.classList.contains('bad')) { bubbleBox.classList.remove('open'); bubbleBox.inert = true; }
       bubbleBox.classList.remove('pg-learn');

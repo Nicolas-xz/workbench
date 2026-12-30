@@ -1038,7 +1038,18 @@ for (const bar of [false, true]) T(`矮窗口长标题，主卡的时间看得�
   for (const size of [[1280, 720], [1280, 640], [1150, 620]]) {
     await home({}, size);
     if (bar) await r.until("document.querySelector('.q-bar')", '警报横条');
-    const over = await r.ev("(()=>{const R=s=>document.querySelector(s).getBoundingClientRect();return Math.max(R('.now-left b').bottom,R('.now-h').bottom)-Math.min(R('.now-top').bottom,R('.hm-now .k-band').top)})()");
+    const over = await r.ev(`(async () => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const measure = () => Math.max(rect('.now-left b').bottom, rect('.now-h').bottom) -
+        Math.min(rect('.now-top').bottom, rect('.hm-now .k-band').top);
+      const deadline = performance.now() + 2000;
+      let excess = measure();
+      while (excess > .5 && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(25, deadline - performance.now())));
+        excess = measure();
+      }
+      return excess;
+    })()`);
     if (over > .5) bad.push(`${size.join('×')} 出去 ${over.toFixed(1)}`);
   }
   assert.deepEqual(bad, []);

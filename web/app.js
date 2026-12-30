@@ -1,3 +1,4 @@
+import { installSheets, skipStaleSheet, temporarySheet } from './sheet-history.js';
 import { closeModal, el, holdModal, failNote, onLive, liveState, openModal, showVersion } from './ui.js';
 import { extra } from './extra.js';
 import './chat.js';
@@ -40,7 +41,6 @@ function mark(slide) {
 }
 PHONE.addEventListener('change', () => mark());
 // 「更多」：从现成的入口抄一份，本机页的按钮带 data-local，没配的（藏着、标了 data-off）不列。压一条历史，手机后退先关它
-let openedMore = false;
 more.onclick = () => {
   const now = '#/' + here[1], fab = document.querySelector('.chat-fab');
   let talk = false;
@@ -58,17 +58,14 @@ more.onclick = () => {
   openModal([el('h2', '更多', { className: 'more-t' }), box]);
   scrim.ariaLabel = '更多';
   more.ariaExpanded = 'true';
-  openedMore = true;
-  history.pushState({ ...history.state, more: true }, '');
+  const finish = temporarySheet(closeModal);
   scrim.addEventListener('closed', () => {
-    openedMore = false;
+    finish();
     scrim.ariaLabel = '详情';
     more.ariaExpanded = 'false';
-    if (history.state?.more) history.back();
     if (talk) fab.click(); else more.focus();
   }, { once: true });
 };
-addEventListener('popstate', () => { if (openedMore && !history.state?.more) closeModal(); });
 // 页头标题旁边的日期；手机只显示短的「30/11」，CSS 挑一个
 let sideDay; // 画着的是哪天：没换天不重画，不打断选中和读屏
 const sideDate = () => { const D = new Date(), span = (className, textContent) => Object.assign(document.createElement('span'), { className, textContent });
@@ -120,11 +117,12 @@ async function route() {
   const at = history.state?.i ?? shownAt + 1; // 没序号 = 新压进来的记录（改地址栏、点链接）
   const delta = at - shownAt;
   // 弹层里有没存的（健身记录）或正在保存：先别切。走回原来那条记录、页面不重画；点「放弃」才按同样的步数走过去
-  if (delta && holdModal(() => history.go(delta))) {
+  if (delta && holdModal(delta > 0 ? () => history.go(delta) : undefined)) {
     skip = true;
     history.go(-delta);
     return;
   }
+  skipStaleSheet();
   if (history.state?.i == null) history.replaceState({ i: at }, '');
   shownHash = to;
   shownAt = at;
@@ -166,6 +164,7 @@ async function route() {
   }
 }
 
+installSheets(holdModal);
 addEventListener('hashchange', route);
 route();
 

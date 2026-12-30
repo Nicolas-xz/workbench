@@ -930,7 +930,7 @@ async function runRadarChecks(cdp) {
     record("雷达页 8：深链关闭后再从列表打开，后退只关阅读层并留在 #/radar", errs.length === 0, errs.join("；"));
   }
 
-  // 9. 阅读层开着时从左栏切去别页，返回雷达页后再按一次后退直接回主页（不留多余历史）
+  // 9. 讲解开着时从左栏切去别页：后退先回到那条讲解，再回列表，再离开前沿
   if (lead) {
     const errs = [];
     try {
@@ -939,25 +939,35 @@ async function runRadarChecks(cdp) {
       await evalJs(cdp, "location.hash = '#/radar'");
       await waitFor(cdp, "!!document.querySelector('#app .pg-radar .lead[data-id]')", 3000);
       await clickCenter(cdp, LEAD);
-      if (!(await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 2000))) errs.push("前置打开阅读层失败");
+      const readerOpen = "document.querySelector('#app .pg-radar dialog.reader')?.open === true";
+      const readerTitle = "(document.querySelector('#app .pg-radar dialog.reader .text h2')?.textContent || '').trim()";
+      const state = async () => `hash=${await evalJs(cdp, "location.hash")}，讲解${(await evalJs(cdp, readerOpen)) ? "开着" : "没开"}`;
+      if (!(await waitFor(cdp, readerOpen, 3000))) errs.push("前置打开讲解失败");
       else {
+        const leadHash = await evalJs(cdp, "location.hash");
+        const leadTitle = await evalJs(cdp, readerTitle);
         await evalJs(cdp, "document.querySelector('#rail a[href=\"#/french\"]')?.click()");
-        if (!(await waitFor(cdp, "location.hash === '#/french'", 2000))) errs.push("从左栏切到 #/french 失败");
+        if (!(await waitFor(cdp, "location.hash === '#/french'", 3000))) errs.push(`从左栏切到 #/french 失败（${await state()}）`);
         else {
           await sleep(150);
           await evalJs(cdp, "history.back()");
-          if (!(await waitFor(cdp, "location.hash === '#/radar'", 2000))) errs.push(`从 #/french 后退未回到 #/radar（hash=${await evalJs(cdp, "location.hash")}）`);
+          if (!(await waitFor(cdp, `location.hash === ${JSON.stringify(leadHash)} && ${readerOpen} && ${readerTitle} === ${JSON.stringify(leadTitle)}`, 3000))) errs.push(`从 #/french 后退一次没回到那条讲解（应为 ${leadHash}、讲解开着、标题「${leadTitle}」；实际 ${await state()}）`);
           else {
             await sleep(200);
             await evalJs(cdp, "history.back()");
-            if (!(await waitFor(cdp, "location.hash === '#/'", 2000))) errs.push(`回雷达页后再按一次后退未回 #/（残留多余历史，hash=${await evalJs(cdp, "location.hash")}）`);
+            if (!(await waitFor(cdp, `location.hash === '#/radar' && !document.querySelector('#app .pg-radar dialog.reader[open]') && !!document.querySelector('#app .pg-radar .wall[data-state="ready"]')`, 3000))) errs.push(`再后退一次没回到前沿列表（应为 #/radar、讲解关了；实际 ${await state()}）`);
+            else {
+              await sleep(200);
+              await evalJs(cdp, "history.back()");
+              if (!(await waitFor(cdp, "location.hash === '#/'", 3000))) errs.push(`再后退一次没回到 #/（实际 ${await state()}）`);
+            }
           }
         }
       }
     } catch (e) {
       errs.push(`离页历史检查异常：${e.message}`);
     }
-    record("雷达页 9：阅读层开着时从左栏跳走，返回后不留多余历史", errs.length === 0, errs.join("；"));
+    record("雷达页 9：讲解开着时从左栏跳走，后退先回到那条讲解，再回列表，再离开", errs.length === 0, errs.join("；"));
   }
 
   // 10. 深链的条目不在今天的领域列表里，照样能打开

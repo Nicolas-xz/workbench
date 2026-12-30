@@ -60,7 +60,7 @@ test('改 --accent 一个值，按钮、选中项、图表一起变', async () =
   const srv = http.createServer((q, r) => {
     const f = decodeURIComponent(new URL(q.url, 'http://x').pathname);
     if (f === '/') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><link rel="stylesheet" href="/web/kit.css"><body class="k-app"></body>');
-    if (!['/web/kit.css', '/web/kit.js', '/web/figure.js', '/web/body-paths.js'].includes(f)) return r.writeHead(404).end();
+    if (!['/web/kit.css', '/web/kit.js', '/web/sheet-history.js', '/web/figure.js', '/web/body-paths.js'].includes(f)) return r.writeHead(404).end();
     r.writeHead(200, { 'content-type': f.endsWith('css') ? 'text/css' : 'text/javascript' }).end(read(f.slice(1)));
   });
   await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
@@ -192,7 +192,7 @@ async function withKit(fn) {
   const srv = http.createServer((q, r) => {
     const f = decodeURIComponent(new URL(q.url, 'http://x').pathname);
     if (f === '/') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/web/kit.css"><body class="k-app" style="margin:0"></body>');
-    if (!['/web/kit.css', '/web/kit.js', '/web/figure.js', '/web/body-paths.js'].includes(f)) return r.writeHead(404).end();
+    if (!['/web/kit.css', '/web/kit.js', '/web/sheet-history.js', '/web/figure.js', '/web/body-paths.js'].includes(f)) return r.writeHead(404).end();
     r.writeHead(200, { 'content-type': f.endsWith('css') ? 'text/css' : 'text/javascript' }).end(read(f.slice(1)));
   });
   await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
