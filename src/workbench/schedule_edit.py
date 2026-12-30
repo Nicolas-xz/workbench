@@ -1,11 +1,13 @@
 """在工作台里改日程：挪时间、改文字、加一件、删一件。
 立刻改 日程.json（页面马上看到），同时在同目录的「给日程助手的话.md」末尾记一行，
 第二天清晨的排程照着改两周日程表.html，再导出时就不会把用户的改动冲掉。"""
+import errno
 import json
 import os
 import sqlite3
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -32,9 +34,32 @@ class KeptBusy(OSError):
 
 
 @contextmanager
-def queue(kept_db: Path | None):
-    """改日程文件的都排这一队，从读之前到写完：_LOCK 管本进程，留存库的写锁管另一个进程。给出拿着锁的库；拿不到是 None，文件照旧能改。"""
-    with _LOCK:
+def _schedule_lock(p: Path):
+    """锁住固定的旁文件。日程本身会换名，锁文件也不能删，否则另一个进程可能锁到另一份。"""
+    lock_path = p.with_name(p.name + ".lock")
+    with lock_path.open("a+b") as lock:
+        lock.seek(0)
+        deadline = time.monotonic() + kept.WAIT
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+        yield  # 关闭文件描述符时释放锁
+
+
+@contextmanager
+def queue(schedule_json: Path, kept_db: Path | None):
+    """从读之前排到写完。日程文件独立排队，留存库拿不到锁时仍可改日程文件。"""
+    with _LOCK, _schedule_lock(schedule_json):
         try:
             db = kept.connect(kept_db) if kept_db else None
         except (sqlite3.Error, OSError):
@@ -63,14 +88,21 @@ def _label(day: str) -> str:
     return f"周{WD[d.weekday()]} {d.month}-{d.day}"
 
 
-def _write_atomic(p: Path, text: str, bom: bool) -> None:
+def _write_atomic(p: Path, text: str, bom: bool, *, replace_retries: int = 0) -> None:
     fd, tmp = tempfile.mkstemp(dir=p.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())  # 先落盘再换名：不然拔盘断电时可能换上一个空文件
-        os.replace(tmp, p)
+        for attempt in range(replace_retries + 1):
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:
+                if attempt == replace_retries:
+                    raise
+                time.sleep(0.05)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -170,7 +202,7 @@ def edit(schedule_json: Path, op: dict, today: date | None = None, kept_db: Path
     返回改完后的那一天 {"rows", "note", "old", "new"}（没变化时只有 rows）。"""
     today = today or date.today()
     p = Path(schedule_json)
-    with queue(kept_db) as db:
+    with queue(p, kept_db) as db:
         raw = p.read_bytes()
         data = json.loads(raw.decode("utf-8-sig"))
         days, lent = data["days"], {}

@@ -409,7 +409,7 @@ export async function render(root, alive) {
   const later = () => (due ? Math.max(0, due.due_total - due.broken - sent.size - todo().length) : 0); // 接口一次最多给 20 张，总数以 due_total 为准
   const dueCard = () => { const c = dueBody(); if (due || dueBad) c.querySelector('h2').tabIndex = -1; return c; }; // 没有题时焦点落在标题上；还在读时不让它接走焦点
   function dueBody() {
-    if (!due) return card({ className: 'due', title: '要回头看', state: dueBad ? 'error' : 'loading', message: '读不到回测卡，稍后会自动再试', onRetry: async () => {
+    if (!due) return card({ className: 'due', title: '要回头看', state: dueBad ? 'error' : 'loading', message: dueBad || '读不到回测卡，稍后会自动再试', onRetry: async () => {
       dueBad = false; draw(); await loadDue();
       if (!alive() || document.activeElement !== document.body) return; // 人已经走到别处，不抢
       const c = body.querySelector('.due'); (c.querySelector('button') || c.querySelector('h2'))?.focus({ preventScroll: true });
@@ -433,15 +433,18 @@ export async function render(root, alive) {
       }
     } catch { got = null; }
     if (!alive()) return;
+    if (got?.error === '复习记录读不出来') {
+      due = null; dueBad = '复习记录读不出来，稍后会自动再试'; draw(); return;
+    }
     // 样子不对也算没读到：没有清单、总数不是数或是负的、总数大于 0 却一张没给
-    if (!Array.isArray(got?.cards) || !(got.due_total >= 0) || (!got.cards.length && got.due_total > 0)) { if (!due) { dueBad = true; draw(); } return; } // 旧的留着，下次再读
+    if (!Array.isArray(got?.cards) || !(got.due_total >= 0) || (!got.cards.length && got.due_total > 0)) { if (!due) { dueBad = '读不到回测卡，稍后会自动再试'; draw(); } return; } // 旧的留着，下次再读
     const all = got.cards, good = all.filter(askable);
     got = { ...got, cards: good.map(c => ({ ...c, stage: num(c.stage) })), broken: all.length - good.length };
     const again = round.length >= ROUND && good.length > 0, fresh = stale(dueDay); // 这一轮满了还有到期的：开下一轮
     dueDay = dayKey();
     if (again) round = [];
     if (!again && !fresh && JSON.stringify(got) === JSON.stringify(due)) return;
-    due = got;
+    due = got; dueBad = false;
     draw();
   }
   function quiz(list) {

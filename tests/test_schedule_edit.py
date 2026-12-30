@@ -1,4 +1,6 @@
 import json
+import multiprocessing
+import time
 from datetime import date
 
 import pytest
@@ -20,6 +22,66 @@ def make(tmp_path):
 
 def rows(p, d):
     return json.loads(p.read_text(encoding="utf-8"))["days"][d]["rows"]
+
+
+def _process_add_rows(p, kept_db, start, worker, rounds, results):
+    from workbench import schedule_edit
+
+    write = schedule_edit._write_atomic
+
+    def slow_write(path, *args):
+        if path == p:
+            # 拉开最终核对到换名之间的窗口，同时错开两次换名。
+            time.sleep(0.03 + 0.02 * worker)
+        write(path, *args)
+
+    schedule_edit._write_atomic = slow_write
+    for i in range(rounds):
+        title = f"测试进程{worker}第{i}轮"
+        start.wait(timeout=10)
+        try:
+            edit(p, {"op": "add", "day": T.isoformat(), "start": "16:00", "end": "17:00",
+                     "title": title}, T, kept_db=kept_db)
+        except Exception as e:
+            results.put((title, repr(e)))
+        else:
+            results.put((title, None))
+
+
+@pytest.mark.parametrize("corrupt_kept", [False, True], ids=["healthy-kept", "corrupt-kept"])
+def test_two_processes_add_rows_without_loss(tmp_path, corrupt_kept):
+    p = make(tmp_path)
+    kept_db = tmp_path / "kept_days.db"
+    if corrupt_kept:
+        kept_db.write_bytes(b"synthetic invalid sqlite database")
+    rounds = 30
+    ctx = multiprocessing.get_context("spawn")
+    start, results = ctx.Barrier(2), ctx.Queue()
+    processes = []
+    try:
+        for worker in range(2):
+            proc = ctx.Process(target=_process_add_rows, args=(p, kept_db, start, worker, rounds, results))
+            proc.start()
+            processes.append(proc)
+        deadline = time.monotonic() + 30
+        outcomes = dict(results.get(timeout=max(0, deadline - time.monotonic())) for _ in range(rounds * 2))
+        for proc in processes:
+            proc.join(timeout=max(0, deadline - time.monotonic()))
+        assert [proc.exitcode for proc in processes] == [0, 0]
+    finally:
+        for proc in processes:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5)
+        results.close()
+
+    errors = {title: error for title, error in outcomes.items() if error}
+    saved = [r[2] for r in rows(p, T.isoformat()) if r[2].startswith("测试进程")]
+    lost = set(outcomes) - set(errors) - set(saved)
+    print(f"{rounds} 轮，{len(errors)} 次报错，{len(lost)} 行报成功后丢失，保留 {len(saved)} 行")
+    assert not errors, errors
+    assert not lost, sorted(lost)
+    assert len(saved) == rounds * 2
 
 
 def test_move_to_other_day_sorts_and_leaves_note(tmp_path):

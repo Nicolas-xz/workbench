@@ -29,7 +29,7 @@ def first(today: date) -> str:
 
 
 def connect(path: Path, wait: float | None = None) -> sqlite3.Connection:
-    """打开并拿住写锁，关掉或提交才放；没提交等于没改。两个进程改日程文件也靠这把锁排队。"""
+    """打开并拿住留存库的写锁，关掉或提交才放；没提交等于没改。"""
     db = sqlite3.connect(path, timeout=WAIT if wait is None else wait)
     try:
         db.execute("BEGIN IMMEDIATE")

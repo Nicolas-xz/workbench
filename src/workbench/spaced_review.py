@@ -26,12 +26,43 @@ def state_path(cfg) -> Path:
     return Path(cfg.db_path).with_name("spaced-review.json")
 
 
+class StateUnreadable(Exception):
+    pass
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(value)
+
+
 def _load_state(cfg) -> dict:
+    """只有文件还没建才算空；坏文件不能作为写入的底稿。"""
+    error = "复习记录读不出来"
     try:
-        d = json.loads(state_path(cfg).read_text(encoding="utf-8-sig"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
+        state = json.loads(state_path(cfg).read_text(encoding="utf-8-sig"), parse_constant=_invalid_constant)
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, RecursionError) as e:
+        raise StateUnreadable(error) from e
+    if not isinstance(state, dict):
+        raise StateUnreadable(error)
+    return state
+
+
+def _date(value) -> date | None:
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    return None
+
+
+def _progress(record) -> tuple[int, int, date | None]:
+    if isinstance(record, dict):
+        stage, streak, due = record.get("stage"), record.get("streak"), _date(record.get("due"))
+        if type(stage) is int and 0 <= stage < len(INTERVALS) and type(streak) is int and streak >= 0 and due:
+            return stage, streak, due
+    return -1, 0, None
 
 
 def _cid(prefix: str, src: str, key: str) -> str:
@@ -191,7 +222,10 @@ def _interleave(cards: list[dict], seed: str) -> list[dict]:
 def due_queue(cfg=None, limit: int = 6, today: date | None = None) -> dict:
     cfg = cfg or load_config()
     today = today or date.today()
-    st = _load_state(cfg)
+    try:
+        st = _load_state(cfg)
+    except StateUnreadable as e:
+        return {"error": str(e)}
     raw = _parse_record(cfg) + _passed_feynman(cfg)
     # 按 id 去重
     uniq = list({x["id"]: x for x in raw}.values())
@@ -199,14 +233,8 @@ def due_queue(cfg=None, limit: int = 6, today: date | None = None) -> dict:
 
     due, mastered = [], 0
     for it in uniq:
-        rec = st.get(it["id"]) or {}
-        stage = int(rec.get("stage", -1))
-        if rec.get("due"):
-            try:
-                due_dt = date.fromisoformat(rec["due"])
-            except ValueError:
-                due_dt = today
-        else:
+        stage, streak, due_dt = _progress(st.get(it["id"]))
+        if due_dt is None:
             try:
                 due_dt = date.fromisoformat(it["logged"]) + timedelta(days=1)
             except ValueError:
@@ -214,7 +242,7 @@ def due_queue(cfg=None, limit: int = 6, today: date | None = None) -> dict:
         if stage >= len(INTERVALS) - 1 and due_dt > today:
             mastered += 1
         if due_dt <= today:
-            due.append({**it, "stage": max(stage, 0), "streak": int(rec.get("streak", 0)), "due": due_dt.isoformat()})
+            due.append({**it, "stage": max(stage, 0), "streak": streak, "due": due_dt.isoformat()})
 
     ordered = _interleave(due, today.isoformat())
     return {"today": today.isoformat(), "due_total": len(ordered), "total": len(uniq), "mastered": mastered, "cards": ordered[:limit]}
@@ -228,39 +256,20 @@ def grade(item_id: str, ok: bool, cfg=None, today: date | None = None) -> dict:
     today_s = today.isoformat()
     with _LOCK:
         st = _load_state(cfg)
-        raw_cur = st.get(item_id)
-        cur = raw_cur if isinstance(raw_cur, dict) else {"stage": -1, "streak": 0}
-        last = cur.get("last")
-        last_dt = None
-        if isinstance(last, str):
-            try:
-                last_dt = date.fromisoformat(last)
-            except ValueError:
-                last_dt = None
-        if last_dt == today:
-            raw_stage, raw_streak = cur.get("stage", 0), cur.get("streak", 0)
-            stage = raw_stage if isinstance(raw_stage, int) and not isinstance(raw_stage, bool) else 0
-            streak = raw_streak if isinstance(raw_streak, int) and not isinstance(raw_streak, bool) else 0
-            nxt = cur.get("due")
-            try:
-                due_dt = date.fromisoformat(nxt) if isinstance(nxt, str) else None
-            except ValueError:
-                due_dt = None
-            if due_dt is not None:
-                days = (due_dt - today).days
-            else:
-                days = INTERVALS[max(0, min(stage, len(INTERVALS) - 1))]
-                nxt = (today + timedelta(days=days)).isoformat()
-            return {"ok": True, "id": item_id, "stage": stage, "streak": streak, "days": days, "next_due": nxt}
+        cur = st.get(item_id)
+        stage, streak, due_dt = _progress(cur)
+        if due_dt is not None and _date(cur.get("last")) == today:
+            return {"ok": True, "id": item_id, "stage": stage, "streak": streak,
+                    "days": (due_dt - today).days, "next_due": cur["due"]}
         if ok:
-            stage = min(int(cur.get("stage", -1)) + 1, len(INTERVALS) - 1)
+            stage = min(stage + 1, len(INTERVALS) - 1)
             days = INTERVALS[stage]
-            streak = int(cur.get("streak", 0)) + 1
+            streak += 1
         else:
             stage = 0
             days = 1
             streak = 0
         nxt = (today + timedelta(days=days)).isoformat()
         st[item_id] = {"stage": stage, "streak": streak, "due": nxt, "last": today_s}
-        _write_atomic(state_path(cfg), json.dumps(st, ensure_ascii=False, indent=1), False)
+        _write_atomic(state_path(cfg), json.dumps(st, ensure_ascii=False, indent=1), False, replace_retries=2)
         return {"ok": True, "id": item_id, "stage": stage, "streak": streak, "days": days, "next_due": nxt}

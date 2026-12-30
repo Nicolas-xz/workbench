@@ -93,6 +93,7 @@ test('朗读出错和念完分得开：真出错先叫 onError 再叫 onEnd，�
   const fr = { lang: 'fr-FR', localService: true }, online = { lang: 'fr-FR', localService: false };
   const cases = [
     ['念完', {}, u => u.onend(), ['end']],
+    ['带事件的念完', {}, u => u.onend({ type: 'end', utterance: u }), ['end']],
     ['synthesis-failed', {}, u => u.onerror({ error: 'synthesis-failed' }), ['error:synthesis-failed', 'end']],
     ['network', {}, u => u.onerror({ error: 'network' }), ['error:network', 'end']],
     ['interrupted（点了另一句）', {}, u => u.onerror({ error: 'interrupted' }), ['end']],

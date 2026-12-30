@@ -898,6 +898,20 @@ test('回测缺项：{}、总数负数、总数大于 0 却一张没给，都说
   }
 });
 
+test('复习记录读不出来时替换旧的空状态，修好后能再读', async () => {
+  S.due = []; S.dueTotal = 0;
+  const card = '.pg-learn .due';
+  await open();
+  await has(card, '没有要回头看的');
+  me.hook = (p, b) => p === '/api/learn/due' ? [200, { error: '复习记录读不出来' }] : hook(p, b);
+  me.streams.forEach(s => s.write('data: {"kind":"map"}\n\n'));
+  await has(card, '复习记录读不出来');
+  assert.doesNotMatch(await text(card), /没有要回头看的/);
+  me.hook = hook;
+  await tap(card, '再试');
+  await has(card, '没有要回头看的');
+});
+
 test('回测重试后焦点：有题到「开始回测」，没题到卡的标题，重画也不丢', async () => {
   for (const [due, want] of [[fresh().due, '开始回测'], [[], '要回头看']]) {
     S = fresh();

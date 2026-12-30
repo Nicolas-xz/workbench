@@ -141,7 +141,7 @@ def replan(schedule_json: Path, *, day: str, push: dict | None = None, ops: list
         raise ValueError("推后和改几件给且只给一个")
     today = today or date.today()
     p = Path(schedule_json)
-    with queue(kept_db):
+    with queue(p, kept_db):
         raw, data = _load(p)
         days = data["days"]
         if day not in days:
@@ -177,7 +177,7 @@ def undo(schedule_json: Path, undo_path: Path, today: date | None = None, kept_d
     """撤销最近一次 replan：今天的行还和那次改完时一样才恢复，否则抛 Conflict（不覆盖新的改动）。"""
     u = Path(undo_path)
     p = Path(schedule_json)
-    with queue(kept_db):
+    with queue(p, kept_db):
         if not u.exists():
             raise Conflict("没有可以撤销的重排")
         last = json.loads(u.read_text(encoding="utf-8"))

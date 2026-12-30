@@ -1341,6 +1341,10 @@ def api_learn_due_grade(body: DueGradeBody):
     from workbench import spaced_review
     try:
         out = spaced_review.grade(body.id, body.ok, load_config())
+    except spaced_review.StateUnreadable as e:
+        raise HTTPException(503, f"{e}，这次没记上") from None
+    except OSError:
+        raise HTTPException(503, "复习记录暂时写不进去，这次没记上") from None
     except ValueError as e:
         raise HTTPException(400, str(e))
     events.publish("map")
