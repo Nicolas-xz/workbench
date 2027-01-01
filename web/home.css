@@ -24,10 +24,10 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 .hm-grid:not(:has(> .hm-q)) .hm-cs { grid-column: 46 / 61; }
 .hm-grid:not(:has(> .hm-q)):has(> .hm-cs) .hm-radar { grid-column-end: 46; }
 .hm-grid:not(:has(> .hm-q), :has(> .hm-cs)) .hm-radar { grid-column-end: 61; }
-/* 启用 AI 用量白卡（方向 1）：第 3 行 前沿(26) + AI 用量(18) + 量化(16)，第 3 行可选行情卡自动让位 */
+/* 启用 AI 用量白卡（方向 1）：第 3 行 前沿(27) + AI 用量(17) + 量化(16)，第 3 行可选行情卡自动让位 */
 .hm-grid:has(> .hm-usage) > .hm-cs { display: none; }
-.hm-grid:has(> .hm-usage) > .hm-radar { grid-area: 3 / 1 / 4 / 27; }
-.hm-grid:has(> .hm-usage) > .hm-usage { grid-area: 3 / 27 / 4 / 45; }
+.hm-grid:has(> .hm-usage) > .hm-radar { grid-area: 3 / 1 / 4 / 28; }
+.hm-grid:has(> .hm-usage) > .hm-usage { grid-area: 3 / 28 / 4 / 45; }
 .hm-grid:has(> .hm-usage) > .hm-q { grid-area: 3 / 45 / 4 / 61; }
 .hm-grid:has(> .hm-usage):not(:has(> .hm-q)) > .hm-radar { grid-area: 3 / 1 / 4 / 39; }
 .hm-grid:has(> .hm-usage):not(:has(> .hm-q)) > .hm-usage { grid-area: 3 / 39 / 4 / 61; }
@@ -411,17 +411,17 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
 .hm-usage .hm-u-qcell > span.err { color: var(--ink-3); min-width: 34px; }
 .hm-usage .hm-u-mob { display: none; }
 
-/* 启用 AI 用量白卡时，桌面前沿卡收窄到 26 列：调匀左右比例、收小缩略图并固定 3 条，避免条目相压 */
+/* 启用 AI 用量白卡时，桌面前沿卡收窄到 27 列：调匀左右比例、收小缩略图并固定 3 条，标题完整换行不裁切 */
 @media (min-width: 1150px) {
-  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); column-gap: 14px; }
+  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar { grid-template-columns: minmax(0, .95fr) minmax(0, 1.2fr); column-gap: 12px; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-card-h { gap: 3px 6px; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-card-h > span { font-size: 11px; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-lead { padding: 14px 16px; gap: 10px; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-lead .k-item-t { font-size: 17px; line-height: 23px; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item { gap: 8px; }
-  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item .k-art { width: 44px; height: 34px; border-radius: 7px; }
-  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item .face img { width: 26px; }
-  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item .k-item-t { font-size: 12px; line-height: 16px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item .k-art { width: 40px; height: 32px; border-radius: 7px; }
+  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item .face img { width: 24px; }
+  .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item .k-item-t { font-size: 12px; line-height: 15px; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-item .k-meta { gap: 6px; font-size: 11px; line-height: 14px; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-items > :nth-child(4) { display: none; }
   .hm-grid:has(> .hm-usage):has(> .hm-q) > .hm-radar .k-items { --rows: 3 !important; }
@@ -461,10 +461,10 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm-usage .hm-u-mnums { display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; }
   .hm-usage .hm-u-mnums strong { font-size: 18px; line-height: 22px; font-weight: 400; color: var(--ink); letter-spacing: -.015em; }
   .hm-usage .hm-u-mnums span { font-size: 12px; color: var(--ink-2); }
-  .hm-usage .hm-u-mstrip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-  .hm-usage .hm-u-mcell { padding: 5px 6px; border-radius: 8px; background: var(--well); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .hm-usage .hm-u-mstrip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .hm-usage .hm-u-mcell { padding: 4px; border-radius: 8px; background: var(--well); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .hm-usage .hm-u-mcell.over { background: color-mix(in srgb, var(--down-tint) 48%, var(--surface)); border-color: color-mix(in srgb, var(--down) 26%, transparent); }
-  .hm-usage .hm-u-mcell-h { display: flex; align-items: baseline; justify-content: space-between; gap: 2px; font-size: 11px; line-height: 14px; }
+  .hm-usage .hm-u-mcell-h { display: flex; align-items: baseline; justify-content: space-between; gap: 1px; font-size: 10px; line-height: 13px; letter-spacing: -.02em; }
   .hm-usage .hm-u-mcell-h b { color: var(--ink-2); font-weight: 500; white-space: nowrap; }
   .hm-usage .hm-u-mcell-h span { color: var(--ink); white-space: nowrap; }
   .hm-usage .hm-u-mcell-h span.down { color: var(--down); font-weight: 500; }
@@ -476,7 +476,7 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm-usage .hm-u-mbar.warn > i { background: var(--warn, #9A5000); }
   .hm-usage .hm-u-mbar.missing > i { width: 0; }
 }
-@media (max-width: 820px) and (max-height: 740px) {
+@media (max-width: 820px) and (max-height: 760px) {
   .hm[data-tab="today"] .hm-grid:has(> .hm-usage) { gap: 5px; }
   .hm[data-tab="today"] .hm-grid:has(> .hm-usage) > .hm-now { padding-block: 6px; }
   .hm[data-tab="today"] .hm-grid:has(> .hm-usage) .hm-now .k-card-b { gap: 4px; }
@@ -485,8 +485,13 @@ body[data-m=today] #app > .hm { animation: none; } /* 整页那层入场从全�
   .hm-usage .k-card-h > :not(.hm-old), .hm-usage .hm-u-mtop .k-note { display: none; }
   .hm-usage .hm-u-mob { gap: 2px; }
   .hm-usage .hm-u-mnums strong { font-size: 16px; line-height: 19px; }
-  .hm-usage .hm-u-mcell { padding: 0 3px; gap: 0; border: 0; background: none; }
+  .hm-usage .hm-u-mcell { padding: 0 2px; gap: 0; border: 0; background: none; }
   .hm-usage .hm-u-mbar { height: 2px; }
+  body:has(> .q-bar) .hm .k-top { padding: 2px 0 4px; }
+  body:has(> .q-bar) .hm[data-tab="today"] .hm-grid:has(> .hm-usage) { margin-top: 4px; gap: 4px; }
+  body:has(> .q-bar) .hm[data-tab="today"] .hm-grid:has(> .hm-usage) .hm-now .k-band-t { height: 34px; }
+  body:has(> .q-bar) .hm[data-tab="today"] .hm-grid:has(> .hm-usage) .hm-now .now-t { font-size: 19px; line-height: 24px; }
+  body:has(> .q-bar) .hm[data-tab="today"] .hm-grid:has(> .hm-usage) .hm-now .now-left b { font-size: 30px; line-height: 30px; }
 }
 
 /* 620px 宽幅抽屉（手机 86dvh 底部弹起） */
