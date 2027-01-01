@@ -140,7 +140,7 @@ export async function start(port = 0) {
       if (s.gone0 || (b.day && (b.kind !== s.next.kind || !s.next.coach?.edited))) return { ok: true, n: 0, undo: no, paused: [] };
       s.undos[no] = { next: s.next, talk: s.talk };
       if (b.later) { // 只退后面几天：教练让歇的那天（b.day）留着
-        const was = scene('A').next.week.days, days = s.next.week.days.map(x => (x.coached && x.day > b.day ? was.find(y => y.day === x.day) : x));
+        const was = scene('A').next.week.days, days = s.next.week.days.map(x => (x.coached && x.day > b.day ? was.find(y => y.day === x.day) || { ...x, coached: false } : x));
         s.next = { ...s.next, week: { ...s.next.week, days } };
         s.talk = { ...s.talk, messages: [...s.talk.messages, { id: 99, at: at('13:20'), who: 'note', text: '后面几天回到原计划', card: null }] };
         return { ok: true, n: 1, undo: no, paused: [] };

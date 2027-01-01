@@ -495,10 +495,16 @@ it('手机上弹层：能点的够 44 高、不横滚、输入框没被盖住', 
   }
 });
 
+// 本周剩下的天不够（周四到周日）时补齐后面的日子，不看今天星期几（同 gym_night.test.mjs）
+const afterDay = (x, n, kind, coached = false) => x.next.week.days.find(d => d.day === plus(n))
+  || (x.next.week.days.push({ day: plus(n), kind, state: 'planned', coached, mode: 'train', minutes: 60 }), x.next.week.days.at(-1));
+
 it('教练让歇的那天，后面几天也改过：只退后面几天，歇的那天留着，能撤销；只改了那一天就不给', async () => {
   for (const [scene, when, all, kept] of [['rest', '今天', '后面几天回到原计划', '今天还是休息'], ['cardio', '今天', '后面几天回到原计划', '今天还是轻松有氧 25 分钟'], ['rest:1', '明天', '明天之后的回到原计划', '明天还是休息']]) {
     const strip = () => ev(`[...document.querySelectorAll('.gp-days li')].map(e=>e.innerText).join()`);
-    await page(scene);
+    await page(scene, { tweak: x => {
+      if (!x.next.week.days.some(d => d.coached && d.day > x.next.day)) afterDay(x, 2, 'd4', true).coached = true;
+    } });
     await open();
     assert.equal(await there('回到原计划', BOX), false, `${scene}：光写「回到原计划」看不出连${when}一起退`);
     const hero = await text(HERO), week = await strip();
@@ -521,7 +527,7 @@ it('教练让歇的那天，后面几天也改过：只退后面几天，歇的�
 it('只退今天以后：今天那几轮改动折成「第几次改」，后面几天的照样写着；撤销就展开', async () => {
   // 后面两天：一天照样算数，一天的休息已经挪走、不算数了
   await page('E', { tweak: x => {
-    const [a, b] = x.next.week.days.filter((d, i, all) => d.day > plus(0) && d.state !== 'rest' && all.findIndex(o => o.kind === d.kind) === i);
+    const [a, b] = [afterDay(x, 1, 'd3'), afterDay(x, 2, 'd4')];
     b.coached = false;
     x.talk.messages.at(-1).card.later = [{ kind: a.kind, mode: 'train', day: a.day, changes: [{ type: 'drop', id: 'face_pull', zh: '面拉' }] }, { kind: b.kind, mode: 'rest', day: b.day, changes: [] }];
   } });
@@ -545,7 +551,7 @@ it('只退今天以后：今天那几轮改动折成「第几次改」，后面�
 
 it('只退后面几天以后：教练说过的后面哪天休息，照不算数的写，不当成还管用、也不没了', async () => {
   await page('rest', { tweak: x => {
-    const d = x.next.week.days.find(y => y.day > plus(0) && y.kind === 'd4') || x.next.week.days.find(y => y.day === plus(2));
+    const d = x.next.week.days.find(y => y.day > plus(0) && y.kind === 'd4') || afterDay(x, 2, 'd4');
     d.coached = false;
     x.talk.messages.at(-1).card.later = [{ kind: d.kind, mode: 'rest', day: d.day, changes: [] }];
   } });
