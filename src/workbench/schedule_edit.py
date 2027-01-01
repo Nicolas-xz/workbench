@@ -130,12 +130,20 @@ def apply(days: dict, op: dict, *, previous: str | None = None) -> tuple[str, st
     if day not in days:
         raise ValueError(f"日程里没有 {day} 这一天")
 
-    def find(d: str) -> int:
-        rows = days[d]["rows"]
+    def times(prefix="", empty_ok=False):
+        start = _hm(op.get(prefix + "start"))
+        end = _hm(op.get(prefix + "end"), empty_ok=empty_ok)
+        if end and end <= start:
+            raise ValueError("结束要晚于开始")
+        return start, end
+
+    rows = days[day]["rows"]
+    if kind in ("delete", "move", "update"):
         for i, r in enumerate(rows):
             if r[0] == op.get("start") and _norm(r[2]) == _norm(op.get("title")):
-                return i
-        raise Conflict("日程刚被改过，请刷新后再试")
+                break
+        else:
+            raise Conflict("日程刚被改过，请刷新后再试")
 
     def fixed(r: list) -> None:  # 用户 11-26 硬规则：课的时间跟老师的课表一模一样，不能挪、不能删
         if r[3] == "class":
@@ -150,36 +158,28 @@ def apply(days: dict, op: dict, *, previous: str | None = None) -> tuple[str, st
             raise ValueError("类型不对")
         if cat:
             k = CATEGORY_KIND[cat]
-        s, e = _hm(op.get("start")), _hm(op.get("end"))
-        if e <= s:
-            raise ValueError("结束要晚于开始")
+        s, e = times()
         new = [s, e, title, k]
-        days[day]["rows"].append(new)
+        rows.append(new)
         extra = f"，类别是「{CATEGORIES[cat]}」" if cat else ""
         line = f"在{_label(day)} {s}–{e} 加了「{title}」{extra}。"
         out_day, old = day, None
     elif kind == "delete":
-        fixed(days[day]["rows"][find(day)])
-        old = days[day]["rows"].pop(find(day))
+        fixed(r)
+        old = rows.pop(i)
         line = f"删掉了{_label(day)} {old[0]} 的「{old[2]}」。"
         out_day, new = day, None
     elif kind == "move":
-        i = find(day)
-        r = days[day]["rows"][i]
         fixed(r)
         to = op.get("to_day") or day
         if to not in days:
             raise ValueError(f"日程里没有 {to} 这一天")
-        s, e = _hm(op.get("to_start")), _hm(op.get("to_end"), empty_ok=not r[1])
-        if e and e <= s:
-            raise ValueError("结束要晚于开始")
-        old, new = days[day]["rows"].pop(i), [s, e, r[2], r[3]]
+        s, e = times("to_", empty_ok=not r[1])
+        old, new = rows.pop(i), [s, e, r[2], r[3]]
         days[to]["rows"].append(new)
         line = f"把{_label(day)} {r[0]}–{r[1] or '?'}「{r[2]}」挪到{_label(to)} {s}–{e or '?'}，按这个时间排。"
         out_day = to
     elif kind == "update":
-        i = find(day)
-        r = days[day]["rows"][i]
         title = _norm(op.get("new_title") or r[2])
         k = op.get("kind") or r[3]
         if k not in KINDS:
@@ -195,7 +195,7 @@ def apply(days: dict, op: dict, *, previous: str | None = None) -> tuple[str, st
         if cat and not renamed:
             title = r[2]
         old, new = r, [r[0], r[1], title, k]
-        days[day]["rows"][i] = new
+        rows[i] = new
         line = f"{_label(day)} {r[0]} 的「{r[2]}」"
         if renamed or not cat:
             line += f"改成「{title}」"

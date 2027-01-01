@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 
+from workbench import db_util
 from workbench.io_util import atomic_write_text
 
 NOTE = Path("07-个人档案/法语/法语纠错本.md")
@@ -127,11 +128,11 @@ def stats(cfg, today: date) -> dict:
 
 
 def _db(cfg) -> sqlite3.Connection:
-    db = sqlite3.connect(Path(cfg.db_path).with_name("french.db"), timeout=5)
-    db.execute("CREATE TABLE IF NOT EXISTS seen(day TEXT, faux TEXT, at TEXT NOT NULL, PRIMARY KEY(day, faux))")
     # 按规则复习：level 是 LEVELS 的下标，last_review 是最近一次复习的日期
-    db.execute("CREATE TABLE IF NOT EXISTS rules(regle TEXT PRIMARY KEY, level INTEGER NOT NULL, last_review TEXT)")
-    return db
+    return db_util.connect(Path(cfg.db_path).with_name("french.db"), schema="""
+        CREATE TABLE IF NOT EXISTS seen(day TEXT, faux TEXT, at TEXT NOT NULL, PRIMARY KEY(day, faux));
+        CREATE TABLE IF NOT EXISTS rules(regle TEXT PRIMARY KEY, level INTEGER NOT NULL, last_review TEXT);
+    """)
 
 
 def _exprs(cfg) -> list[dict]:
@@ -182,11 +183,10 @@ def review_rule(cfg, db, regle: str, ok: bool, today: date) -> None:
 
 
 def _set_rule(db, r: dict, ok, today: date, extra: bool = False) -> None:
-    if not ok:
-        db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)", (r["regle"], 0, today.isoformat()))
-    elif not extra:
-        db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)",
-                   (r["regle"], min(r["_idx"] + 1, len(LEVELS) - 1), today.isoformat()))
+    if ok and extra:
+        return
+    level = min(r["_idx"] + 1, len(LEVELS) - 1) if ok else 0
+    db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)", (r["regle"], level, today.isoformat()))
 
 
 def record(cfg, results: list[dict], today: date, extra: bool = False) -> list[dict]:

@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from workbench import radar_media
+from workbench import db_util, radar_media
 from workbench.io_util import read_json
 
 BOARDS = ("github_daily", "github_weekly", "x_hot")
@@ -224,9 +224,10 @@ def path_for(cfg) -> Path:
 def connect(path: Path) -> sqlite3.Connection:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(p, timeout=5)
-    db.row_factory = sqlite3.Row
-    db.executescript(SCHEMA)
+    return db_util.connect(p, rows=True, schema=SCHEMA, setup=_upgrade_media)
+
+
+def _upgrade_media(db):
     have = {r[1] for r in db.execute("PRAGMA table_info(items)")}
     for col, typ in MEDIA_COLUMNS:
         if col not in have:
@@ -235,7 +236,6 @@ def connect(path: Path) -> sqlite3.Connection:
             except sqlite3.OperationalError as e:  # 另一个连接刚加过
                 if "duplicate column" not in str(e):
                     raise
-    return db
 
 
 def now_iso(now: datetime | None = None) -> str:
@@ -279,6 +279,12 @@ def is_ai_related(title: str, desc: str | None = None, topics: list[str] | None 
     return any(p in low for p in AI_PHRASES)
 
 
+def _record_run(db, board, started_at, ok, error=None):
+    """和调用方的快照在同一个事务内写入。"""
+    db.execute("INSERT INTO fetch_runs(board, started_at, ok, error) VALUES(?, ?, ?, ?)",
+               (board, started_at, int(ok), error))
+
+
 def record_fetch_run(
     db: sqlite3.Connection,
     board: str,
@@ -291,10 +297,7 @@ def record_fetch_run(
         raise ValidationError(f"非法 board：{board}")
     ts = started_at or now_iso()
     with db:
-        db.execute(
-            "INSERT INTO fetch_runs(board, started_at, ok, error) VALUES(?, ?, ?, ?)",
-            (board, ts, 1 if ok else 0, None if ok else (error or "抓取失败")),
-        )
+        _record_run(db, board, ts, bool(ok), None if ok else (error or "抓取失败"))
 
 
 def _upsert_item(db: sqlite3.Connection, raw: dict, day: str, *, keep_ai: bool = False) -> None:
@@ -351,23 +354,17 @@ def save_board_snapshot(
                 """,
                 (board, day, raw["id"], rank, int(raw.get("metric_value", 0)), int(raw.get("metric_total", 0))),
             )
-        db.execute(
-            "INSERT INTO fetch_runs(board, started_at, ok, error) VALUES(?, ?, 1, NULL)",
-            (board, ts),
-        )
+        _record_run(db, board, ts, True)
     return len(raw_items)
+
+
+_SAVE_STAR = ("INSERT INTO star_snapshots(item_id, day, stars) VALUES(?, ?, ?) "
+              "ON CONFLICT(item_id, day) DO UPDATE SET stars=excluded.stars")
 
 
 def record_star_snapshot(db: sqlite3.Connection, item_id: str, day: str, stars: int) -> None:
     with db:
-        db.execute(
-            """
-            INSERT INTO star_snapshots(item_id, day, stars)
-            VALUES (?, ?, ?)
-            ON CONFLICT(item_id, day) DO UPDATE SET stars=excluded.stars
-            """,
-            (item_id, day, int(stars)),
-        )
+        db.execute(_SAVE_STAR, (item_id, day, int(stars)))
 
 
 def _compute_spark(db: sqlite3.Connection, item_id: str, *, anchor_day: str | None = None) -> list[int] | None:
@@ -493,6 +490,17 @@ def _build_item(
     return item
 
 
+def _last_fetch(db, board):
+    """最近成功时间，以及最后一次抓取的 (ok, error)。"""
+    last_ok = db.execute(
+        "SELECT started_at FROM fetch_runs WHERE board=? AND ok=1 ORDER BY started_at DESC, id DESC LIMIT 1",
+        (board,)).fetchone()
+    last_run = db.execute(
+        "SELECT ok, error FROM fetch_runs WHERE board=? ORDER BY started_at DESC, id DESC LIMIT 1",
+        (board,)).fetchone()
+    return (last_ok[0] if last_ok else None), last_run
+
+
 def get_board(
     db: sqlite3.Connection,
     board: str | None,
@@ -503,27 +511,9 @@ def get_board(
     if not board or board not in BOARDS:
         raise ValidationError("board 参数非法，只能是 github_daily、github_weekly 或 x_hot")
 
-    last_ok = db.execute(
-        "SELECT started_at FROM fetch_runs WHERE board=? AND ok=1 ORDER BY started_at DESC, id DESC LIMIT 1",
-        (board,),
-    ).fetchone()
-    last_run = db.execute(
-        "SELECT ok, error FROM fetch_runs WHERE board=? ORDER BY started_at DESC, id DESC LIMIT 1",
-        (board,),
-    ).fetchone()
-
-    as_of = last_ok["started_at"] if last_ok else None
-    stale = is_stale(as_of, now=now)
-    if last_run is None or last_run["ok"]:
-        error = None
-    else:
-        error = last_run["error"] or "抓取失败"
-
-    day_row = db.execute(
-        "SELECT MAX(day) AS cur_day FROM board_entries WHERE board=?",
-        (board,),
-    ).fetchone()
-    cur_day = day_row["cur_day"] if day_row else None
+    as_of, last_run = _last_fetch(db, board)
+    error = (last_run[1] or "抓取失败") if last_run and not last_run[0] else None
+    cur_day = db.execute("SELECT MAX(day) FROM board_entries WHERE board=?", (board,)).fetchone()[0]
 
     items: list[dict] = []
     if cur_day:
@@ -538,27 +528,10 @@ def get_board(
             """,
             (board, cur_day),
         ).fetchall()
-        for r in rows:
-            items.append(
-                _build_item(
-                    db,
-                    r,
-                    board=board,
-                    day=cur_day,
-                    rank=r["rank"],
-                    metric_value=r["metric_value"],
-                    metric_total=r["metric_total"],
-                    include_deep_dive=False,
-                )
-            )
+        items = [_build_item(db, row, board=board, day=cur_day, rank=row["rank"],
+                             metric_value=row["metric_value"], metric_total=row["metric_total"]) for row in rows]
 
-    return {
-        "board": board,
-        "as_of": as_of,
-        "stale": stale,
-        "error": error,
-        "items": items,
-    }
+    return {"board": board, "as_of": as_of, "stale": is_stale(as_of, now=now), "error": error, "items": items}
 
 
 def _latest_entry_for_item(db: sqlite3.Connection, item_id: str, source: str) -> tuple[str, str | None, int, int, int]:
@@ -600,6 +573,39 @@ def get_item(db: sqlite3.Connection, item_id: str, *, include_deep_dive: bool = 
     )
 
 
+def _object(value, path="请求体"):
+    if not isinstance(value, dict):
+        raise ValidationError("请求体必须是 JSON 对象" if path == "请求体" else f"{path} 必须是对象")
+    return value
+
+
+def _required_text(data, key, path):
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"{path}.{key} 不能为空")
+    return value
+
+
+def _require_item(db, item_id):
+    if db.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone() is None:
+        raise NotFoundError(f"找不到条目 {item_id}")
+
+
+def _update_item(db, item_id, fields, *, queue_at=None):
+    # 字段名只取调用方列出的固定列。重复排队不重置时间。
+    sets = [f"{key}=?" for key in fields]
+    params = list(fields.values())
+    if queue_at is not None:
+        sets.append("queued_at=COALESCE(queued_at, ?)")
+        params.append(queue_at)
+    if sets:
+        with db:
+            db.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=?", [*params, item_id])
+    out = get_item(db, item_id, include_deep_dive=True)
+    assert out is not None
+    return out
+
+
 def update_state(
     db: sqlite3.Connection,
     item_id: str,
@@ -607,72 +613,37 @@ def update_state(
     *,
     now: datetime | None = None,
 ) -> dict:
-    if not isinstance(patch, dict):
-        raise ValidationError("请求体必须是 JSON 对象")
-    extra = set(patch.keys()) - STATE_KEYS
+    extra = set(_object(patch)) - STATE_KEYS
     if extra:
         raise ValidationError(f"包含不允许修改的字段：{', '.join(sorted(extra))}")
     for k, v in patch.items():
         if not isinstance(v, bool):
             raise ValidationError(f"字段 {k} 必须是布尔值")
 
-    exists = db.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone()
-    if exists is None:
-        raise NotFoundError(f"找不到条目 {item_id}")
-
-    sets: list[str] = []
-    params: list[object] = []
-    if "is_read" in patch:
-        sets.append("is_read=?")
-        params.append(1 if patch["is_read"] else 0)
-    if "saved_to_topic" in patch:
-        sets.append("saved_to_topic=?")
-        params.append(1 if patch["saved_to_topic"] else 0)
-    if "queued_for_deep_dive" in patch:
-        if patch["queued_for_deep_dive"]:
-            sets.append("queued_for_deep_dive=1")
-            sets.append("queued_at=COALESCE(queued_at, ?)")
-            params.append(now_iso(now))
-        else:
-            sets.append("queued_for_deep_dive=0")
-            sets.append("queued_at=NULL")
-
-    if sets:
-        params.append(item_id)
-        with db:
-            db.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=?", params)
-
-    out = get_item(db, item_id, include_deep_dive=True)
-    assert out is not None
-    return out
+    _require_item(db, item_id)
+    fields = {key: int(patch[key]) for key in ("is_read", "saved_to_topic", "queued_for_deep_dive") if key in patch}
+    if patch.get("queued_for_deep_dive") is False:
+        fields["queued_at"] = None
+    return _update_item(db, item_id, fields, queue_at=now_iso(now) if patch.get("queued_for_deep_dive") else None)
 
 
 def _validate_analysis(payload: dict, *, now: datetime | None = None) -> tuple[str, list[str], dict | None]:
-    if not isinstance(payload, dict):
-        raise ValidationError("请求体必须是 JSON 对象")
-
-    one_liner = payload.get("one_liner")
+    one_liner = _object(payload).get("one_liner")
     if not isinstance(one_liner, str) or not one_liner.strip() or len(one_liner) > MAX_ONE_LINER_LEN:
         raise ValidationError(f"one_liner 必须是 1–{MAX_ONE_LINER_LEN} 个字符的字符串")
 
     tags = payload.get("tags")
     if not isinstance(tags, list) or len(tags) > 3:
         raise ValidationError("tags 必须是长度 0–3 的列表")
-    clean_tags: list[str] = []
     for t in tags:
         if not isinstance(t, str) or t not in TAG_VOCAB_SET:
             raise ValidationError(f"tags 包含词表外的标签：{t!r}")
-        clean_tags.append(t)
+    clean_tags = list(tags)
 
     dd = payload.get("deep_dive")
     if dd is None:  # 合同 v1.2：不带 deep_dive 就只写一句话和标签
         return one_liner, clean_tags, None
-    if not isinstance(dd, dict):
-        raise ValidationError("deep_dive 必须是对象")
-
-    tldr = dd.get("tldr")
-    if not isinstance(tldr, str) or not tldr.strip():
-        raise ValidationError("deep_dive.tldr 不能为空")
+    tldr = _required_text(_object(dd, "deep_dive"), "tldr", "deep_dive")
 
     sections = dd.get("sections")
     if not isinstance(sections, list) or len(sections) < 1:
@@ -680,17 +651,14 @@ def _validate_analysis(payload: dict, *, now: datetime | None = None) -> tuple[s
     seen_keys: set[str] = set()
     clean_sections: list[dict] = []
     for i, sec in enumerate(sections):
-        if not isinstance(sec, dict):
-            raise ValidationError(f"deep_dive.sections[{i}] 必须是对象")
-        key = sec.get("key")
+        path = f"deep_dive.sections[{i}]"
+        key = _object(sec, path).get("key")
         if not isinstance(key, str) or key not in SECTION_KEYS_SET:
             raise ValidationError(f"deep_dive.sections[{i}].key 非法，只能取 {', '.join(SECTION_KEYS)}")
         if key in seen_keys:
             raise ValidationError(f"deep_dive.sections 中 key 重复：{key}")
         seen_keys.add(key)
-        title = sec.get("title")
-        if not isinstance(title, str) or not title.strip():
-            raise ValidationError(f"deep_dive.sections[{i}].title 不能为空")
+        title = _required_text(sec, "title", path)
         md = sec.get("md")
         if not isinstance(md, str) or len(md) > MAX_SECTION_MD_LEN:
             raise ValidationError(f"deep_dive.sections[{i}].md 必须是字符串且不超过 {MAX_SECTION_MD_LEN} 字符")
@@ -710,41 +678,31 @@ def _validate_analysis(payload: dict, *, now: datetime | None = None) -> tuple[s
             raise ValidationError(f"deep_dive.terms[{i}] 的 word 和 plain 都要是非空字符串")
         clean_terms.append({"word": term["word"].strip(), "plain": term["plain"].strip()})
 
-    how_steps_raw = dd.get("how_steps")
-    if how_steps_raw is None:
-        clean_steps = None
-    else:
-        if not isinstance(how_steps_raw, list):
+    steps = dd.get("how_steps")
+    clean_steps = None
+    if steps is not None:
+        if not isinstance(steps, list):
             raise ValidationError("deep_dive.how_steps 必须是列表或 null")
         clean_steps = []
-        for i, st in enumerate(how_steps_raw):
-            if not isinstance(st, dict) or not isinstance(st.get("title"), str) or not isinstance(st.get("text"), str):
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict) or not all(isinstance(step.get(k), str) for k in ("title", "text")):
                 raise ValidationError(f"deep_dive.how_steps[{i}] 必须包含字符串字段 title 和 text")
-            clean_steps.append({"title": st["title"], "text": st["text"]})
+            clean_steps.append({"title": step["title"], "text": step["text"]})
 
     links_raw = dd.get("links", [])
     if not isinstance(links_raw, list):
         raise ValidationError("deep_dive.links 必须是列表")
     clean_links: list[dict] = []
     for i, lk in enumerate(links_raw):
-        if not isinstance(lk, dict):
-            raise ValidationError(f"deep_dive.links[{i}] 必须是对象")
-        label = lk.get("label")
+        path = f"deep_dive.links[{i}]"
+        label = _required_text(_object(lk, path), "label", path)
         url = lk.get("url")
-        if not isinstance(label, str) or not label.strip():
-            raise ValidationError(f"deep_dive.links[{i}].label 不能为空")
-        if not isinstance(url, str) or not (url.startswith("http://") or url.startswith("https://")):
-            raise ValidationError(f"deep_dive.links[{i}].url 必须以 http:// 或 https:// 开头")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValidationError(f"{path}.url 必须以 http:// 或 https:// 开头")
         clean_links.append({"label": label, "url": url})
 
-    generated_at = now_iso(now)
-    clean_dd = {
-        "tldr": tldr,
-        "generated_at": generated_at,
-        "sections": clean_sections,
-        "how_steps": clean_steps,
-        "links": clean_links,
-    }
+    clean_dd = {"tldr": tldr, "generated_at": now_iso(now), "sections": clean_sections,
+                "how_steps": clean_steps, "links": clean_links}
     if clean_terms:
         clean_dd["terms"] = clean_terms
     return one_liner, clean_tags, clean_dd
@@ -758,39 +716,12 @@ def save_analysis(
     now: datetime | None = None,
 ) -> dict:
     one_liner, clean_tags, clean_dd = _validate_analysis(payload, now=now)
-    exists = db.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone()
-    if exists is None:
-        raise NotFoundError(f"找不到条目 {item_id}")
-
-    with db:
-        if clean_dd is None:
-            db.execute(
-                "UPDATE items SET one_liner=?, tags=? WHERE id=?",
-                (one_liner, json.dumps(clean_tags, ensure_ascii=False), item_id),
-            )
-        else:
-            db.execute(
-                """
-                UPDATE items
-                SET one_liner=?,
-                    tags=?,
-                    deep_dive=?,
-                    deep_dive_at=?,
-                    queued_for_deep_dive=0,
-                    queued_at=NULL
-                WHERE id=?
-                """,
-                (
-                    one_liner,
-                    json.dumps(clean_tags, ensure_ascii=False),
-                    json.dumps(clean_dd, ensure_ascii=False),
-                    clean_dd["generated_at"],
-                    item_id,
-                ),
-            )
-    out = get_item(db, item_id, include_deep_dive=True)
-    assert out is not None
-    return out
+    _require_item(db, item_id)
+    fields = {"one_liner": one_liner, "tags": json.dumps(clean_tags, ensure_ascii=False)}
+    if clean_dd is not None:
+        fields.update(deep_dive=json.dumps(clean_dd, ensure_ascii=False), deep_dive_at=clean_dd["generated_at"],
+                      queued_for_deep_dive=0, queued_at=None)
+    return _update_item(db, item_id, fields)
 
 
 def _db_dir(db: sqlite3.Connection) -> Path | None:
@@ -817,20 +748,13 @@ def get_queue(
        按 github_daily → github_weekly → x_hot、榜内名次排，跨榜去重；domains_only=True 时跳过总榜。
     另给 needs_one_liner：第 2、3 项同样范围里 one_liner 为空的全部条目，顺序相同，去重。
     """
-    result: list[dict] = []
-    seen: set[str] = set()
-
-    queued_rows = db.execute(
-        "SELECT * FROM items WHERE queued_for_deep_dive=1 ORDER BY COALESCE(queued_at, '') ASC, id ASC"
-    ).fetchall()
-    for row in queued_rows:
+    result, needs = {}, {}
+    queued = db.execute("SELECT id FROM items WHERE queued_for_deep_dive=1 ORDER BY COALESCE(queued_at, ''), id")
+    for row in queued.fetchall():
         item = get_item(db, row["id"], include_deep_dive=False)
-        if item and item["id"] not in seen:
-            seen.add(item["id"])
-            result.append(item)
+        if item:
+            result.setdefault(item["id"], item)
 
-    needs: list[dict] = []
-    needs_seen: set[str] = set()
     groups = []
     active = domains if domains is not None else active_domains(_db_dir(db))
     for domain, _ in active:
@@ -841,14 +765,12 @@ def get_queue(
         groups += [get_board(db, board, include_all=False, now=now)["items"] for board in BOARDS]
     for items in groups:
         for it in items:
-            if not it["has_deep_dive"] and it["id"] not in seen:
-                seen.add(it["id"])
-                result.append(it)
-            if it["one_liner"] is None and it["id"] not in needs_seen:
-                needs_seen.add(it["id"])
-                needs.append(it)
+            if not it["has_deep_dive"]:
+                result.setdefault(it["id"], it)
+            if it["one_liner"] is None:
+                needs.setdefault(it["id"], it)
 
-    return {"items": result, "needs_one_liner": needs}
+    return {"items": list(result.values()), "needs_one_liner": list(needs.values())}
 
 
 def health_status(db_path: Path, *, now: datetime | None = None) -> dict:
@@ -861,14 +783,10 @@ def _domains_health(db_path: Path, *, now: datetime | None = None) -> dict:
     p = Path(db_path)
     last_ok: dict[str, str] = {}
     if p.exists():
-        db = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-        try:
-            last_ok = dict(db.execute(
-                "SELECT board, MAX(started_at) FROM fetch_runs WHERE ok=1 AND board LIKE 'domain:%' GROUP BY board"))
-        except sqlite3.OperationalError:
-            pass  # 老库还没有这些表：下面按没抓过算
-        finally:
-            db.close()
+        with contextlib.closing(db_util.read_only(p.resolve(), timeout=2)) as db:
+            with contextlib.suppress(sqlite3.OperationalError):  # 老库没有表，按没抓过算
+                last_ok = dict(db.execute(
+                    "SELECT board, MAX(started_at) FROM fetch_runs WHERE ok=1 AND board LIKE 'domain:%' GROUP BY board"))
     problems: dict[str, list[str]] = {}
     sources = load_domain_sources(p.parent)
     for domain, src in sources.items():
@@ -894,35 +812,19 @@ def _boards_health(db_path: Path, *, now: datetime | None = None) -> dict:
     if not p.exists():
         return {"status": "warn", "detail": "还没抓过"}
 
-    db = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-    db.row_factory = sqlite3.Row
-    try:
-        board_as_of: dict[str, str | None] = {}
-        board_err: dict[str, str | None] = {}
-        for board in BOARDS:
-            ok_row = db.execute(
-                "SELECT started_at FROM fetch_runs WHERE board=? AND ok=1 ORDER BY started_at DESC, id DESC LIMIT 1",
-                (board,),
-            ).fetchone()
-            last_row = db.execute(
-                "SELECT ok, error FROM fetch_runs WHERE board=? ORDER BY started_at DESC, id DESC LIMIT 1",
-                (board,),
-            ).fetchone()
-            board_as_of[board] = ok_row["started_at"] if ok_row else None
-            board_err[board] = None if (not last_row or last_row["ok"]) else last_row["error"]
-    except sqlite3.OperationalError:
-        return {"status": "warn", "detail": "还没抓过"}
-    finally:
-        db.close()
-
-    if all(v is None for v in board_as_of.values()):
+    with contextlib.closing(db_util.read_only(p.resolve(), timeout=2)) as db:
+        try:
+            runs = {board: _last_fetch(db, board) for board in BOARDS}
+        except sqlite3.OperationalError:
+            return {"status": "warn", "detail": "还没抓过"}
+    if all(as_of is None for as_of, _ in runs.values()):
         return {"status": "warn", "detail": "还没抓过"}
 
     problems: list[str] = []
-    for board in BOARDS:
-        as_of = board_as_of[board]
+    for board, (as_of, last_run) in runs.items():
         if as_of is None:
-            reason = f"（{board_err[board]}）" if board_err[board] else ""
+            error = last_run[1] if last_run and not last_run[0] else None
+            reason = f"（{error}）" if error else ""
             problems.append(f"{board} 还没抓过{reason}")
         elif is_stale(as_of, now=now):
             problems.append(f"{board} 上次成功 {as_of}（已超过 {STALE_HOURS} 小时）")
@@ -1540,9 +1442,7 @@ def _domain_day(db: sqlite3.Connection, domain: str) -> sqlite3.Row | None:
 def save_star_snapshots(db: sqlite3.Connection, day: str, stars: dict[str, int]) -> None:
     """一次记下搜到的全部仓库今天的总星数；没进过榜单和候选的只留 30 天，免得越积越多。"""
     with db:
-        db.executemany("INSERT INTO star_snapshots(item_id, day, stars) VALUES(?, ?, ?) "
-                       "ON CONFLICT(item_id, day) DO UPDATE SET stars=excluded.stars",
-                       [(i, day, n) for i, n in stars.items()])
+        db.executemany(_SAVE_STAR, [(i, day, n) for i, n in stars.items()])
         db.execute("DELETE FROM star_snapshots WHERE day < ? AND item_id NOT IN (SELECT id FROM items)",
                    ((date.fromisoformat(day) - timedelta(days=STAR_KEEP_DAYS)).isoformat(),))
 
@@ -1570,8 +1470,7 @@ def shown_before(db: sqlite3.Connection, day: str) -> set[str]:
 
 def record_domain_failure(db: sqlite3.Connection, domain: str, error: str, *, started_at: str) -> None:
     with db:
-        db.execute("INSERT INTO fetch_runs(board, started_at, ok, error) VALUES(?, ?, 0, ?)",
-                   (f"domain:{domain}", started_at, error))
+        _record_run(db, f"domain:{domain}", started_at, False, error)
 
 
 def save_domain_day(db: sqlite3.Connection, domain: str, day: str, items: list[dict], *, started_at: str,
@@ -1580,8 +1479,7 @@ def save_domain_day(db: sqlite3.Connection, domain: str, day: str, items: list[d
 
     当天已经挑过的，名次和理由保留；在这个事务里重新读，抓取途中刚提交的也不丢（不在新候选里就补进来）。
     """
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with db_util.immediate(db):
         old = db.execute("SELECT picked_at FROM domain_days WHERE domain=? AND day=?", (domain, day)).fetchone()
         picked_at = old["picked_at"] if old else None
         if picked_at:
@@ -1604,8 +1502,7 @@ def save_domain_day(db: sqlite3.Connection, domain: str, day: str, items: list[d
                  int(it["estimated"]), *shown.get(it["id"], (None, None))))
         db.execute("INSERT OR REPLACE INTO domain_days(domain, day, picked_at, note) VALUES(?, ?, ?, ?)",
                    (domain, day, picked_at, note))
-        db.execute("INSERT INTO fetch_runs(board, started_at, ok, error) VALUES(?, ?, 1, ?)",
-                   (f"domain:{domain}", started_at, error))
+        _record_run(db, f"domain:{domain}", started_at, True, error)
 
 
 def _source_rank(db: sqlite3.Connection, domain: str, day: str, item_id: str) -> int | None:
@@ -1772,10 +1669,7 @@ def get_domains(db: sqlite3.Connection, sources: dict[str, dict], *, candidates:
                 days.append(latest["day"])
                 picked = latest["picked_at"] is not None
                 items = _domain_items(db, domain, latest["day"], shown=not candidates)
-            run = db.execute("SELECT ok FROM fetch_runs WHERE board=? ORDER BY started_at DESC, id DESC LIMIT 1",
-                             (f"domain:{domain}",)).fetchone()
-            ok = db.execute("SELECT MAX(started_at) FROM fetch_runs WHERE board=? AND ok=1",
-                            (f"domain:{domain}",)).fetchone()[0]
+            ok, run = _last_fetch(db, f"domain:{domain}")
             if ok:
                 runs.append(ok)
             if run is None:
@@ -1811,9 +1705,7 @@ def get_domains(db: sqlite3.Connection, sources: dict[str, dict], *, candidates:
 
 
 def _validate_picks(payload) -> list[tuple[str, str]]:
-    if not isinstance(payload, dict):
-        raise ValidationError("请求体必须是 JSON 对象")
-    picks = payload.get("picks")
+    picks = _object(payload).get("picks")
     if set(payload) != {"picks"} or not isinstance(picks, list):
         raise ValidationError('请求体要写成 {"picks": [{"id": "…", "pick_reason": "…"}]}')
     out: dict[str, str] = {}
@@ -1839,8 +1731,7 @@ def save_picks(db: sqlite3.Connection, domain: str, payload, *, now: datetime | 
     if domain not in ALL_DOMAIN_NAMES:
         raise NotFoundError(f"没有这个领域：{domain}")
     picks = _validate_picks(payload)
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with db_util.immediate(db):
         latest = _domain_day(db, domain)
         if latest is None:
             raise ValidationError(f"{ALL_DOMAIN_NAMES[domain]}还没有候选，先抓一次")

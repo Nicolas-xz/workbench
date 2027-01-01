@@ -83,18 +83,16 @@ def _json(p: Path):
 def _checks(cfg, strict: bool = False) -> dict:
     """strict（打勾前读）：还没有文件才当空；读不了抛 OSError、坏了抛 ValueError，不能当空再整份覆盖。"""
     try:
-        d = _json(checks_path(cfg))
+        checks = _json(checks_path(cfg))
+        if not isinstance(checks, dict):
+            raise ValueError("route-checks.json 不是一个对象")
+        return checks
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
         if strict:
             raise
         return {}
-    if not isinstance(d, dict):
-        if strict:
-            raise ValueError("route-checks.json 不是一个对象")
-        return {}
-    return d
 
 
 def today_path(cfg) -> Path:
@@ -199,35 +197,36 @@ def _pick(flat: list[dict], ids: list[str], ticked, budget: int) -> tuple[list[d
 
 
 def status(cfg, exps: list[dict], today: date | None = None) -> dict:
-    """只读：今天的清单存过就用存的，没存过现算，不存。exps：practice.exps 的结果，用来统计实验和项目进度。"""
-    today = today or date.today()
-    try:
-        d = saved_today(cfg)
-    except (OSError, ValueError):
-        d = None
-    return _build(cfg, exps, today, d)[0]
+    """只读：今天的清单存过就用存的，没存过现算，不存。"""
+    return _today(cfg, exps, today or date.today(), save=False)
 
 
 def open_day(cfg, exps: list[dict], today: date | None = None) -> dict:
-    """和 status 一样，另外把今天的清单定下来。存不了、文件正被占着都照样显示；坏的改名留底（只留最近一份）再重新存。打勾记录读不出来时只显示、不存。"""
+    """和 status 一样，另外把今天的清单定下来。坏文件移走留底，读写失败时只显示。"""
     with _LOCK:
-        today, p, d = today or date.today(), today_path(cfg), None
+        return _today(cfg, exps, today or date.today(), save=True)
+
+
+def _today(cfg, exps, today, *, save):
+    saved = None
+    path = today_path(cfg) if save else None
+    try:
+        saved = saved_today(cfg)
+    except OSError:
+        save = False
+    except ValueError:
+        if save:
+            try:
+                os.replace(path, path.with_name(path.name + ".bad"))
+            except OSError:
+                save = False
+    out, ids = _build(cfg, exps, today, saved)
+    if save and ids and saved != (new := {"day": today.isoformat(), "ids": ids}):
         try:
-            d = saved_today(cfg)
+            _write_atomic(path, new, None)
         except OSError:
-            return _build(cfg, exps, today, None)[0]
-        except ValueError:
-            try:
-                os.replace(p, p.with_name(p.name + ".bad"))
-            except OSError:
-                return _build(cfg, exps, today, None)[0]
-        out, ids = _build(cfg, exps, today, d)
-        if ids and d != (new := {"day": today.isoformat(), "ids": ids}):
-            try:
-                _write_atomic(p, new, None)
-            except OSError:
-                pass  # 下次打开再存
-        return out
+            pass  # 下次打开再存
+    return out
 
 
 def _build(cfg, exps: list[dict], today: date, saved: dict | None) -> tuple[dict, list[str]]:

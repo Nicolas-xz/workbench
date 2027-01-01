@@ -9,6 +9,8 @@ from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 
+from workbench import db_util
+
 DAYS = 14    # 过去的只留这么多天
 WAIT = 5     # 主人在改日程：撞上别的进程在写，最多等几秒
 QUICK = .2   # 后台每 2 秒看一次的那趟，等不到就下次
@@ -30,15 +32,12 @@ def first(today: date) -> str:
 
 def connect(path: Path, wait: float | None = None) -> sqlite3.Connection:
     """打开并拿住留存库的写锁，关掉或提交才放；没提交等于没改。"""
-    db = sqlite3.connect(path, timeout=WAIT if wait is None else wait)
-    try:
+    def setup(db):
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, entry TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS categories(title TEXT PRIMARY KEY, cat TEXT NOT NULL)")
-    except BaseException:  # 不关的话 Windows 上这个坏库删不掉、换不了
-        db.close()
-        raise
-    return db
+
+    return db_util.connect(path, timeout=WAIT if wait is None else wait, setup=setup)
 
 
 def title_key(title: str) -> str:
@@ -55,7 +54,7 @@ def categories(path: Path, days: list[dict]) -> dict[str, str]:
     titles = {title_key(r[2]) for d in days for r in d["rows"] if r[3] != "class" and isinstance(r[2], str)}
     try:
         if titles and path.exists():
-            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=QUICK)) as db:
+            with closing(db_util.read_only(path.absolute(), timeout=QUICK)) as db:
                 return {t: c for t in titles if (c := category(db, t))}
     except (sqlite3.Error, OSError, ValueError):
         pass
@@ -99,7 +98,7 @@ def read(path: Path, day: str) -> dict | None:
     if not path.exists():
         return None
     try:
-        with closing(sqlite3.connect(path, timeout=1)) as db:
+        with closing(db_util.connect(path, timeout=1)) as db:
             entry = take(db, day)
     except (sqlite3.Error, OSError, ValueError) as e:
         if "no such table" not in str(e):  # 刚建好、还没存过东西的库：就是没有

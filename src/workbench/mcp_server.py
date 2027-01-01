@@ -10,6 +10,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
+from workbench import db_util
 from workbench import bus, dayflow, french, gcal, kept, log, memory, schedule, schedule_edit, vault_log
 from workbench.config import load_config
 from workbench.gym import body, plan, store
@@ -45,7 +46,7 @@ mcp = _Server("workbench")
 
 def _db():
     # 只读打开：写库的只有网页服务，两个进程不抢
-    return closing(sqlite3.connect(Path(load_config().db_path).resolve().as_uri() + "?mode=ro", uri=True))
+    return closing(db_util.read_only(Path(load_config().db_path).resolve()))
 
 
 @mcp.tool()
@@ -229,7 +230,7 @@ def check_review_item(course: str, item: str, done: bool = True) -> dict:
 @mcp.tool()
 def open_questions(course: str | None = None) -> dict:
     """还没弄懂的问题（id、course、title 问题、note、at 记下的时间）。course 只看这一门。"""
-    with closing(log.connect(log.path_for(load_config()))) as db:
+    with log.open_db(load_config()) as db:
         return {"questions": log.open_questions(db, course)}
 
 
@@ -237,7 +238,7 @@ def open_questions(course: str | None = None) -> dict:
 def resolve_question(id: int) -> dict:
     """把一个没弄懂的问题标成已解决（id 见 open_questions）。用户说这个问题弄懂了时调用。"""
     cfg = load_config()
-    with closing(log.connect(log.path_for(cfg))) as db:
+    with log.open_db(cfg) as db:
         if not log.resolve(db, id):
             return {"error": "没有这条问题，或者它不是问题"}
         vault_log.resolve(cfg, id, log.course_of(db, id) or "")  # 笔记副本打勾，失败不影响
@@ -255,7 +256,7 @@ def log_done(title: str, day: str | None = None, start: str | None = None, cours
     title 写做了什么；对应日程里的某一行时，title 照抄那一行的文字、start 写它的开始时间 HH:MM，主页上那一格就会显示已完成。
     day 是 YYYY-MM-DD，默认今天；course 是课程文件夹名（可选）；note 一两句补充（可选）。同一件重复记只算一次。"""
     try:
-        with closing(log.connect(log.path_for(load_config()))) as db:
+        with log.open_db(load_config()) as db:
             return {"id": log.add(db, "done", title, _day(day), start=start, course=course, note=note, source="claude")}
     except (ValueError, sqlite3.Error) as e:
         return {"error": str(e)}
@@ -291,7 +292,7 @@ def log_question(course: str, question: str, note: str | None = None) -> dict:
     course 是课程文件夹名；question 用一句话写清问题；note 写目前卡在哪、相关课件页码（可选）。"""
     cfg = load_config()
     try:
-        with closing(log.connect(log.path_for(cfg))) as db:
+        with log.open_db(cfg) as db:
             qid = log.add(db, "question", question, date.today(), course=course, note=note, source="claude")
         vault_log.question(cfg, qid, course, question, note, date.today())  # 抄进那门课的「没懂的问题」，失败不影响
         return {"id": qid}
@@ -309,7 +310,7 @@ def record_change(cfg, day: str, pairs: list, note: str, reason: str | None, sou
     schedule.keep(cfg)
     first = next((r for pair in pairs for r in pair if r), None)
     try:
-        with closing(log.connect(log.path_for(cfg))) as db:
+        with log.open_db(cfg) as db:
             log.add(db, "change", note, date.fromisoformat(day), start=first[0] if first else None,
                     note=(reason or "").strip() or None, source=source)
     except (ValueError, sqlite3.Error):
@@ -401,7 +402,7 @@ def recent_changes(days: int = 28) -> dict:
     """最近 days 天日程被改的记录（title 是改了什么，note 是用户说的原因，source 是对话框 chat / 页面 web）。
     想知道用户平时怎么调整、有什么习惯时看它。"""
     end = date.today()
-    with closing(log.connect(log.path_for(load_config()))) as db:
+    with log.open_db(load_config()) as db:
         return {"changes": log.changes(db, end - timedelta(days=max(days, 1) - 1), end)}
 
 
@@ -424,7 +425,7 @@ def undo_remember() -> dict:
 def recent_log(days: int = 7) -> dict:
     """最近 days 天的完成记录和问题（kind = done / question，resolved=1 表示问题已解决），按日期排。"""
     end = date.today()
-    with closing(log.connect(log.path_for(load_config()))) as db:
+    with log.open_db(load_config()) as db:
         return {"entries": log.between(db, end - timedelta(days=max(days, 1) - 1), end)}
 
 

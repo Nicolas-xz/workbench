@@ -16,6 +16,7 @@ from pathlib import Path
 
 import anthropic
 
+from workbench import db_util
 from workbench import config, testmode
 from workbench.gym import body, plan as P, store
 from workbench.gym.rules import MUSCLE_ZH, REGIONS, load_exercises, load_split
@@ -619,8 +620,7 @@ def tired_reply(db) -> None:
 
 def reset(db, today: date, back: int = 0) -> dict:
     """回到原计划；back = 撤销第几次（上次返回的 undo）。记忆和疼不动。"""
-    with db:
-        db.execute("BEGIN IMMEDIATE")  # 拿编号和写进去之间，别的设备插不进来
+    with db_util.immediate(db):
         n, no = store.undo_coach(db, today, back)
         if n and back:  # 只删那一次的提示
             db.execute("DELETE FROM coach_msgs WHERE id = (SELECT MAX(id) FROM coach_msgs WHERE who = 'note' AND " + _card("undo") + " = ?)", (no,))
@@ -631,30 +631,28 @@ def reset(db, today: date, back: int = 0) -> dict:
 
 def reset_today(cfg, db, today: date, kind: str) -> dict:
     """只退今天的 kind，撤销也走 reset。选了 kind 看到的不是今天这一节（已经练完、正在练别的）：没有可退的，一条不动。"""
-    t, n = today.isoformat(), 0
-    with db:
-        db.execute("BEGIN IMMEDIATE")  # 看的和改的是同一份
-        no = store.next_undo(db)  # 没有可退的也给真编号：页面把 0 传回来会变成整体退
-        p = P.next_session(cfg, db, today, kind)
-        if (p["day"], p["kind"]) == (t, kind):
-            own = P.next_session(cfg, db, today, preview=True)
-            n = store.undo_today(db, today, kind, own["kind"] if own["day"] == t else None, no)
-        if n:
-            _log(db, "note", RESET_TODAY, {"undo": no, "kind": kind})
-    return _was_reset(db, today, n, no)
+    return _reset_day(cfg, db, today, today, kind, later=False)
 
 
 def reset_later(cfg, db, today: date, day: date, kind: str) -> dict:
     """只退后面几天：教练让歇的那天（day 的 kind）留着。看到的已经不是那一节了：一条不动。撤销也走 reset。"""
+    return _reset_day(cfg, db, today, day, kind, later=True)
+
+
+def _reset_day(cfg, db, today, day, kind, *, later):
     n = 0
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        no = store.next_undo(db)
-        p = P.next_session(cfg, db, today, kind if day == today else None)  # 带着 kind 去看，看到的总是今天
-        if (p["day"], p["kind"]) == (day.isoformat(), kind):
-            n = store.undo_later(db, today, day, kind, no)
+    with db_util.immediate(db):
+        no = store.next_undo(db)  # 没有可退的也给真编号：页面把 0 传回来会变成整体退
+        plan = P.next_session(cfg, db, today, kind if day == today else None)
+        if (plan["day"], plan["kind"]) == (day.isoformat(), kind):
+            if later:
+                n = store.undo_later(db, today, day, kind, no)
+            else:
+                own = P.next_session(cfg, db, today, preview=True)
+                current = own["kind"] if own["day"] == today.isoformat() else None
+                n = store.undo_today(db, today, kind, current, no)
         if n:
-            _log(db, "note", RESET_LATER, {"undo": no, "kind": kind})
+            _log(db, "note", RESET_LATER if later else RESET_TODAY, {"undo": no, "kind": kind})
     return _was_reset(db, today, n, no)
 
 
@@ -680,8 +678,7 @@ PLACES = [r for r in REGIONS if r != "other"]  # 页面上能点的部位，关�
 
 def hurts(db, today: date, region: str, ago: float = 0) -> bool:
     """点了哪里疼：马上停那块。重复点只记一次。ago：几秒前点的；点了以后已经标过好了就不记，返回 False。"""
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with db_util.immediate(db):
         if store.healed_since(db, region, time.time() - ago):
             return False
         _add_pain(db, today, region)
@@ -689,8 +686,7 @@ def hurts(db, today: date, region: str, ago: float = 0) -> bool:
 
 
 def healed(db, today: date, region: str) -> None:
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with db_util.immediate(db):
         _heal(db, today, region)
 
 

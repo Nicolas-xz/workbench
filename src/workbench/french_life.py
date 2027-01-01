@@ -275,11 +275,19 @@ CHAT_SYS = """你扮演一个真实的法国年轻人，在和一位母语是中
    - pron_tip：挑他刚说或改法里最值得留意的 1 个发音/连诵点（带 IPA 音标，如 "vas-y /va.zi/ 要连诵"）；没有明显难点返回 ""。
 7. 如果给了【他这几天在练的表达】：顺着聊的时候，自然地制造能让他用上这些表达的话头（问到相关的事、给出相关的情境）。绝不提示、不点名、不让他「试试用某句」，他用不用都照常聊。"""
 
-CHAT_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["reply_fr", "reply_zh", "hint_reply_fr", "hint_reply_zh", "fix_fr", "fix_why", "pron_tip"],
-    "properties": {k: {"type": "string"} for k in ("reply_fr", "reply_zh", "hint_reply_fr", "hint_reply_zh", "fix_fr", "fix_why", "pron_tip")},
-}
+def _object(*strings, **fields):
+    properties = {key: {"type": "string"} for key in strings}
+    properties.update(fields)
+    return {"type": "object", "additionalProperties": False, "required": list(properties), "properties": properties}
+
+
+def _array(items):
+    return {"type": "array", "items": items}
+
+
+_FAUTES = _array(_object("faux", "correct", "pourquoi", "regle"))
+_PAIRS = _array(_object("fr", "zh"))
+CHAT_SCHEMA = _object("reply_fr", "reply_zh", "hint_reply_fr", "hint_reply_zh", "fix_fr", "fix_why", "pron_tip")
 
 RECAP_SYS = """你是法语口语教练。学生刚用口语法语完成了一段真实生活场景的多轮对聊（通过浏览器听写，可能有标点缺失或个别同音误识别，同音误识别不算错）。
 
@@ -288,29 +296,7 @@ RECAP_SYS = """你是法语口语教练。学生刚用口语法语完成了一�
 - fautes：只挑本次对话里**最值得改的 1–3 个真实语法/搭配问题**（千万别超过 3 条！优先挑最影响自然度的）。每条给 faux（他说错的那几个词）、correct（自然改法）、pourquoi（一句简短中文原因）、regle（优先从规则表挑 slug，没有就自拟小写连字符 slug）。如果几乎没错，可返回空数组。
 - chunks：挑 **3 句法国年轻人在刚才这个场景里最高频、最地道、明天就能直接甩出来用的口语句块**（fr、zh、when 一句中文说明什么时候用）。"""
 
-RECAP_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["bravo", "fautes", "chunks"],
-    "properties": {
-        "bravo": {"type": "string"},
-        "fautes": {
-            "type": "array",
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "required": ["faux", "correct", "pourquoi", "regle"],
-                "properties": {k: {"type": "string"} for k in ("faux", "correct", "pourquoi", "regle")},
-            },
-        },
-        "chunks": {
-            "type": "array",
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "required": ["fr", "zh", "when"],
-                "properties": {k: {"type": "string"} for k in ("fr", "zh", "when")},
-            },
-        },
-    },
-}
+RECAP_SCHEMA = _object("bravo", fautes=_FAUTES, chunks=_array(_object("fr", "zh", "when")))
 
 ISLAND_SYS = """你是法语口语伙伴兼教练。学生刚用口语法语讲了一件他今天真实发生的生活小事（个人「语岛」练习，通过浏览器语音听写，明显同音听写错不算他的错）。
 
@@ -320,32 +306,7 @@ ISLAND_SYS = """你是法语口语伙伴兼教练。学生刚用口语法语讲�
 - fautes：最多 3 条最关键的真实语法/搭配改法（faux, correct, pourquoi, regle）。
 - chunks：2–3 个这段故事里最值得记住的口语句块（fr, zh）。"""
 
-ISLAND_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["react_fr", "react_zh", "story_fr", "story_zh", "fautes", "chunks"],
-    "properties": {
-        "react_fr": {"type": "string"},
-        "react_zh": {"type": "string"},
-        "story_fr": {"type": "string"},
-        "story_zh": {"type": "string"},
-        "fautes": {
-            "type": "array",
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "required": ["faux", "correct", "pourquoi", "regle"],
-                "properties": {k: {"type": "string"} for k in ("faux", "correct", "pourquoi", "regle")},
-            },
-        },
-        "chunks": {
-            "type": "array",
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "required": ["fr", "zh"],
-                "properties": {"fr": {"type": "string"}, "zh": {"type": "string"}},
-            },
-        },
-    },
-}
+ISLAND_SCHEMA = _object("react_fr", "react_zh", "story_fr", "story_zh", fautes=_FAUTES, chunks=_PAIRS)
 
 REACTION_COACH_SYS = """你是实战法语口语与语音教练。学生正在做「5 秒听觉接话」：法国人刚问了他一句话，他立刻开口用浏览器听写（ASR）回了一句法语。
 
@@ -362,37 +323,10 @@ REACTION_COACH_SYS = """你是实战法语口语与语音教练。学生正在�
    - zh：地道中文意思
    - fr：法国人最自然的口语原句"""
 
-REACTION_COACH_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["verdict", "pronunciation", "fautes", "native_examples"],
-    "properties": {
-        "verdict": {"type": "string"},
-        "pronunciation": {
-            "type": "array",
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "required": ["word", "ipa", "issue", "tip"],
-                "properties": {k: {"type": "string"} for k in ("word", "ipa", "issue", "tip")},
-            },
-        },
-        "fautes": {
-            "type": "array",
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "required": ["faux", "correct", "pourquoi", "regle"],
-                "properties": {k: {"type": "string"} for k in ("faux", "correct", "pourquoi", "regle")},
-            },
-        },
-        "native_examples": {
-            "type": "array",
-            "items": {
-                "type": "object", "additionalProperties": False,
-                "required": ["style", "zh", "fr"],
-                "properties": {k: {"type": "string"} for k in ("style", "zh", "fr")},
-            },
-        },
-    },
-}
+REACTION_COACH_SCHEMA = _object(
+    "verdict", pronunciation=_array(_object("word", "ipa", "issue", "tip")),
+    fautes=_FAUTES, native_examples=_array(_object("style", "zh", "fr")),
+)
 
 
 NEW_PACKS = {"gym": "健身房", "campus": "同学日常（学校里和法国同学）", "daily": "生活随聊（超市、修车、邻居、朋友聚会等）", "custom": "自由生活（任何法国年轻人日常场景）"}
@@ -407,11 +341,7 @@ NEW_SCENARIO_SYS = """你为一位母语是中文、法语中级的学习者设�
 - chunks：4 句这个场景里最实用的法语口语救命句块（短句，学生卡壳时能直接用）。
 不要写真实姓名、具体学校或城市名、任何个人隐私。"""
 
-NEW_SCENARIO_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": [*SC_KEYS, "chunks"],
-    "properties": {**{k: {"type": "string"} for k in SC_KEYS}, "chunks": {"type": "array", "items": {"type": "string"}}},
-}
+NEW_SCENARIO_SCHEMA = _object(*SC_KEYS, chunks=_array({"type": "string"}))
 
 RECENT_CUSTOM = 12
 
@@ -427,14 +357,11 @@ DAILY_SYS = """你给一位母语是中文、法语中级的学习者出「5 秒
 fresh：给 gym（健身房）、campus（学校里和法国同学）、daily（超市、邻居、朋友、办事）每个包各出 2 道，pack 写包名。要新鲜、具体，别和避重列表里的像。
 mine：给你的每一句「学生自己的句子」各出 1 道，card 写那句的编号。设计法国人的那句话，让学生最自然的回答正好要用上这句表达（或这条改法）；replies 的第 1 个就是用上它的那句。
 不要写真实姓名、具体学校或城市名、任何个人隐私。"""
-_QA = {"ctx": {"type": "string"}, "prompt_fr": {"type": "string"}, "prompt_zh": {"type": "string"},
-       **{k: {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["fr", "zh"],
-                                          "properties": {"fr": {"type": "string"}, "zh": {"type": "string"}}}} for k in ("replies", "chunks")}}
-DAILY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["fresh", "mine"], "properties": {
-    "fresh": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["pack", *_QA],
-                                          "properties": {"pack": {"type": "string", "enum": [p["id"] for p in PACKS]}, **_QA}}},
-    "mine": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["card", *_QA],
-                                         "properties": {"card": {"type": "integer"}, **_QA}}}}}
+_QA = _object("ctx", "prompt_fr", "prompt_zh", replies=_PAIRS, chunks=_PAIRS)["properties"]
+DAILY_SCHEMA = _object(
+    fresh=_array(_object(pack={"type": "string", "enum": [p["id"] for p in PACKS]}, **_QA)),
+    mine=_array(_object(card={"type": "integer"}, **_QA)),
+)
 _gen_lock, _gen_tried = threading.Lock(), {}
 
 
@@ -469,6 +396,41 @@ def _clean_qa(x: dict) -> dict | None:
     return out if out["ctx"] and out["prompt_fr"] and out["replies"] else None
 
 
+def _ask(system, schema, lines, client, *, about=None, max_tokens=2000):
+    """只有生成场景、每日题、对聊需要个人背景。失败时调用方直接返回，不落盘。"""
+    if about is not None:
+        system += chat.about(about)
+    out, why = chat.structured(system, "\n".join(lines), schema, "AI 伙伴", client=client, max_tokens=max_tokens)
+    if why:
+        return None, {"ok": False, "why": why}
+    if "fautes" in schema["properties"]:
+        out["fautes"] = (out.get("fautes") or [])[:3]
+    return out, None
+
+
+def _spoken(text):
+    clean = " ".join(text.split())
+    if not clean:
+        raise ValueError("没听到内容")
+    return clean
+
+
+def _rules(cfg):
+    rules = french.rule_names(cfg)
+    return ["【规则表 slug】" + "、".join(rules)] if rules else []
+
+
+def _history(history, friend, student):
+    for message in history:
+        who = friend if message.get("role") == "ai" else student
+        yield f"- {who}：{message.get('text', '')}"
+
+
+def _done(cfg, today, title, note):
+    with log.open_db(cfg) as db:
+        log.add(db, "done", title, today, note=note)
+
+
 def generate_daily(cfg, today: date, client=None) -> list[dict]:
     """调一次 AI 出今天的题，存进 daily_reactions；已经有了就直接返回。失败返回 []，页面照用内置的题。"""
     t = today.isoformat()
@@ -483,7 +445,7 @@ def generate_daily(cfg, today: date, client=None) -> list[dict]:
         lines.append("【学生自己的句子】")
         lines += [f"{i}. 表达：「{c['front']}」→ {c['back']}" if c["kind"] != "f" else f"{i}. 他说错过：{c['front']} → 改成 {c['back']}"
                   for i, c in enumerate(cards)]
-    out, _ = chat.structured(DAILY_SYS + chat.about(cfg), "\n".join(lines), DAILY_SCHEMA, "AI 伙伴", client=client, max_tokens=6000)
+    out, _ = _ask(DAILY_SYS, DAILY_SCHEMA, lines, client, about=cfg, max_tokens=6000)
     if out is None:
         return []
     items, n = [], 0
@@ -621,22 +583,17 @@ def reaction_coach(cfg, today: date, reaction_id: str, said: str, client=None) -
     item = _find_reaction(cfg, reaction_id)
     if not item:
         raise KeyError(reaction_id)
-    clean = " ".join(said.split())
-    if not clean:
-        raise ValueError("没听到内容")
-    rules = french.rule_names(cfg)
+    clean = _spoken(said)
     lines = [
         f"【场景】{item['ctx']}",
         f"【法国人问的话】{item['prompt_fr']}（{item['prompt_zh']}）",
         f"【学生脱口回答的听写】{clean}",
+        *_rules(cfg),
     ]
-    if rules:
-        lines.append("【规则表 slug】" + "、".join(rules))
-    out, err = chat.structured(REACTION_COACH_SYS, "\n".join(lines), REACTION_COACH_SCHEMA, "AI 伙伴", client=client)
-    if err:
-        return {"ok": False, "why": err}
+    out, error = _ask(REACTION_COACH_SYS, REACTION_COACH_SCHEMA, lines, client)
+    if error:
+        return error
     out["pronunciation"] = (out.get("pronunciation") or [])[:3]
-    out["fautes"] = (out.get("fautes") or [])[:3]
     out["native_examples"] = (out.get("native_examples") or [])[:2]
     nat = " / ".join(e["fr"] for e in out["native_examples"]) or clean
     logged = french_coach._log_fautes(cfg, clean, {"naturel": nat, "fautes": out["fautes"]})
@@ -647,9 +604,7 @@ def chat_turn(cfg, today: date, scenario_id: str, history: list[dict], user_text
     sc = _find_scenario(cfg, scenario_id)
     if not sc:
         raise KeyError(scenario_id)
-    text = " ".join(user_text.split())
-    if not text:
-        raise ValueError("没听到内容")
+    text = _spoken(user_text)
     lines = [
         f"【你的角色】{sc['partner']}",
         f"【场景】{sc['title_fr']}（{sc['title_zh']}）",
@@ -658,13 +613,11 @@ def chat_turn(cfg, today: date, scenario_id: str, history: list[dict], user_text
     if pr := _practicing(cfg, today):
         lines += ["【他这几天在练的表达】", *(f"- {c['back']}（{c['front']}）" for c in pr)]
     lines.append("【此前对话】")
-    for m in history[-16:]:
-        who = "你（法国朋友）" if m.get("role") == "ai" else "对方（学生）"
-        lines.append(f"- {who}：{m.get('text', '')}")
+    lines.extend(_history(history[-16:], "你（法国朋友）", "对方（学生）"))
     lines.append(f"【对方刚说的话】{text}")
-    out, err = chat.structured(CHAT_SYS + chat.about(cfg), "\n".join(lines), CHAT_SCHEMA, "AI 伙伴", client=client)
-    if err:
-        return {"ok": False, "why": err}
+    out, error = _ask(CHAT_SYS, CHAT_SCHEMA, lines, client, about=cfg)
+    if error:
+        return error
     words = len(text.split())
     _log_life(cfg, today, "chat", scenario_id, words)
     return {"ok": True, "words": words, **out}
@@ -677,18 +630,11 @@ def chat_recap(cfg, today: date, scenario_id: str, history: list[dict], client=N
     user_utts = [m.get("text", "").strip() for m in history if m.get("role") == "user" and m.get("text", "").strip()]
     if not user_utts:
         raise ValueError("还没开始聊，至少说一句再复盘")
-    rules = french.rule_names(cfg)
-    lines = [f"【场景】{sc['title_fr']}（{sc['title_zh']}）"]
-    if rules:
-        lines.append("【规则表 slug】" + "、".join(rules))
-    lines.append("【完整对话】")
-    for m in history[-24:]:
-        who = "法国朋友" if m.get("role") == "ai" else "学生"
-        lines.append(f"- {who}：{m.get('text', '')}")
-    out, err = chat.structured(RECAP_SYS, "\n".join(lines), RECAP_SCHEMA, "AI 伙伴", client=client)
-    if err:
-        return {"ok": False, "why": err}
-    out["fautes"] = (out.get("fautes") or [])[:3]
+    lines = [f"【场景】{sc['title_fr']}（{sc['title_zh']}）", *_rules(cfg), "【完整对话】"]
+    lines.extend(_history(history[-24:], "法国朋友", "学生"))
+    out, error = _ask(RECAP_SYS, RECAP_SCHEMA, lines, client)
+    if error:
+        return error
     # 在练的表达这次聊天里用上了：算复习过一次（没用上不扣分）
     hit = [c for c in _practicing(cfg, today) if any(french_daily.used(u, c["back"]) for u in user_utts)]
     for c in hit:
@@ -696,8 +642,7 @@ def chat_recap(cfg, today: date, scenario_id: str, history: list[dict], client=N
     out["used"] = [{"fr": c["back"], "zh": c["front"]} for c in hit]
     joined = " ".join(user_utts)
     logged = french_coach._log_fautes(cfg, joined, {"naturel": " / ".join(c["fr"] for c in out.get("chunks") or []), "fautes": out["fautes"]})
-    with closing(log.connect(log.path_for(cfg))) as db:
-        log.add(db, "done", CHAT_TITLE, today, note=f"{sc['title_zh']} · {len(user_utts)} 轮对聊")
+    _done(cfg, today, CHAT_TITLE, f"{sc['title_zh']} · {len(user_utts)} 轮对聊")
     return {"ok": True, "logged": logged, **out}
 
 
@@ -713,9 +658,9 @@ def new_scenario(cfg, today: date, pack: str = "gym", topic: str = "", client=No
     else:
         prompt = (f"【场景类型】{NEW_PACKS[pack]}\n随机想一个新鲜、具体、接地气的法国年轻人日常对话场景（随机种子 {random.randint(1, 10**6)}）。\n"
                   "【避重列表：下面这些已经练过，别重复也别太像】\n" + "\n".join(f"- {t}" for t in seen))
-    out, err = chat.structured(NEW_SCENARIO_SYS + chat.about(cfg), prompt, NEW_SCENARIO_SCHEMA, "AI 伙伴", client=client, max_tokens=1500)
-    if err:
-        return {"ok": False, "why": err}
+    out, error = _ask(NEW_SCENARIO_SYS, NEW_SCENARIO_SCHEMA, [prompt], client, about=cfg, max_tokens=1500)
+    if error:
+        return error
     data = {k: str(out.get(k) or "").strip() for k in SC_KEYS}
     data["chunks"] = [c.strip() for c in out.get("chunks") or [] if isinstance(c, str) and c.strip()][:4]
     if not data["opener_fr"] or len(data["chunks"]) < 3:
@@ -731,21 +676,13 @@ def island_story(cfg, today: date, island_id: str, text: str, client=None) -> di
     isl = next((i for i in ISLANDS if i["id"] == island_id), None)
     if not isl:
         raise KeyError(island_id)
-    clean = " ".join(text.split())
-    if not clean:
-        raise ValueError("没听到内容")
-    rules = french.rule_names(cfg)
-    lines = [f"【语岛主题】{isl['fr']}（{isl['zh']}）"]
-    if rules:
-        lines.append("【规则表 slug】" + "、".join(rules))
-    lines.append(f"【学生讲的真实小事】{clean}")
-    out, err = chat.structured(ISLAND_SYS, "\n".join(lines), ISLAND_SCHEMA, "AI 伙伴", client=client)
-    if err:
-        return {"ok": False, "why": err}
-    out["fautes"] = (out.get("fautes") or [])[:3]
+    clean = _spoken(text)
+    lines = [f"【语岛主题】{isl['fr']}（{isl['zh']}）", *_rules(cfg), f"【学生讲的真实小事】{clean}"]
+    out, error = _ask(ISLAND_SYS, ISLAND_SCHEMA, lines, client)
+    if error:
+        return error
     words = len(clean.split())
     _log_life(cfg, today, "island", island_id, words)
     logged = french_coach._log_fautes(cfg, clean, {"naturel": out["story_fr"], "fautes": out["fautes"]})
-    with closing(log.connect(log.path_for(cfg))) as db:
-        log.add(db, "done", ISLAND_TITLE, today, note=f"{isl['zh']} · {words} 词")
+    _done(cfg, today, ISLAND_TITLE, f"{isl['zh']} · {words} 词")
     return {"ok": True, "words": words, "logged": logged, **out}

@@ -93,3 +93,12 @@ def read_json(path: Path, *, encoding="utf-8-sig", errors="strict"):
 def write_json(path: Path, data, indent=1, *, backup=False, sync=False, end=""):
     text = json.dumps(data, ensure_ascii=False, indent=indent) + end
     atomic_write_text(path, text.replace("\n", os.linesep), backup, sync=sync)
+
+
+def frontmatter(text: str):
+    """单行属性按原顺序返回，保留重名项。开头的 --- 没闭合时正文为 None。"""
+    if not text.startswith("---"):
+        return [], text
+    head, sep, body = text[3:].partition("---")
+    pairs = [line.split(":", 1) for line in head.splitlines() if ":" in line]
+    return [(key.strip(), value.strip()) for key, value in pairs], body if sep else None

@@ -6,10 +6,9 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from workbench.config import learning_dir
-
 from workbench import ai_graph, map_sync
-from workbench.config import load_config
+from workbench.config import learning_dir, load_config
+from workbench.io_util import frontmatter
 
 SECTIONS = {"讲给十岁的你": "kid", "流程图": "flow", "AI 替你做了什么": "ai_does", "AI 常在哪跑偏": "drifts", "你要做的判断": "judge", "过关题": "quiz"}
 OPT_SECTIONS = {"跟着做": "follow", "破冰预测": "predict", "费曼反诘": "feynman"}
@@ -59,17 +58,13 @@ def _bullets(text: str) -> list[str]:
 
 def _front(text: str) -> tuple[dict, str]:
     """开头 --- 之间的 key: value；只认单行，够课笔记用。"""
-    if not text.startswith("---"):
-        return {}, text
-    parts = text.split("---", 2)
-    if len(parts) < 3:
+    pairs, body = frontmatter(text)
+    if body is None:
         raise BadNote("开头的 --- 没有闭合")
-    _, head, body = parts
 
     def unquote(v: str) -> str:  # Obsidian 给带冒号的值加引号：title: "Agent: 循环"
-        v = v.strip()
         return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'" else v
-    return {k.strip(): unquote(v) for k, v in (ln.split(":", 1) for ln in head.strip().splitlines() if ":" in ln)}, body
+    return {key: unquote(value) for key, value in pairs}, body
 
 
 def _parse_note(lid: str, text: str) -> dict:
@@ -79,21 +74,16 @@ def _parse_note(lid: str, text: str) -> dict:
     parts = {}
     for chunk in re.split(r"^## ", body, flags=re.M)[1:]:
         title, _, rest = chunk.partition("\n")
-        t = title.strip()
-        if t in SECTIONS:
-            parts[SECTIONS[t]] = rest.strip()
-        elif t in OPT_SECTIONS:
-            parts[OPT_SECTIONS[t]] = rest.strip()
+        key = SECTIONS.get(title.strip()) or OPT_SECTIONS.get(title.strip())
+        if key:
+            parts[key] = rest.strip()
     missing = [k for k, v in SECTIONS.items() if not parts.get(v)]
     if missing:
         raise BadNote("笔记缺这几块：" + "、".join(missing))
     flow, quiz = _block(parts["flow"], "mermaid"), _block(parts["quiz"], "json")
     if not flow or not quiz:
         raise BadNote("流程图要放在 ```mermaid 里，过关题要放在 ```json 里")
-    try:
-        quiz = json.loads(quiz)
-    except ValueError as e:
-        raise BadNote(f"过关题的 JSON 读不出来：{e}") from e
+    quiz = _parse_json(quiz, "过关题")
     check_quiz(quiz, 4, "过关题")
     predict = _parse_predict(parts.get("predict"))
     feynman = _parse_feynman(parts.get("feynman"))
@@ -104,16 +94,19 @@ def _parse_note(lid: str, text: str) -> dict:
             "quiz": quiz, "follow": parts.get("follow") or None, "predict": predict, "feynman": feynman}
 
 
+def _parse_json(block, label):
+    if not block:
+        raise BadNote(f"{label}要放在 ```json 里")
+    try:
+        return json.loads(block)
+    except ValueError as e:
+        raise BadNote(f"{label}的 JSON 读不出来：{e}") from e
+
+
 def _parse_predict(raw: str | None) -> dict | None:
     if not raw:
         return None
-    blk = _block(raw, "json")
-    if not blk:
-        raise BadNote("破冰预测要放在 ```json 里")
-    try:
-        p = json.loads(blk)
-    except ValueError as e:
-        raise BadNote(f"破冰预测的 JSON 读不出来：{e}") from e
+    p = _parse_json(_block(raw, "json"), "破冰预测")
     check_quiz([p], 1, "破冰预测")
     return p
 
@@ -121,13 +114,7 @@ def _parse_predict(raw: str | None) -> dict | None:
 def _parse_feynman(raw: str | None) -> dict | None:
     if not raw:
         return None
-    blk = _block(raw, "json")
-    if not blk:
-        raise BadNote("费曼反诘要放在 ```json 里")
-    try:
-        f = json.loads(blk)
-    except ValueError as e:
-        raise BadNote(f"费曼反诘的 JSON 读不出来：{e}") from e
+    f = _parse_json(_block(raw, "json"), "费曼反诘")
     if not (isinstance(f, dict) and isinstance(f.get("q"), str) and f["q"].strip()
             and isinstance(f.get("rubric"), list) and 2 <= len(f["rubric"]) <= 5
             and all(isinstance(x, str) and x.strip() for x in f["rubric"])
@@ -336,40 +323,19 @@ FEYNMAN_EXPLAIN_SYSTEM = """你是一位擅长把复杂 AI 底层原理讲透的
   - example：一个具体、贴近工作台或真实 AI 工程的小例子。
 - try_prompt：1 句温和具体的复述引导，鼓励学生看懂后合上提示用自己的话讲一遍。"""
 
-_TEACH_ITEM = {
-    "type": "object", "additionalProperties": False,
-    "required": ["point", "gap", "logic", "example"],
-    "properties": {
-        "point": {"type": "string"},
-        "gap": {"type": "string"},
-        "logic": {"type": "string"},
-        "example": {"type": "string"},
-    },
-}
+def _schema(**fields):
+    return {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}
 
-FEYNMAN_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["passed", "hits", "misses", "critique", "teach", "followup", "polished_answer"],
-    "properties": {
-        "passed": {"type": "boolean"},
-        "hits": {"type": "array", "items": {"type": "string"}},
-        "misses": {"type": "array", "items": {"type": "string"}},
-        "critique": {"type": "string"},
-        "teach": {"type": "array", "items": _TEACH_ITEM},
-        "followup": {"type": "string"},
-        "polished_answer": {"type": "string"},
-    },
-}
 
-FEYNMAN_EXPLAIN_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["summary", "teach", "try_prompt"],
-    "properties": {
-        "summary": {"type": "string"},
-        "teach": {"type": "array", "items": _TEACH_ITEM},
-        "try_prompt": {"type": "string"},
-    },
-}
+_TEXT = {"type": "string"}
+_POINTS = {"type": "array", "items": _TEXT}
+_TEACH_ITEM = _schema(point=_TEXT, gap=_TEXT, logic=_TEXT, example=_TEXT)
+_TEACH = {"type": "array", "items": _TEACH_ITEM}
+FEYNMAN_SCHEMA = _schema(
+    passed={"type": "boolean"}, hits=_POINTS, misses=_POINTS,
+    critique=_TEXT, teach=_TEACH, followup=_TEXT, polished_answer=_TEXT,
+)
+FEYNMAN_EXPLAIN_SCHEMA = _schema(summary=_TEXT, teach=_TEACH, try_prompt=_TEXT)
 
 
 def _lesson_brief(l: dict) -> str:

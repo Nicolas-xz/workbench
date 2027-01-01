@@ -80,33 +80,34 @@ def _item(it, banned=frozenset(), taken=frozenset(), *, ex, demos, history, unav
         e = ex[e.alt]
         if e.id in unavailable:
             return None
-    if e.id in banned:  # 换同部位里还能做的；一个都没有就这次不练
-        e = next((a for a in sorted(ex.values(), key=lambda a: (a.id != e.alt, a.pattern != e.pattern))
-                  if a.primary == e.primary and a.id not in unavailable | banned | taken), None)
+    blocked = unavailable | banned
+    if e.id in banned:  # 计划内替换也要避开已经安排的动作
+        e = min(_alternatives(e, ex, blocked | taken), default=None,
+                key=lambda a: (a.id != e.alt, a.pattern != e.pattern))
     if e is None or e.primary in avoid:
         return None
     x = _build(e, it, demos, history, since, deload, today)
-    if not alternatives:
-        x["alts"] = []
-        return x
-    # 换动作（11-26 器械被占，11-29 找不到器材）：同主练部位的全部动作；练过的（有自己的重量）排最前，再是店里的备选、同类动作
-    pool = sorted((a for a in ex.values() if a.primary == e.primary and a.id != e.id and a.id not in unavailable | banned),
-                  key=lambda a: (not history(a.id, None), a.id != e.alt, a.pattern != e.pattern))
+    pool = _alternatives(e, ex, blocked) if alternatives else []
+    # 手动换动作时，练过的排在店里的备选和同类动作前面。
+    pool.sort(key=lambda a: (not history(a.id, None), a.id != e.alt, a.pattern != e.pattern))
     x["alts"] = [_build(a, it, demos, history, since, deload, today) for a in pool]
     return x
 
 
+def _alternatives(exercise, ex, blocked):
+    return [a for a in ex.values() if a.primary == exercise.primary and a.id != exercise.id and a.id not in blocked]
+
+
 def _build(e, it, demos, history, since, deload, today):
     sets = max(1, math.ceil(it["sets"] / 2)) if deload else it["sets"]  # 减量周组数减半
+    prev = history(e.id, today)  # 今天记的组不算「上次」
     if it.get("reps"):
         lo, hi = it["reps"]
-        ld = next_load(e, Prescription(e.id, sets, lo, hi, 0), history(e.id, today), since, deload)  # 今天记的组不算「上次」
+        ld = next_load(e, Prescription(e.id, sets, lo, hi, 0), prev, since, deload)
         weight, lo, hi, reason = ld.weight, ld.rep_low, ld.rep_high, ld.reason
     else:  # 「力竭」「做到还剩 2 次」这种没有次数区间的（都是自重动作）：沿用上次的附加重量
-        last = history(e.id, today)
-        weight, lo, hi, reason = (max(x.weight for x in last[0]) if last else 0.0), None, None, ""
+        weight, lo, hi, reason = (max(x.weight for x in prev[0]) if prev else 0.0), None, None, ""
     demo = demos.get(e.id, {})
-    prev = history(e.id, today)  # 上次每组做了多少（12-01 审核：Strong / Hevy 每组旁都有「上次」）
     return {"last": [[s.weight, s.reps] for s in prev[0]] if prev else [], "id": e.id, "zh": e.zh, "fr": e.fr, "equipment": e.equipment, "sets": sets, "rep_low": lo, "rep_high": hi,
             "target": it.get("target"), "note": "减量周：不做技巧" if deload and it.get("note") else it.get("note", ""),
             "weight": weight, "reason": reason, "step_kg": e.step_kg, "primary": e.primary, "secondary": e.secondary,
@@ -122,6 +123,16 @@ def _warmup(split: dict, pairs: list[dict]) -> list[dict]:
 
 def _items(pairs: list[dict]) -> list[dict]:
     return [x for p in pairs for x in (p["a"], p["b"]) if x]
+
+
+def _with_alts(pairs):
+    for item in _items(pairs):
+        yield item
+        yield from item["alts"]
+
+
+def _pair(items):
+    return {"a": items[0], "b": items[1] if len(items) > 1 else None}
 
 
 def _logged(rows) -> list[dict]:
@@ -286,11 +297,11 @@ def _workout(db, today, here, split, day, ex, make, edit, pains, banned, old_hat
                 if x["id"] in banned:  # 已经做过几组、后来才说疼：做过的留着，剩下的不做
                     x["sets"] = logged[x["id"]]
         if got:
-            pairs.append({"a": got[0], "b": got[1] if len(got) > 1 else None})
+            pairs.append(_pair(got))
     origin = None
     if edit or banned or "acute" in pains:  # 原计划：教练没插手时这一节的样子，算总组数上限和「改了什么」用
         got = [[x for it in g if (x := make(it, old_hated, ids))] for g in day["groups"]]
-        origin = {"pairs": [{"a": g[0], "b": g[1] if len(g) > 1 else None} for g in got if g]}
+        origin = {"pairs": [_pair(g) for g in got if g]}
     _trim_alts(pairs)
     out = {"minutes": 0, "day": here.isoformat(), "kind": f"d{day['n']}",
            "title": f"第 {day['n']} 天 · {day['name']}", "about": day.get("about", ""), "deload": deload,
@@ -305,9 +316,8 @@ def _workout(db, today, here, split, day, ex, make, edit, pains, banned, old_hat
                 x["sets"] = logged[x["id"]]
     vague = pains & {"unknown", "other"}
     if vague:
-        for x in _items(pairs):
-            for y in [x, *x["alts"]]:
-                _hold(y, db, today, "你说有地方疼：重量不加")
+        for item in _with_alts(pairs):
+            _hold(item, db, today, "你说有地方疼：重量不加")
     if "acute" in pains:
         if problems is not None and edit and edit["mode"] != "rest":
             problems.append("他说的像急性伤，还没说好，只能是 rest")
@@ -324,10 +334,9 @@ def _workout(db, today, here, split, day, ex, make, edit, pains, banned, old_hat
                         "edited": False, "cardio_min": None, "note": ""}
     if not out["pairs"] and "coach" in out:
         out["warmup"] = []
-    for x in _items(out["pairs"]):  # 训练页见到 stopped 就只显示做过的组，不能再加
-        for y in [x, *x["alts"]]:
-            if y["id"] in banned:
-                y["stopped"] = True
+    for item in _with_alts(out["pairs"]):
+        if item["id"] in banned:
+            item["stopped"] = True  # 训练页只显示做过的组，不能再加
     remeasure(out)
     if origin:
         remeasure(origin)
@@ -457,7 +466,7 @@ def _coached(out, edit, make, db, today, ex, source, unavailable, banned, logged
                 _set_load(x, it["load"], old["weight"] if old else x["weight"])
             got.append(x)
         if got:
-            pairs.append({"a": got[0], "b": got[1] if len(got) > 1 else None})
+            pairs.append(_pair(got))
     if edit["mode"] == "train" and not pairs and not skipped:
         bad.append("一个动作都没有；不练就用 rest 或 cardio")
     for eid in logged.keys() & before.keys() - seen:  # 做过的动作留在计划里，剩下的组不做
@@ -507,11 +516,9 @@ def _hold(y: dict, db, today: date, why: str) -> None:
 
 def drop_one_set(out: dict, db, today: date, why: str) -> None:
     """每项（连同替代动作）少一组，最少 1 组；重量不超过上次用的。"""
-    for p in out["pairs"]:
-        for x in (p["a"], p["b"]):
-            for y in ([x] + x["alts"]) if x else []:
-                y["sets"] = max(1, y["sets"] - 1)
-                _hold(y, db, today, why)
+    for item in _with_alts(out["pairs"]):
+        item["sets"] = max(1, item["sets"] - 1)
+        _hold(item, db, today, why)
     remeasure(out)
 
 

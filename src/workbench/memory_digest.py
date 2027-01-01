@@ -18,9 +18,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from workbench import db_util
 from workbench import log, schedule
 from workbench.config import load_config, tutor_path
-from workbench.io_util import read_json, write_json
+from workbench.io_util import frontmatter, read_json, write_json
 from workbench.gym.rules import load_exercises
 
 PER_MSG = 1500       # 旧版限长渲染器的参数，日摘要不再使用
@@ -186,58 +187,54 @@ def _indent(s: str) -> str:
     return s.replace("\n", "\n    ")
 
 
-def _cap_dialogue(s: str, n: int) -> str:
-    """含 `- 用户：` 的对话节超长时：先丢 `  AI：` 回复，再缩每条用户话（每条至少保住前 MIN_USER_MSG 字）。"""
-    lines = s.splitlines()
-    # 先拆分条目：每条是 ("other", text) | ("user", body_text) | ("ai", body_text)
-    entries: list[tuple[str, str]] = []
-    for ln in lines:
-        if ln.startswith("- 用户："):
-            entries.append(("user", ln[len("- 用户："):]))
-        elif ln.startswith("  AI："):
-            entries.append(("ai", ln[len("  AI："):]))
-        elif ln.startswith("    ") and entries and entries[-1][0] in ("user", "ai"):
-            kind, prev = entries[-1]
-            entries[-1] = (kind, prev + "\n" + ln[4:])
-        else:
-            entries.append(("other", ln))
+def _fit_text(build, upper: int, budget: int) -> tuple[int, str]:
+    """二分找能放下的最长用户消息。保底仍超长时，由调用方决定是否启用硬截断。"""
+    limit = MIN_USER_MSG
+    best = build(limit)
+    if len(best) < budget:
+        lo = limit + 1
+        while lo <= upper:
+            mid = (lo + upper) // 2
+            candidate = build(mid)
+            if len(candidate) <= budget:
+                limit, best = mid, candidate
+                lo = mid + 1
+            else:
+                upper = mid - 1
+    return limit, best
 
-    def _build(msg_limit: int | None, include_ai: bool, note: str) -> str:
+
+def _cap_dialogue(s: str, n: int) -> str:
+    """去掉回答和它的续行，仍超长再统一缩短用户消息。"""
+    entries = []
+    for line in s.splitlines():
+        if line.startswith("    ") and entries and entries[-1][0] != "other":
+            kind, text = entries[-1]
+            entries[-1] = kind, text + "\n" + line[4:]
+        elif line.startswith("- 用户："):
+            entries.append(("user", line.removeprefix("- 用户：")))
+        elif line.startswith("  AI："):
+            entries.append(("ai", ""))
+        else:
+            entries.append(("other", line))
+
+    def build(limit):
         out = []
         for kind, text in entries:
-            if kind == "ai":
-                if include_ai:
-                    out.append(f"  AI：{_indent(text)}")
-            elif kind == "user":
-                body = text if msg_limit is None else _cut(text, msg_limit)
-                out.append(f"- 用户：{_indent(body)}")
-            else:
+            if kind == "user":
+                out.append(_user_line(text, limit))
+            elif kind == "other":
                 out.append(text)
-        if note and not (out and out[-1].startswith("…（")):
-            out.append(note)
+        if not out or not out[-1].startswith("…（"):
+            out.append("…（这一节太长，已省略助理回复）" if limit is None else
+                       f"…（这一节太长，已省略助理回复并缩短主人消息，每条至少保前 {MIN_USER_MSG} 字）")
         return "\n".join(out)
 
-    no_ai_note = "…（这一节太长，已省略助理回复）"
-    no_ai = _build(None, False, no_ai_note)
-    if len(no_ai) <= n:
-        return no_ai
-
-    shrink_note = f"…（这一节太长，已省略助理回复并缩短主人消息，每条至少保前 {MIN_USER_MSG} 字）"
-    floor = _build(MIN_USER_MSG, False, shrink_note)
-    if len(floor) >= n:
-        return floor
-
-    lo, hi = MIN_USER_MSG, max((len(t) for k, t in entries if k == "user"), default=MIN_USER_MSG)
-    best = floor
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        cand = _build(mid, False, shrink_note)
-        if len(cand) <= n:
-            best = cand
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return best
+    text = build(None)
+    if len(text) <= n:
+        return text
+    upper = max((len(t) for k, t in entries if k == "user"), default=MIN_USER_MSG)
+    return _fit_text(build, upper, n)[1]
 
 
 def _cap(s: str, n: int, *, hard: bool = False) -> str:
@@ -634,7 +631,10 @@ def _session_turns(path: Path, day: date, mail: Sequence[tuple[float, str, bool]
 
 def _session(path: Path, day: date, mail: Sequence[tuple[float, str, bool]] = (), issues=None) -> tuple[str, list[list[str]]] | None:
     """（开始时间 HH:MM，[[用户的话, AI 最后一段回复], ...]）；定时任务的会话返回 None。"""
-    got = _session_turns(path, day, mail, issues)
+    return _session_data(_session_turns(path, day, mail, issues), issues)
+
+
+def _session_data(got, issues=None):
     if got is None:
         return None
     if issues is not None and issues.seen is not None:
@@ -646,13 +646,18 @@ def _projects(projects: Path, prefix: str) -> list[Path]:
     return sorted(d for d in projects.iterdir() if d.is_dir() and d.name.startswith(prefix)) if prefix and projects.is_dir() else []
 
 
+def _session_files(projects, prefix, day):
+    since = datetime(day.year, day.month, day.day).timestamp()
+    for proj in _projects(projects, prefix):
+        for path in sorted(proj.rglob("*.jsonl")):
+            if "subagents" not in path.relative_to(proj).parts and path.stat().st_mtime >= since:
+                yield proj.name, path
+
+
 def _sessions_found(projects: Path, prefix: str, day: date, label=lambda name: name,
                     mail: dict[str, list[tuple[float, str, bool]]] | None = None, issues=None) -> list[tuple[str, tuple[str, list[list[str]]] | None]]:
-    since = datetime(day.year, day.month, day.day).timestamp()
-    return [(label(proj.name), _session(p, day, (mail or {}).get(p.stem, ()), issues)) for proj in _projects(projects, prefix)
-            for p in sorted(proj.rglob("*.jsonl"))
-            # 当天之前就没再动过的文件，不可能有这一天的话
-            if "subagents" not in p.relative_to(proj).parts and p.stat().st_mtime >= since]
+    return [(label(name), _session(path, day, (mail or {}).get(path.stem, ()), issues))
+            for name, path in _session_files(projects, prefix, day)]
 
 
 def _sessions(projects: Path, prefix: str, day: date, budget: int, label=lambda name: name,
@@ -660,10 +665,14 @@ def _sessions(projects: Path, prefix: str, day: date, budget: int, label=lambda 
     return _render(_sessions_found(projects, prefix, day, label), budget, hard_budget=hard_budget)
 
 
+def _user_line(text, limit):
+    return "- 用户：" + _indent(text if limit is None else _cut(text, limit))
+
+
 def _format_block(name: str, start: str, turns: list[list[str]], msg_limit: int, include_reply: bool) -> str:
     out = [f"### {name} · {start}"]
     for user, rep in turns:
-        item = f"- 用户：{_indent(_cut(user, msg_limit))}"
+        item = _user_line(user, msg_limit)
         if include_reply and rep:
             item += f"\n  AI：{_indent(_cut(rep, PER_REPLY))}"
         out.append(item)
@@ -674,19 +683,12 @@ def _fit_session(name: str, start: str, turns: list[list[str]], session_cap: int
     """单会话独立预算：<= max(session_cap, 该会话 200 字保底)；只在超长的这个会话里丢回复。"""
     if len(_format_block(name, start, turns, PER_MSG, True)) <= session_cap:
         return PER_MSG, True
-    if len(_format_block(name, start, turns, PER_MSG, False)) <= session_cap:
+    def without_reply(limit):
+        return _format_block(name, start, turns, limit, False)
+
+    if len(without_reply(PER_MSG)) <= session_cap:
         return PER_MSG, False
-    if len(_format_block(name, start, turns, MIN_USER_MSG, False)) >= session_cap:
-        return MIN_USER_MSG, False
-    lo, hi, best = MIN_USER_MSG, PER_MSG, MIN_USER_MSG
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        if len(_format_block(name, start, turns, mid, False)) <= session_cap:
-            best = mid
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return best, False
+    return _fit_text(without_reply, PER_MSG, session_cap)[0], False
 
 
 def _omit_note(omitted: int, *, includes_dropped: bool = False) -> str:
@@ -699,116 +701,78 @@ def _dropped_bot_line(name: str, total_turns: int) -> str:
     return f"- {name}：{total_turns} 条主人消息，放不下（用 tools/learning_check.py 查）"
 
 
+def _assemble(blocks, footer, note=""):
+    parts = list(blocks)
+    if footer:
+        parts.append("\n".join(footer))
+    if note:
+        parts.append(note)
+    return "\n\n".join(parts)
+
+
 def _render_round_robin(sessions: list[tuple[str, str, list[list[str]]]], hard_budget: int,
                         footer: list[str], *, keep_dropped_names: bool = False) -> str:
     """超过硬上限时：各助理/会话之间轮流保住最新的若干条（每条前 MIN_USER_MSG 字，不带回复），其余准确计数省略。
     keep_dropped_names=True 时，一条都放不下的在役助理仍留一行名字与条数说明，不静默消失。"""
-    total_turns = sum(len(ts) for _, _, ts in sessions)
-    head_lens = [len(f"### {n} · {st}") for n, st, _ in sessions]
-    turn_lens = [[len(f"- 用户：{_indent(_cut(u, MIN_USER_MSG))}") for u, _ in ts] for _, _, ts in sessions]
-    dropped_lines = [_dropped_bot_line(n, len(ts)) for n, _, ts in sessions] if keep_dropped_names else []
-    dropped_lens = [len(ln) for ln in dropped_lines] if keep_dropped_names else [0] * len(sessions)
-    footer_list = list(footer)
-    footer_chars = sum(len(x) for x in footer_list)
-
-    def _build(counts: list[int]) -> str:
-        blocks = [
-            _format_block(n, st, ts[-c:], MIN_USER_MSG, False)
-            for (n, st, ts), c in zip(sessions, counts) if c > 0
-        ]
-        omitted = total_turns - sum(counts)
-        has_dropped = keep_dropped_names and any(c == 0 for c in counts)
-        tail = ([dropped_lines[i] for i, c in enumerate(counts) if c == 0] if keep_dropped_names else []) + footer_list
-        parts = list(blocks)
-        if tail:
-            parts.append("\n".join(tail))
-        if omitted > 0:
-            parts.append(_omit_note(omitted, includes_dropped=has_dropped))
-        return "\n\n".join(parts)
-
+    omitted = sum(len(turns) for _, _, turns in sessions)
+    dropped = [_dropped_bot_line(name, len(turns)) for name, _, turns in sessions] if keep_dropped_names else []
+    remaining = len(dropped)
     counts = [0] * len(sessions)
-    active = 0
-    blocks_len = 0
-    kept_total = 0
-    dropped_count = len(sessions) if keep_dropped_names else 0
-    dropped_chars = sum(dropped_lens) if keep_dropped_names else 0
-    max_turns = max((len(ts) for _, _, ts in sessions), default=0)
-
-    for _round in range(max_turns):
+    # 每个区块连同前面的两个换行计长，首块抵消。尾部各行只隔一个换行。
+    body_size = -2
+    tail_size = sum(len(line) + 1 for line in dropped + footer)
+    while True:
         added = False
-        for i, (_, _, ts) in enumerate(sessions):
-            c = counts[i]
-            if c >= len(ts):
+        for i, (name, start, turns) in enumerate(sessions):
+            kept = counts[i]
+            if kept >= len(turns):
                 continue
-            tlen = turn_lens[i][-(c + 1)]
-            new_active = active + (1 if c == 0 else 0)
-            delta = ((2 if active > 0 else 0) + head_lens[i] + 1 + tlen) if c == 0 else (1 + tlen)
-            new_blocks_len = blocks_len + delta
-            new_omitted = total_turns - (kept_total + 1)
-            new_dropped_count = dropped_count - (1 if (keep_dropped_names and c == 0) else 0)
-            new_dropped_chars = dropped_chars - (dropped_lens[i] if (keep_dropped_names and c == 0) else 0)
-            tail_items = new_dropped_count + len(footer_list)
-            tail_len = (new_dropped_chars + footer_chars + (tail_items - 1)) if tail_items > 0 else 0
-            est = 0
-            chunks = 0
-            if new_active > 0:
-                est += new_blocks_len
-                chunks += 1
-            if tail_len > 0:
-                est += tail_len
-                chunks += 1
-            if new_omitted > 0:
-                est += len(_omit_note(new_omitted, includes_dropped=new_dropped_count > 0))
-                chunks += 1
-            if chunks > 1:
-                est += 2 * (chunks - 1)
-            if est <= hard_budget:
-                counts[i] = c + 1
-                active = new_active
-                blocks_len = new_blocks_len
-                kept_total += 1
-                dropped_count = new_dropped_count
-                dropped_chars = new_dropped_chars
+            body = body_size + 1 + len(_user_line(turns[-kept - 1][0], MIN_USER_MSG))
+            tail, missing = tail_size, remaining
+            if not kept:
+                body += 2 + len(f"### {name} · {start}")
+                if dropped:
+                    tail -= len(dropped[i]) + 1
+                    missing -= 1
+            size = body + (tail + 1 if tail > 1 else 0)
+            if omitted > 1:
+                size += 2 + len(_omit_note(omitted - 1, includes_dropped=missing > 0))
+            if size <= hard_budget:
+                counts[i] += 1
+                omitted -= 1
+                body_size, tail_size, remaining = body, tail, missing
                 added = True
         if not added:
             break
 
-    res = _build(counts)
-    # 极少情况（如省略数字位数边界）兜底回退，确保严格 <= hard_budget
-    while len(res) > hard_budget and any(counts):
-        for i in range(len(counts) - 1, -1, -1):
-            if counts[i] > 0:
-                counts[i] -= 1
-                res = _build(counts)
+    def build():
+        blocks = (_format_block(name, start, turns[-count:], MIN_USER_MSG, False)
+                  for (name, start, turns), count in zip(sessions, counts) if count)
+        tail = [line for line, count in zip(dropped, counts) if not count]
+        note = _omit_note(omitted, includes_dropped=bool(tail)) if omitted else ""
+        return _assemble(blocks, tail + footer, note)
+
+    result = build()
+    # 空尾行等边界下按实际长度回退。
+    for i in reversed(range(len(counts))):
+        while len(result) > hard_budget and counts[i]:
+            counts[i] -= 1
+            omitted += 1
+            result = build()
+    if len(result) > hard_budget and dropped:
+        note = _omit_note(omitted, includes_dropped=True) if omitted else ""
+        rest = 0
+        for i in reversed(range(len(sessions))):
+            rest += len(sessions[i][2])
+            summary = f"- 另有 {len(sessions) - i} 个助理共 {rest} 条主人消息，放不下（用 tools/learning_check.py 查）"
+            result = _assemble([], dropped[:i] + [summary] + footer, note)
+            if len(result) <= hard_budget:
                 break
-    # 全部回退到 0 条后仍超（如上百个在役助理的名字行总长超限）：合并尾部放不下名字行，并保底按行截到 hard_budget 以内
-    if len(res) > hard_budget:
-        if keep_dropped_names and sessions:
-            omit = _omit_note(total_turns, includes_dropped=True) if total_turns > 0 else ""
-            best_res = None
-            for k in range(len(sessions) - 1, -1, -1):
-                rest_count = len(sessions) - k
-                rest_turns = sum(len(ts) for _, _, ts in sessions[k:])
-                summary_line = f"- 另有 {rest_count} 个助理共 {rest_turns} 条主人消息，放不下（用 tools/learning_check.py 查）"
-                tail = dropped_lines[:k] + [summary_line] + footer_list
-                parts = ["\n".join(tail)]
-                if omit:
-                    parts.append(omit)
-                cand = "\n\n".join(parts)
-                if len(cand) <= hard_budget:
-                    best_res = cand
-                    break
-            if best_res is not None:
-                return best_res
-            summary_line = f"- 另有 {len(sessions)} 个助理共 {total_turns} 条主人消息，放不下（用 tools/learning_check.py 查）"
-            tail = [summary_line] + footer_list
-            parts = ["\n".join(tail)]
-            if omit:
-                parts.append(omit)
-            res = "\n\n".join(parts)
-        if len(res) > hard_budget:
-            res = _cap(res, hard_budget, hard=True)
-    return res
+    return _cap(result, hard_budget, hard=True)
+
+
+def _empty_sessions(count):
+    return f"（有 {count} 个当天动过的会话文件，一句也没解析出来，可能格式变了）"
 
 
 def _render(found, budget: int, footer: list[str] | None = None, session_cap: int = PER_SESSION,
@@ -829,66 +793,37 @@ def _render(found, budget: int, footer: list[str] | None = None, session_cap: in
 
     tail_lines = list(footer or [])
     if not sessions:
-        if tail_lines:
-            res = "\n".join(tail_lines)
-        elif empty:  # 会话记录的格式是 Claude Code / Antigravity 内部的，变了的话别悄悄变成「（无）」
-            res = f"（有 {empty} 个当天动过的会话文件，一句也没解析出来，可能格式变了）"
-        else:
-            res = NONE
-        return _cap(res, hard_budget, hard=True) if hard_budget is not None and len(res) > hard_budget else res
+        res = "\n".join(tail_lines) if tail_lines else (_empty_sessions(empty) if empty else NONE)
+        return _cap(res, hard_budget, hard=True) if hard_budget is not None else res
 
-    def _assemble(plan: list[tuple[int, bool]], note: str = "") -> str:
-        blocks = [_format_block(n, st, ts, ml, rep) for (n, st, ts), (ml, rep) in zip(sessions, plan)]
-        parts = list(blocks)
-        if tail_lines:
-            parts.append("\n".join(tail_lines))
-        if note:
-            parts.append(note)
-        return "\n\n".join(parts)
+    limit = min(budget, hard_budget) if hard_budget is not None else budget
+    plan = [_fit_session(*session, session_cap) for session in sessions]
+    shrunk = any(width < PER_MSG for width, _ in plan)
+    note = ""
+    if shrunk:
+        note = f"…（单会话超预算：已省略超长会话回复并缩短主人消息，每条至少保前 {MIN_USER_MSG} 字）"
+    elif any(not reply for _, reply in plan):
+        note = "…（单会话超预算：已省略超长会话助理回复）"
+    text = _assemble((_format_block(*s, *p) for s, p in zip(sessions, plan)), tail_lines, note)
+    if len(text) <= limit:
+        return text
 
-    # 第 1 步：每个会话独立适配 max(session_cap, 自身 200 字保底)，小会话不连带丢回复
-    per_plan = [_fit_session(n, st, ts, session_cap) for n, st, ts in sessions]
-    any_dropped = any(not rep for _, rep in per_plan)
-    any_shrunk = any(ml < PER_MSG for ml, _ in per_plan)
-    per_note = ""
-    if any_shrunk:
-        per_note = f"…（单会话超预算：已省略超长会话回复并缩短主人消息，每条至少保前 {MIN_USER_MSG} 字）"
-    elif any_dropped:
-        per_note = "…（单会话超预算：已省略超长会话助理回复）"
-    per_text = _assemble(per_plan, per_note)
-    if len(per_text) <= budget and (hard_budget is None or len(per_text) <= hard_budget):
-        return per_text
+    def without_replies(width):
+        blocks = (_format_block(*session, min(width, cap), False)
+                  for session, (cap, _) in zip(sessions, plan))
+        note = "…（超预算：已省略助理回复）"
+        if shrunk or width < PER_MSG:
+            note = f"…（超预算：已省略助理回复并缩短主人消息，每条至少保前 {MIN_USER_MSG} 字）"
+        return _assemble(blocks, tail_lines, note)
 
-    # 第 2 步：整节超预算，先丢其余会话的助理回复
-    no_rep_plan = [(ml, False) for ml, _ in per_plan]
-    no_rep_note = (f"…（超预算：已省略助理回复并缩短主人消息，每条至少保前 {MIN_USER_MSG} 字）"
-                   if any_shrunk else "…（超预算：已省略助理回复）")
-    no_rep_text = _assemble(no_rep_plan, no_rep_note)
-    if len(no_rep_text) <= budget and (hard_budget is None or len(no_rep_text) <= hard_budget):
-        return no_rep_text
-
-    # 第 3 步：整节仍超预算，在各会话自身上限内统一缩短主人消息，每条至少保前 MIN_USER_MSG（200）字
-    floor_note = f"…（超预算：已省略助理回复并缩短主人消息，每条至少保前 {MIN_USER_MSG} 字）"
-    floor_plan = [(MIN_USER_MSG, False) for _ in sessions]
-    floor_text = _assemble(floor_plan, floor_note)
-    if hard_budget is not None and len(floor_text) > hard_budget:
+    text = without_replies(PER_MSG)
+    if len(text) <= limit:
+        return text
+    upper = max(width for width, _ in plan)
+    text = _fit_text(without_replies, upper, limit)[1]
+    if hard_budget is not None and len(text) > hard_budget:
         return _render_round_robin(sessions, hard_budget, tail_lines, keep_dropped_names=keep_dropped_names)
-
-    eff_limit = min(budget, hard_budget) if hard_budget is not None else budget
-    if len(floor_text) >= eff_limit:
-        return floor_text
-
-    lo, hi = MIN_USER_MSG, max(ml for ml, _ in per_plan)
-    best = floor_text
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        cand = _assemble([(min(ml, mid), False) for ml, _ in per_plan], floor_note)
-        if len(cand) <= eff_limit:
-            best = cand
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return best
+    return text
 
 
 def _agy_human(rec: dict) -> str:
@@ -1038,7 +973,7 @@ def _pb_nested_text(payload, outer_fn: int, inner_fn: int) -> str:
 
 
 def _connect_ro(db_path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    return db_util.read_only(db_path.resolve())
 
 
 def _agy_db_turns(path: Path, day: date, *, issues=None):
@@ -1356,13 +1291,12 @@ def collect_bot_turns(
     extra 只给摘要补收，不改变学习核对用的 entries。
     返回 ({bot_key: {"name": 显示名, "home": Path|None, "registered": bool, "turns": [(dt, user, reply), ...]}}, empty_files)。"""
     bots = load_bots(bots_dir) if bots_dir is not None else {}
-    entries: dict[str, dict] = {
-        k: {"name": name, "home": Path(bots_dir) / k, "registered": True, "turns": []}
-        for k, name in bots.items()
-    }
+    def entry(key, fallback):
+        return {"name": bots.get(key, fallback), "home": Path(bots_dir) / key if bots_dir else None,
+                "registered": key in bots, "turns": []}
+
+    entries = {key: entry(key, name) for key, name in bots.items()}
     empty = 0
-    bad_dbs = 0
-    since = datetime(day.year, day.month, day.day).timestamp()
     stats = {} if stats is None else stats
     read = _ReadIssues()
     stats |= {"extra": [], "extra_db": [], "other_rows": 0, "partial": 0, "undated_sessions": 0, "shortened": 0, "db_failed": False, "dropped": 0,
@@ -1404,7 +1338,7 @@ def collect_bot_turns(
                 stats["unsure"] |= {*(bots if bad[""] else ()), *bad, *missing} - {""}
                 stats["warning"] = "\n".join(warn)
                 for key, turns in typed.items():
-                    ent = entries.setdefault(key, {"name": key, "home": Path(bots_dir) / key, "registered": False, "turns": []})
+                    ent = entries.setdefault(key, entry(key, key))
                     ent["turns"] = sorted(turns, key=lambda t: t[0])
                 return entries, 0
             stats["error"] = True
@@ -1417,52 +1351,29 @@ def collect_bot_turns(
             )
             stats["warning"] = "\n".join([first, *warn])
 
-    # 1. Claude 助理会话
-    if projects and Path(projects).is_dir():
-        for proj in _projects(Path(projects), bots_prefix):
-            key = proj.name.removeprefix(bots_prefix)
-            for p in sorted(proj.rglob("*.jsonl")):
-                if "subagents" in p.relative_to(proj).parts or p.stat().st_mtime < since:
-                    continue
-                got = _session_turns(p, day, issues=read)
-                if got is None:
-                    continue
-                if not got:
-                    empty += 1
-                    continue
-                ent = entries.setdefault(
-                    key,
-                    {"name": bots.get(key, proj.name), "home": (Path(bots_dir) / key) if bots_dir else None,
-                     "registered": key in bots, "turns": []},
-                )
-                ent["turns"].extend(got)
+    def collect(key, fallback, turns):
+        nonlocal empty
+        if turns is _DB_ERROR:
+            stats["bad_dbs"] += 1
+        elif turns:
+            entries.setdefault(key, entry(key, fallback))["turns"].extend(turns)
+        elif turns is not None:
+            empty += 1
 
-    # 2. Antigravity 助理会话（由 agent-session-domain.db 的 launchDirectory 映射）
+    if projects:
+        for name, path in _session_files(Path(projects), bots_prefix, day):
+            collect(name.removeprefix(bots_prefix), name, _session_turns(path, day, issues=read))
     bmap = _agy_bot_map(agy, bots_dir) if bot_map is None else bot_map
     if bmap:
         for h, _cid, got in _iter_agy_convs(agy, day, include=bmap.__contains__, issues=read):
-            key = bmap.get(h)
-            if not key or got is None:
-                continue
-            if got is _DB_ERROR:
-                bad_dbs += 1
-                continue
-            if not got:
-                empty += 1
-                continue
-            ent = entries.setdefault(
-                key,
-                {"name": bots.get(key, key), "home": (Path(bots_dir) / key) if bots_dir else None,
-                 "registered": key in bots, "turns": []},
-            )
-            ent["turns"].extend(got)
+            if key := bmap.get(h):
+                collect(key, key, got)
 
     for ent in entries.values():
         ent["turns"].sort(key=lambda t: t[0])
     stats["other_rows"] = read.other_rows
     stats["partial"] += len(read.partial)
     stats["shortened"] = read.shortened
-    stats["bad_dbs"] = bad_dbs
     return entries, empty
 
 
@@ -1482,7 +1393,7 @@ def _bot_section_data(projects: Path, bots_prefix: str, day: date,
         if turns:
             if stats["extra"]:
                 _remember_times(seen, turns)
-            found.append((ent["name"], (f"{turns[0][0]:%H:%M}", [[u, r] for _, u, r in turns])))
+            found.append((ent["name"], _session_data(turns)))
         elif ent["registered"]:
             footer.append(f"- {ent['name']}：{'没读到主人消息（见开头的提示）' if stats['error'] or key in stats['unsure'] else '当天无主人消息'}")
     if stats["bad_dbs"] > 0:
@@ -1493,14 +1404,12 @@ def _bot_section_data(projects: Path, bots_prefix: str, day: date,
 def _render_bot_section(found: list, footer: list[str], empty: int, budget: int,
                         hard_budget: int | None = None) -> str:
     if not found and not footer and empty:
-        return f"（有 {empty} 个当天动过的会话文件，一句也没解析出来，可能格式变了）"
+        return _empty_sessions(empty)
     return _render(found, budget, footer=footer, hard_budget=hard_budget, keep_dropped_names=True)
 
 
 def _agy_section_data(root: Path | None, day: date,
                       exclude_hashes: set[str] | None = None, issues=None) -> tuple[list, list[str]]:
-    if not root or not Path(root).is_dir():
-        return [], []
     skip = exclude_hashes or set()  # 这一节没拿 Orca 库的 typedBy 核对，没有邮件头的助理邮件仍可能混进来
     found = []
     bad_dbs = 0
@@ -1509,12 +1418,7 @@ def _agy_section_data(root: Path | None, day: date,
             bad_dbs += 1
             found.append(("", ("", [])))
             continue
-        if got is None:
-            found.append(("Antigravity " + cid[:8], None))
-        else:
-            if issues is not None and issues.seen is not None:
-                _remember_times(issues.seen, got)
-            found.append(("Antigravity " + cid[:8], (f"{got[0][0]:%H:%M}" if got else "", [[u, r] for _, u, r in got])))
+        found.append(("Antigravity " + cid[:8], _session_data(got, issues)))
     footer = [f"…（读不了 {bad_dbs} 个会话库）"] if bad_dbs > 0 else []
     return found, footer
 
@@ -1539,17 +1443,21 @@ def _auto_memory(projects: Path, prefix: str, day: date) -> str:
     return "\n\n".join(out) or NONE
 
 
-def _log(cfg, day: date) -> str:
-    p = log.path_for(cfg)
-    if not p.exists():
-        return NONE
+def _log_rows(cfg, day: date, *, done_only=False):
+    path = log.path_for(cfg)
+    if not path.exists():
+        return []
+    query = "SELECT title, start FROM log WHERE kind='done' AND day=?" if done_only else "SELECT * FROM log WHERE day=?"
     try:
-        with closing(log.connect(p)) as db:
-            rows = db.execute("SELECT * FROM log WHERE day=? ORDER BY at", (day.isoformat(),)).fetchall()
+        with closing(log.connect(path)) as db:
+            return db.execute(query + " ORDER BY at", (day.isoformat(),)).fetchall()
     except sqlite3.Error:
-        return NONE
+        return []
+
+
+def _log(cfg, day: date) -> str:
     out = []
-    for r in rows:
+    for r in _log_rows(cfg, day):
         r = dict(r)
         line = f"- [{r['kind']}] {(r.get('start') or '').strip()} {r['title']}".replace("  ", " ")
         if r.get("note"):
@@ -1560,15 +1468,7 @@ def _log(cfg, day: date) -> str:
 
 def _done(cfg, day: date) -> list[tuple[str, str]]:
     """那天工作台打的勾（标题，开始时间），按记的先后。"""
-    p = log.path_for(cfg)
-    if not p.exists():
-        return []
-    try:
-        with closing(log.connect(p)) as db:
-            return [(r["title"], r["start"]) for r in
-                    db.execute("SELECT title, start FROM log WHERE kind='done' AND day=? ORDER BY at", (day.isoformat(),))]
-    except sqlite3.Error:
-        return []
+    return [(r["title"], r["start"]) for r in _log_rows(cfg, day, done_only=True)]
 
 
 def _plan_rows(cfg, day: date) -> list | None:
@@ -1602,7 +1502,7 @@ def _gym(cfg, day: date) -> str:
     if not Path(cfg.db_path).exists():
         return NONE
     try:
-        with closing(sqlite3.connect(cfg.db_path)) as db:
+        with closing(db_util.connect(cfg.db_path)) as db:
             rows = db.execute(
                 "SELECT s.id, s.kind, s.deload, t.exercise_id, t.weight, t.reps, t.pain FROM sessions s "
                 "JOIN sets t ON t.session_id = s.id WHERE s.day = ? ORDER BY s.id, t.exercise_id, t.set_no",
@@ -1696,11 +1596,8 @@ def week_props(daily: Path, any_day: date) -> dict:
             text = p.read_text(encoding="utf-8-sig")
         except OSError:
             continue
-        if not text.startswith("---"):
-            continue
-        for line in text.split("---", 2)[1].splitlines():
-            k, _, v = line.partition(":")
-            k, v = k.strip(), v.strip()
+        pairs, _ = frontmatter(text)
+        for k, v in pairs:
             if k in ("排了", "勾了") and v.isdigit():
                 out[k] += int(v)
             elif k in HABITS and v == "true":
@@ -1840,16 +1737,10 @@ def digest(cfg, day: date, projects: Path, prefix: str | None = None, learning_m
 
     # 补收仅用于摘要，不污染 learning_check 使用的助理名单和轮次。
     for (label, turns), from_db in zip(stats["extra"], stats["extra_db"]):
-        if from_db:
-            extra = _new_turns(turns, file_seen)
-            if extra:
-                _remember_times(db_seen, extra)
-        else:
-            extra = _new_turns(_new_turns(turns, db_seen), file_seen)
-            if extra:
-                _remember_times(file_seen, extra)
+        extra = _new_turns(turns if from_db else _new_turns(turns, db_seen), file_seen)
         if extra:
-            bot_found.append((label, (f"{extra[0][0]:%H:%M}", [[u, r] for _, u, r in extra])))
+            _remember_times(db_seen if from_db else file_seen, extra)
+            bot_found.append((label, _session_data(extra)))
 
     lines = {k: [] for k in SECTIONS}
     lines[CHAT] = [_Line(t, owner=True) for t in chat]
@@ -1882,7 +1773,7 @@ def digest(cfg, day: date, projects: Path, prefix: str | None = None, learning_m
         if key == BOT:
             damaged += stats["partial"] + int(stats["db_failed"])
         if empty[key]:
-            lines[key].append(_Line(f"（有 {empty[key]} 个当天动过的会话文件，一句也没解析出来，可能格式变了）"))
+            lines[key].append(_Line(_empty_sessions(empty[key])))
         if damaged:
             lines[key].append(_Line(f"（有 {damaged} 个来源未能完整读取，请核对）"))
         if damaged + empty[key]:

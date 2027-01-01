@@ -24,7 +24,7 @@ import struct
 import threading
 import time
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from itertools import islice
 from pathlib import Path
@@ -657,7 +657,8 @@ def attach(db, items: list[dict], media_dir: Path, *, day: str, get=None, deadli
                 raise
         return wrapped
 
-    def fetch_one(label, url, readme=False):
+    def fetch_one(label, url, kind):
+        readme = kind == "readme"
         if not url:
             return None
         if over():
@@ -681,39 +682,44 @@ def attach(db, items: list[dict], media_dir: Path, *, day: str, get=None, deadli
             note(label, url, e)
             return None
 
+    def pick(label, candidates):
+        # SOURCES 给出惰性候选序列；前一张成功就不再请求下一张。
+        for kind, url in candidates:
+            if media := fetch_one(label, url, kind):
+                return kind, media
+        return "none", None
+
     lock = threading.Lock()
-    avatars: dict[tuple, list] = {}  # 同一个作者头像这一轮只下一次：候选地址 -> [做完了, 结果]
+    avatars: dict[tuple, Future] = {}  # 同一作者只取一次，其余线程等它的结果
 
     def avatar_for(urls):
         with lock:
-            slot = avatars.get(urls)
-            mine = slot is None
+            mine = urls not in avatars
             if mine:
-                slot = avatars[urls] = [threading.Event(), None]
-        if mine:
-            try:
-                slot[1] = next((m for u in urls if (m := fetch_one("头像", u))), None)
-            finally:
-                slot[0].set()
-        slot[0].wait()
-        return slot[1]
+                avatars[urls] = Future()
+            pending = avatars[urls]
+        if not mine:
+            return pending.result()
+        avatar = None
+        try:
+            _, avatar = pick("头像", (("avatar", url) for url in urls))
+            return avatar
+        finally:
+            pending.set_result(avatar)
 
     def work(it):
-        avatar = kind = m = None
+        avatar = None
         try:
             avatar_urls, covers = SOURCES[it["source"]](it, guarded(it["id"]))
-            avatar = avatar_for(tuple(avatar_urls)) if avatar_urls and not refetch else None
-            for k, url in covers:
-                m = fetch_one(it["id"], url, k == "readme")
-                if m:
-                    kind = k
-                    break
+            if avatar_urls and not refetch:
+                avatar = avatar_for(tuple(avatar_urls))
+            kind, media = pick(it["id"], covers)
+            if media:
+                return it, avatar, kind, media
         except Exception as e:  # noqa: BLE001 -- 取图函数自己出错也只算这一条没封面
             unsure.add(it["id"])
             errors.append(f"{it['id']} 取图出错：{type(e).__name__}")
-        if not kind:
-            kind, m = ("avatar", avatar) if avatar else ("none", None)
-        return it, avatar, kind, m
+        return it, avatar, "avatar" if avatar else "none", avatar
 
     pool = ThreadPoolExecutor(max_workers=WORKERS)
     try:
@@ -722,22 +728,14 @@ def attach(db, items: list[dict], media_dir: Path, *, day: str, get=None, deadli
             good = bool(m) and kind != "avatar" and is_good_cover(m["w"], m["h"])
             rule = COVER_RULE if good or it["id"] not in unsure else None
             with db:
-                if refetch and not rule:  # 没看全（断网、限流、预算用完）：留着旧封面，下次补取再试
+                # 没看全就保留旧图；看全但没找到，只撤掉不再符合要求的 README 图。
+                if refetch and (not rule or (not m and it.get("cover_kind") != "readme")):
                     db.execute("UPDATE items SET cover_rule=? WHERE id=?", (rule, it["id"]))
                     continue
-                if refetch and not m:
-                    if it.get("cover_kind") == "readme":  # 新规则下一张都挑不出，撤掉旧的 README 图（如二维码）
-                        db.execute(
-                            "UPDATE items SET cover_file=NULL, cover_kind='none', cover_w=NULL, cover_h=NULL, media_at=?, cover_rule=? WHERE id=?",
-                            (day, rule, it["id"]),
-                        )
-                    else:
-                        db.execute("UPDATE items SET cover_rule=? WHERE id=?", (rule, it["id"]))
-                    continue
                 db.execute(
-                    "UPDATE items SET avatar_file=?, cover_file=?, cover_kind=?, cover_w=?, cover_h=?, media_at=?, cover_rule=? "
-                    "WHERE id=?",
-                    (it["avatar_file"] if refetch else avatar and avatar["name"], m and m["name"], kind,
+                    "UPDATE items SET avatar_file=CASE WHEN ? THEN avatar_file ELSE ? END, "
+                    "cover_file=?, cover_kind=?, cover_w=?, cover_h=?, media_at=?, cover_rule=? WHERE id=?",
+                    (refetch, avatar and avatar["name"], m and m["name"], kind,
                      m and m["w"], m and m["h"], day, rule, it["id"]),
                 )
     finally:

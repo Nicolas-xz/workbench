@@ -1,8 +1,11 @@
 """完成记录和不会的问题。网页上点「完成」、知识库里的 Claude 会话通过 MCP 记一笔，都写进 data/log.db。
 单独一个库文件：变动只推 "log"，不会让健身页跟着刷新。"""
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
+
+from workbench import db_util
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS log(
  id INTEGER PRIMARY KEY, at TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
@@ -17,10 +20,11 @@ def path_for(cfg) -> Path:
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(path, timeout=5)  # 网页和 MCP 两个进程都会写：撞上锁就等一会儿
-    db.row_factory = sqlite3.Row
-    db.execute(SCHEMA)
-    return db
+    return db_util.connect(path, rows=True, schema=SCHEMA)
+
+
+def open_db(cfg):
+    return closing(connect(path_for(cfg)))
 
 
 def norm(s: str) -> str:
@@ -37,8 +41,7 @@ def add(db, kind: str, title: str, day: date, *, start: str | None = None, cours
     title = norm(title or "")
     if kind not in KINDS or not title:
         raise ValueError("kind 只能是 done / question / change，标题不能为空")
-    with db:
-        db.execute("BEGIN IMMEDIATE")  # 查和插在同一把写锁里：手机上连点两下「完成」不会两个都查到「没有」
+    with db_util.immediate(db):
         if kind == "done":
             row = db.execute(f"SELECT id FROM log WHERE {SAME}", _key(day, title, start)).fetchone()
             if row:
@@ -65,8 +68,7 @@ def put_done(db, day: date, title: str, start: str | None, note: str | None, old
     if not norm(title or ""):
         raise ValueError("标题不能为空")
     key = _key(day, title, start)
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with db_util.immediate(db):
         find = lambda k: db.execute(f"SELECT id, note FROM log WHERE {SAME}", k).fetchone()
         there = find(key)
         rows = [r for k in dict.fromkeys(_key(*o) for o in olds) if k != key and (r := find(k))]

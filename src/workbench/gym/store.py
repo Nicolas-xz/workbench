@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from workbench import db_util
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, day TEXT, kind TEXT, deload INTEGER);
 CREATE TABLE IF NOT EXISTS sets(session_id INTEGER, exercise_id TEXT, set_no INTEGER,
@@ -39,12 +41,13 @@ class SetLog:
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(path)
-    db.executescript(SCHEMA)
+    return db_util.connect(path, schema=SCHEMA, setup=_upgrade)
+
+
+def _upgrade(db):
     if "finished" not in {r[1] for r in db.execute("PRAGMA table_info(sessions)")}:  # 12-01：点了「结束训练」才算练完
         db.execute("ALTER TABLE sessions ADD COLUMN finished INTEGER NOT NULL DEFAULT 0")
         db.commit()
-    return db
 
 
 # 「这次练完了」只看这一处（用户 12-01）：自己点了结束训练，或者那天已经过去（过去的没法再接着练）。
@@ -53,9 +56,7 @@ DONE = "(finished = 1 OR day < ?)"
 
 
 def done_between(db: sqlite3.Connection, start: date, end: date, today: date) -> list[tuple[date, str, bool]]:
-    rows = db.execute(f"SELECT day, kind, deload FROM sessions WHERE day BETWEEN ? AND ? AND {DONE} ORDER BY day, id",
-                      (start.isoformat(), end.isoformat(), today.isoformat()))
-    return [(date.fromisoformat(d), k, bool(dl)) for d, k, dl in rows]
+    return sessions_between(db, start, end, finished_by=today)
 
 
 def done_on(db: sqlite3.Connection, day: date, today: date) -> list[tuple[int, str]]:
@@ -87,12 +88,20 @@ def finish(db: sqlite3.Connection, day: date, done: bool = True) -> int:
         return db.execute("UPDATE sessions SET finished = ? WHERE day = ?", (int(done), day.isoformat())).rowcount
 
 
+def _new_session(db, day, kind, deload, finished):
+    return db.execute("INSERT INTO sessions(day, kind, deload, finished) VALUES(?,?,?,?)",
+                      (day.isoformat(), kind, int(deload), int(finished))).lastrowid
+
+
+def _insert_sets(db, sid, sets):
+    db.executemany("INSERT INTO sets VALUES(?,?,?,?,?,?)",
+                   [(sid, s.exercise_id, s.set_no, s.weight, s.reps, int(s.pain)) for s in sets])
+
+
 def log_session(db: sqlite3.Connection, day: date, kind: str, deload: bool, sets: list[SetLog]) -> int:
     with db:
-        sid = db.execute("INSERT INTO sessions(day, kind, deload) VALUES(?,?,?)",
-                         (day.isoformat(), kind, int(deload))).lastrowid
-        db.executemany("INSERT INTO sets VALUES(?,?,?,?,?,?)",
-                       [(sid, s.exercise_id, s.set_no, s.weight, s.reps, int(s.pain)) for s in sets])
+        sid = _new_session(db, day, kind, deload, False)
+        _insert_sets(db, sid, sets)
     return sid
 
 
@@ -105,8 +114,7 @@ def save_session(db: sqlite3.Connection, day: date, kind: str, deload: bool, set
     """网页存的是整节课：同一天同一计划已有就按动作整项换掉，一模一样就不动（超时重存不会记两次）。返回 (节 id, 有没有变)。
     cleared：撤到 0 组的动作；一组都不剩时整节删掉，空的一节会被当成练过。seen：网页交之前读到的组，对不上就抛 Stale。"""
     ids = {s.exercise_id for s in sets} | set(cleared or [])
-    with db:
-        db.execute("BEGIN IMMEDIATE")  # 对的和改的是同一份，中间别的设备插不进来
+    with db_util.immediate(db):
         old = db.execute("SELECT id, deload FROM sessions WHERE day=? AND kind=? ORDER BY id DESC",
                          (day.isoformat(), kind)).fetchone()
         have = [s for s in _sets(db, old[0]) if s.exercise_id in ids] if old else []
@@ -115,8 +123,7 @@ def save_session(db: sqlite3.Connection, day: date, kind: str, deload: bool, set
         if old is None:
             if not sets:
                 return None, False
-            sid = db.execute("INSERT INTO sessions(day, kind, deload, finished) VALUES(?,?,?,?)",
-                             (day.isoformat(), kind, int(deload), int(finish))).lastrowid
+            sid = _new_session(db, day, kind, deload, finish)
         else:
             sid = old[0]
             done = finish and db.execute("UPDATE sessions SET finished = 1 WHERE id = ? AND finished = 0", (sid,)).rowcount > 0
@@ -125,8 +132,7 @@ def save_session(db: sqlite3.Connection, day: date, kind: str, deload: bool, set
             db.execute("UPDATE sessions SET deload=? WHERE id=?", (int(deload), sid))
             # 只换网页这次交上来的动作；对话框里另记的动作不删（12-01 审计）
             db.executemany("DELETE FROM sets WHERE session_id=? AND exercise_id=?", [(sid, e) for e in ids])
-        db.executemany("INSERT INTO sets VALUES(?,?,?,?,?,?)",
-                       [(sid, s.exercise_id, s.set_no, s.weight, s.reps, int(s.pain)) for s in sets])
+        _insert_sets(db, sid, sets)
         if not sets and not _sets(db, sid):
             db.execute("DELETE FROM sessions WHERE id=?", (sid,))
             # SQLite 会把删掉的最大号再发给下一节：旧反馈别挂过去，教练给「下一次」的改动也别把它当成改之前那节
@@ -139,9 +145,14 @@ def _key(sets) -> list[tuple]:
     return sorted((s.exercise_id, s.set_no, s.weight, s.reps, s.pain) for s in sets)
 
 
-def _sets(db: sqlite3.Connection, sid: int) -> list[SetLog]:
-    return [SetLog(e, n, w, r, bool(p)) for e, n, w, r, p in db.execute(
-        "SELECT exercise_id, set_no, weight, reps, pain FROM sets WHERE session_id=? ORDER BY rowid", (sid,))]
+def _sets(db: sqlite3.Connection, sid: int, *, ordered=False, exercise=None) -> list[SetLog]:
+    query = "SELECT exercise_id, set_no, weight, reps, pain FROM sets WHERE session_id=?"
+    params = (sid,)
+    if exercise is not None:
+        query += " AND exercise_id=?"
+        params = (sid, exercise)
+    query += " ORDER BY exercise_id, set_no" if ordered else " ORDER BY rowid"
+    return [SetLog(e, n, w, r, bool(p)) for e, n, w, r, p in db.execute(query, params)]
 
 
 def finish_one(db: sqlite3.Connection, sid: int) -> bool:
@@ -150,8 +161,7 @@ def finish_one(db: sqlite3.Connection, sid: int) -> bool:
 
 
 def session_sets(db: sqlite3.Connection, sid: int) -> list[SetLog]:
-    return [SetLog(e, n, w, r, bool(p)) for e, n, w, r, p in db.execute(
-        "SELECT exercise_id, set_no, weight, reps, pain FROM sets WHERE session_id=? ORDER BY exercise_id, set_no", (sid,))]
+    return _sets(db, sid, ordered=True)
 
 
 def sessions_on(db: sqlite3.Connection, day: date) -> list[tuple[int, str]]:
@@ -165,9 +175,7 @@ def history(db: sqlite3.Connection, exercise_id: str, limit: int = 3,
         "SELECT DISTINCT s.id FROM sessions s JOIN sets t ON t.session_id = s.id "
         "WHERE t.exercise_id = ? AND s.day < ? AND s.deload = 0 ORDER BY s.day DESC, s.id DESC LIMIT ?",
         (exercise_id, (before or date.max).isoformat(), limit))]
-    return [[SetLog(e, n, w, r, bool(p)) for e, n, w, r, p in db.execute(
-        "SELECT exercise_id, set_no, weight, reps, pain FROM sets "
-        "WHERE session_id = ? AND exercise_id = ? ORDER BY set_no", (sid, exercise_id))] for sid in sids]
+    return [_sets(db, sid, ordered=True, exercise=exercise_id) for sid in sids]
 
 
 def mark_unavailable(db: sqlite3.Connection, exercise_id: str, undo: bool = False) -> None:
@@ -189,9 +197,13 @@ def unavailable(db: sqlite3.Connection) -> set[str]:
     return {r[0] for r in db.execute("SELECT exercise_id FROM unavailable")}
 
 
-def sessions_between(db: sqlite3.Connection, start: date, end: date) -> list[tuple[date, str, bool]]:
-    rows = db.execute("SELECT day, kind, deload FROM sessions WHERE day BETWEEN ? AND ? ORDER BY day, id",
-                      (start.isoformat(), end.isoformat()))
+def sessions_between(db: sqlite3.Connection, start: date, end: date, *, finished_by: date | None = None) -> list[tuple[date, str, bool]]:
+    query = "SELECT day, kind, deload FROM sessions WHERE day BETWEEN ? AND ?"
+    params = (start.isoformat(), end.isoformat())
+    if finished_by:
+        query += f" AND {DONE}"
+        params += (finished_by.isoformat(),)
+    rows = db.execute(query + " ORDER BY day, id", params)
     return [(date.fromisoformat(d), k, bool(dl)) for d, k, dl in rows]
 
 
