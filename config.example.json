@@ -28,6 +28,7 @@
   "radar_x_accounts_file": "C:/path/to/x-accounts.json",
   "manage_schedule": false,
   "radar_fetch_at": null,
+  "radar_active_domains": null,
   "radar_domains": {
     "ai_product": {"github": ["topic:ai-agents stars:>1000"]},
     "creator": {"github": ["topic:video-editing stars:>200"]},

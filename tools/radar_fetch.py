@@ -22,6 +22,7 @@ import contextlib
 import json
 import re
 import sqlite3
+import statistics
 import subprocess
 import sys
 import time
@@ -521,17 +522,89 @@ def _search_domain(db, queries: list[str], *, day: str, searcher, deadline: floa
     return items, stars, errors
 
 
+def _board_candidates(db, *, day: str, now: datetime) -> tuple[list[dict], bool]:
+    """从数据库里最新的三个总榜（github_daily / github_weekly / x_hot，不限 ai_related）汇总破圈候选。"""
+    had_data = False
+    gh_by_id: dict[str, dict] = {}
+    x_rows: list[sqlite3.Row] = []
+
+    def latest_rows(board: str) -> list[sqlite3.Row]:
+        row = db.execute("SELECT MAX(day) AS cur_day FROM board_entries WHERE board=?", (board,)).fetchone()
+        if not row or not row["cur_day"]:
+            return []
+        return db.execute(
+            """
+            SELECT i.*, e.rank, e.metric_value, e.metric_total
+            FROM board_entries e JOIN items i ON i.id = e.item_id
+            WHERE e.board=? AND e.day=?
+            ORDER BY e.rank ASC
+            """,
+            (board, row["cur_day"]),
+        ).fetchall()
+
+    # GitHub 优先采用 github_weekly（精确周涨星），仅在 github_daily 出现的补进来
+    for board in ("github_weekly", "github_daily"):
+        rows = latest_rows(board)
+        if rows:
+            had_data = True
+        for r in rows:
+            item_id = r["id"]
+            if item_id in gh_by_id:
+                continue
+            total = int(r["metric_total"])
+            if board == "github_weekly":
+                gain, estimated = int(r["metric_value"]), False
+            else:
+                daily_gain = int(r["metric_value"])
+                snap_gain, snap_est = radar.weekly_gain(db, item_id, total, None, day=day)
+                if snap_gain >= daily_gain and not snap_est and snap_gain > 0:
+                    gain, estimated = snap_gain, False
+                else:
+                    gain, estimated = max(daily_gain, snap_gain), True
+            gh_by_id[item_id] = {
+                "id": item_id, "source": r["source"], "title": r["title"],
+                "author_name": r["author_name"], "handle": r["handle"], "avatar_url": r["avatar_url"],
+                "url": r["url"], "desc": r["desc"], "lang": r["lang"], "ai_related": bool(r["ai_related"]),
+                "posted_at": r["posted_at"], "metric_value": gain, "metric_total": total,
+                "group": None, "estimated": estimated, "score": radar.github_score(gain, total),
+            }
+
+    x_rows = latest_rows("x_hot")
+    if x_rows:
+        had_data = True
+    x_items: list[dict] = []
+    if x_rows:
+        base = max(statistics.median(int(r["metric_value"]) for r in x_rows), 1.0)
+        for r in x_rows:
+            posted_at = r["posted_at"]
+            age = (now - radar._parse_iso(posted_at)).total_seconds() / 3600 if posted_at else 0.0
+            if age > radar.X_DOMAIN_WINDOW_HOURS:
+                continue
+            likes = int(r["metric_value"])
+            x_items.append({
+                "id": r["id"], "source": r["source"], "title": r["title"],
+                "author_name": r["author_name"], "handle": r["handle"], "avatar_url": r["avatar_url"],
+                "url": r["url"], "desc": r["desc"], "lang": r["lang"], "ai_related": bool(r["ai_related"]),
+                "posted_at": posted_at, "metric_value": likes, "metric_total": int(r["metric_total"]),
+                "group": None, "estimated": False, "score": radar.x_score(likes, likes / base, age),
+            })
+
+    return [*gh_by_id.values(), *x_items], had_data
+
+
 def _fetch_domains(db, sources: dict, *, day: str, started_at: str, now: datetime, feeds, searcher, deadline: float,
                    media) -> bool:
-    """抓 7 个领域的候选。全部领域都有完整来源返回 True；有来源整个失败（或 GitHub 没搜全）返回 False。
+    """抓当前活跃领域的候选。全部领域都有完整来源返回 True；有来源整个失败（或 GitHub 没搜全）返回 False。
 
     失败的来源用上次的候选补（X 只补 7 天内的）；一个领域的来源全失败就不写新的一天，旧的接着显示。
     以前推荐过的 GitHub 项目和 X 帖不再进候选；来源断了（或 GitHub 没搜全）拿上次的补时不去重，不然页面会被清空，
-    新搜到的照样去重。
+    新搜到的照样去重。配置了 from_boards: true 的领域（如 trending）从三个总榜汇总并排除其他活跃领域今日候选。
     """
     ok = True
     found: dict[str, list[dict]] = {}
     picked: dict[str, set] = {}
+    board_found: dict[str, list[dict]] = {}
+    board_picked: dict[str, set] = {}
     notes: dict[str, list[str]] = {}
     errors: dict[str, list[str]] = {}
     stars: dict[str, int] = {}
@@ -540,9 +613,11 @@ def _fetch_domains(db, sources: dict, *, day: str, started_at: str, now: datetim
     deadline = min(deadline, time.monotonic() + DOMAIN_GITHUB_SECONDS)  # 读完 X 再开始算，X 慢不占 GitHub 的时间
     cutoff = now - timedelta(hours=radar.X_DOMAIN_WINDOW_HOURS)
     shown_before = radar.shown_before(db, day)
-    for d, src in sources.items():
-        if not radar.has_sources(src):
-            continue
+
+    normal_sources = {d: src for d, src in sources.items() if not src.get("from_boards")}
+    board_sources = {d: src for d, src in sources.items() if src.get("from_boards")}
+
+    def collect_direct(d: str, src: dict) -> tuple[list[dict], dict[str, str], bool]:
         items, failed, got_any = [], {}, False
         if src["github"]:
             items, seen, errs = _search_domain(db, src["github"], day=day, searcher=searcher, deadline=deadline)
@@ -565,6 +640,12 @@ def _fetch_domains(db, sources: dict, *, day: str, started_at: str, now: datetim
                     if name not in bad:
                         items += [it for it in radar.x_domain_items(x[name.lower()], group, now=now)
                                   if it["id"] not in shown_before]
+        return items, failed, got_any
+
+    for d, src in normal_sources.items():
+        if not radar.has_sources(src):
+            continue
+        items, failed, got_any = collect_direct(d, src)
         errors[d] = list(failed.values())
         if not got_any:
             radar.record_domain_failure(db, d, "；".join(errors[d]), started_at=started_at)
@@ -585,10 +666,62 @@ def _fetch_domains(db, sources: dict, *, day: str, started_at: str, now: datetim
             if it["id"] in picked[d] or (it["source"] in failed and not expired):
                 by_id.setdefault(it["id"], it)
         found[d] = list(by_id.values())
+
     for name, why in missed.items():
         print(f"[domains] @{name} 没读到：{why}", file=sys.stderr)
 
+    # 两批独立排名。即使某个来源本次失败，也先为它当天的精选保留归属。
+    owners = {item_id: domain for domain, item_id in db.execute(
+        "SELECT e.domain, e.item_id FROM domain_entries e JOIN domain_days d USING(domain, day) "
+        "WHERE e.day=? AND e.shown_rank IS NOT NULL AND d.picked_at IS NOT NULL", (day,)
+    ) if domain in sources}
+    for d, items in found.items():
+        found[d] = [it for it in items if owners.get(it["id"], d) == d]
     ranked = radar.rank_domains(found, picked)
+
+    if board_sources:
+        other_ids = {it["id"] for its in ranked.values() for it in its}
+        for d_other in normal_sources:
+            if d_other not in ranked:
+                other_ids.update(
+                    r[0] for r in db.execute(
+                        "SELECT item_id FROM domain_entries WHERE domain=? AND day=?", (d_other, day)
+                    )
+                )
+        board_items, had_board_data = _board_candidates(db, day=day, now=now)
+        for d, src in board_sources.items():
+            items, failed, got_any = collect_direct(d, src)
+            if had_board_data:
+                got_any = True
+                items += [it for it in board_items if it["id"] not in shown_before]
+            elif not got_any:
+                failed.setdefault("boards", "还没有榜单数据，先抓三个总榜")
+            items = [it for it in items if it["id"] not in other_ids]
+            errors[d] = list(failed.values())
+            if not got_any:
+                radar.record_domain_failure(db, d, "；".join(errors[d]), started_at=started_at)
+                print(f"[fail] {d}: {'；'.join(errors[d])}", file=sys.stderr)
+                ok = False
+                continue
+            by_id = {it["id"]: it for it in items}
+            old, old_day, old_picked = radar.stored_domain_items(db, d)
+            board_picked[d] = old_picked if old_day == day else set()
+            notes[d] = []
+            for source, label in radar.SOURCE_LABELS.items():
+                if source in failed:
+                    ok = False
+                    notes[d].append(f"{label} 这次没抓全，用上次的补了")
+                    print(f"[fail] {d}: {failed[source]}", file=sys.stderr)
+            for it in old:
+                expired = it["source"] == "x" and (not it["posted_at"] or datetime.fromisoformat(it["posted_at"]) < cutoff)
+                if it["id"] in board_picked[d] or (it["source"] in failed and not expired):
+                    by_id.setdefault(it["id"], it)
+            board_found[d] = [it for key, it in by_id.items()
+                              if owners.get(key, d) == d and (key not in other_ids or key in board_picked[d])]
+        if board_found:
+            ranked.update(radar.rank_domains(board_found, board_picked))
+            found.update(board_found)
+
     for d, items in list(ranked.items()):
         try:
             radar.save_domain_day(db, d, day, items, started_at=started_at, note="；".join(notes[d]) or None,
@@ -655,7 +788,7 @@ def run_fetch(
     sources = radar.load_domain_sources(data_dir) if "domains" in targets else {}
     if sources and not any(radar.has_sources(src) for src in sources.values()):
         targets.remove("domains")
-        print("[skip] domains: 7 个领域都还没配来源", file=sys.stderr)
+        print(f"[skip] domains: {len(sources)} 个领域都还没配来源", file=sys.stderr)
         if not targets:
             return 1
 

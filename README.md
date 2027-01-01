@@ -135,7 +135,8 @@ Adjust dates as needed. Check your drive and paths before replacing missing file
 | `radar_x_filter_handles` | Subset of handles whose posts are filtered by AI keywords. |
 | `radar_x_max_per_handle` | X API mode: max posts per handle per run (default: `5`). |
 | `radar_x_max_reads_per_run` | X API mode: hard cap on total reads per run (default: `100`). |
-| `radar_domains` | Map of domain id to GitHub search queries (see `config.example.json`). |
+| `radar_domains` | Map of domain id to GitHub search queries, optional `from_boards` (e.g. `trending`), and optional display `name` (see `config.example.json`). |
+| `radar_active_domains` | Optional list of active domain ids in display order (defaults to the 7 built-in domains when `null` or empty; may include `trending`). |
 | `radar_x_accounts_file` | Path to a separate JSON file mapping the 8 fixed Chinese domain labels to X handles. |
 | `radar_fetch_at` | Local scheduled fetch time (`"HH:MM"`) used only for display on the Radar page. |
 

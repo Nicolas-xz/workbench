@@ -255,14 +255,16 @@ def _item(it: dict) -> list[str]:
     return out + ["#### 原文链接", ""] + [x for x in links if x] + [""]
 
 
-def render(db, day: str) -> str | None:
+def render(db, day: str, domain_config=None) -> str | None:
     """两行标记连同中间的内容；那天没有上过页的就是 None。"""
     body: list[str] = []
-    for domain, name in radar.DOMAINS:
+    if domain_config is None and (directory := radar._db_dir(db)):
+        domain_config = radar._read_config_dict(directory).get("radar_domains")
+    for domain, name in radar.shown_domains(db, day, domain_config):
         items = radar._domain_items(db, domain, day, shown=True, include_deep_dive=True)
         if not items:
             continue
-        body += [f"## {name}", ""]
+        body += [f"## {_inline(name)}", ""]
         for it in items:
             body += _item(it)
     if not body:
@@ -306,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
         if db_path.exists():
             db = radar.connect(db_path)
             try:
-                block = render(db, day)
+                block = render(db, day, cfg.radar_domains or {})
             finally:
                 db.close()
         if block is None:

@@ -17,9 +17,28 @@ const DOMAIN_SHORT = {
   workbench: '工程',
   ui_design: 'UI',
   quant: '量化',
+  trending: '热门',
 };
 
-export const domainShort = d => (Object.hasOwn(DOMAIN_SHORT, d?.id) ? DOMAIN_SHORT[d.id] : d?.name || '');
+const DOMAIN_DEFAULT_NAME = {
+  ai_product: 'AI 产品',
+  creator: '自媒体短视频',
+  learning: '学习方法',
+  pkm: '知识管理',
+  workbench: '个人工作台与工程',
+  ui_design: 'UI 设计',
+  quant: '量化交易',
+  trending: '全网热门风向',
+};
+
+export const domainShort = d => {
+  const name = typeof d?.name === 'string' ? d.name.trim() : '';
+  if (Object.hasOwn(DOMAIN_SHORT, d?.id)) {
+    if (name && name !== DOMAIN_DEFAULT_NAME[d.id]) return name;
+    return DOMAIN_SHORT[d.id];
+  }
+  return name;
+};
 
 export const domainsOk = data => Array.isArray(data?.domains) && data.domains.every(d => Array.isArray(d?.items));
 

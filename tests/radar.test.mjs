@@ -119,9 +119,27 @@ test('没有中文的 X 帖：标题就是正文开头时不写两遍', () => {
   assert.equal(radar.itemCopy({ source: 'x', title: '另起的标题', one_liner: null, desc }).subtitle, desc);
 });
 
-test('领域简称：7 个 id 都有，认不出的用接口的名字', () => {
-  const ids = ['ai_product', 'creator', 'learning', 'pkm', 'workbench', 'ui_design', 'quant'];
-  assert.deepEqual(ids.map(id => radar.domainShort({ id, name: 'x' })), ['AI', '自媒体', '学习', '知识', '工程', 'UI', '量化']);
+test('领域简称：内置 id 用默认简称，自定义名称优先显示，认不出的用接口的名字', () => {
+  const defaults = [
+    ['ai_product', 'AI 产品'],
+    ['creator', '自媒体短视频'],
+    ['learning', '学习方法'],
+    ['pkm', '知识管理'],
+    ['workbench', '个人工作台与工程'],
+    ['ui_design', 'UI 设计'],
+    ['quant', '量化交易'],
+    ['trending', '全网热门风向'],
+  ];
+  assert.deepEqual(
+    defaults.map(([id, name]) => radar.domainShort({ id, name })),
+    ['AI', '自媒体', '学习', '知识', '工程', 'UI', '量化', '热门'],
+  );
+  assert.deepEqual(
+    defaults.map(([id]) => radar.domainShort({ id })),
+    ['AI', '自媒体', '学习', '知识', '工程', 'UI', '量化', '热门'],
+  );
+  assert.equal(radar.domainShort({ id: 'workbench', name: 'AI 工程与智能体' }), 'AI 工程与智能体');
+  assert.equal(radar.domainShort({ id: 'ui_design', name: 'UI 与前端' }), 'UI 与前端');
   assert.equal(radar.domainShort({ id: 'new_one', name: '新领域' }), '新领域');
   assert.equal(radar.domainShort({ id: 'constructor', name: '构造' }), '构造');
 });

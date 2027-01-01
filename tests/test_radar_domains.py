@@ -825,9 +825,9 @@ def mixed_picks(gh=0, x=0):
 
 @pytest.fixture
 def mixed_setup(tmp_path, monkeypatch):
-    """量化：GitHub 5 个、X 3 个账号各 1 条，全都过推荐门槛。"""
-    setup(tmp_path, github={"quant": ["topic:q"]}, accounts=all_accounts(量化=["a1", "a2", "a3"]))
-    fake = FakeRSSHub(feeds={f"a{n}": feed(f"a{n}", (n, 9000 - n, 2, TEXT)) for n in (1, 2, 3)})
+    """量化：GitHub 5 个、X 4 个账号各 1 条，全都过推荐门槛。"""
+    setup(tmp_path, github={"quant": ["topic:q"]}, accounts=all_accounts(量化=["a1", "a2", "a3", "a4"]))
+    fake = FakeRSSHub(feeds={f"a{n}": feed(f"a{n}", (n, 9000 - n, 2, TEXT)) for n in (1, 2, 3, 4)})
     _install(monkeypatch, fake)
 
     def search(grown=0):  # 隔天再抓要涨星，不然周涨星是 0、分数掉到门槛下
@@ -838,9 +838,9 @@ def mixed_setup(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("gh, x, words, absent", [
     (4, 0, ["GitHub 最多 3 条，这次给了 4 条"], "X 最多"),
-    (0, 3, ["X 最多 2 条，这次给了 3 条"], "GitHub 最多"),
-    (2, 3, ["X 最多 2 条，这次给了 3 条"], "GitHub 最多"),  # 总数没超 5，X 那边超了也不行
-    (4, 3, ["GitHub 最多 3 条，这次给了 4 条", "X 最多 2 条，这次给了 3 条"], "候选"),
+    (0, 4, ["X 最多 3 条，这次给了 4 条"], "GitHub 最多"),
+    (2, 4, ["X 最多 3 条，这次给了 4 条"], "GitHub 最多"),  # 总数没超 6，X 那边超了也不行
+    (4, 4, ["GitHub 最多 3 条，这次给了 4 条", "X 最多 3 条，这次给了 4 条"], "候选"),
 ])
 def test_picks_over_one_sources_quota_are_422_and_say_which(mixed_setup, gh, x, words, absent):
     _, c, _ = mixed_setup
@@ -852,19 +852,19 @@ def test_picks_over_one_sources_quota_are_422_and_say_which(mixed_setup, gh, x, 
 
 def test_full_quota_is_accepted_and_ranks_count_inside_each_source(mixed_setup):
     _, c, _ = mixed_setup
-    body = mixed_picks(3, 2)
-    body["picks"] = [body["picks"][i] for i in (3, 0, 4, 1, 2)]  # 两边混着给
+    body = mixed_picks(3, 3)
+    body["picks"] = [body["picks"][i] for i in (3, 0, 4, 1, 5, 2)]  # 两边混着给
     assert c.post("/api/radar/domains/quant/picks", json=body).status_code == 200
     q = domains(c)[0]["quant"]
     assert [(it["id"], it["rank"]) for it in q["items"]] == [
-        ("gh:m/r0", 1), ("gh:m/r1", 2), ("gh:m/r2", 3), (xid(1), 1), (xid(2), 2)]
-    assert c.get(f"/api/radar/items/{xid(2)}").json()["rank"] == 2
+        ("gh:m/r0", 1), ("gh:m/r1", 2), ("gh:m/r2", 3), (xid(1), 1), (xid(2), 2), (xid(3), 3)]
+    assert c.get(f"/api/radar/items/{xid(3)}").json()["rank"] == 3
 
 
 def test_rule_list_uses_the_same_quota(mixed_setup):
     _, c, _ = mixed_setup
     q = domains(c)[0]["quant"]
-    assert ids(q) == ["gh:m/r0", "gh:m/r1", "gh:m/r2", xid(1), xid(2)] and q["note"] is None
+    assert ids(q) == ["gh:m/r0", "gh:m/r1", "gh:m/r2", xid(1), xid(2), xid(3)] and q["note"] is None
 
 
 def test_rank_prev_is_the_place_inside_its_own_source(mixed_setup):
@@ -872,12 +872,12 @@ def test_rank_prev_is_the_place_inside_its_own_source(mixed_setup):
     data, c, _ = mixed_setup
     fetch(data, Search(**{"topic:q": rf.GitHubError("GitHub 限流")}), now=NOW + timedelta(days=1))  # 用上次候选补
     got = {it["id"]: (it["rank"], it["rank_prev"]) for it in domains(c)[0]["quant"]["items"]}
-    assert got == {"gh:m/r0": (1, 1), "gh:m/r1": (2, 2), "gh:m/r2": (3, 3), xid(3): (1, None)}
+    assert got == {"gh:m/r0": (1, 1), "gh:m/r1": (2, 2), "gh:m/r2": (3, 3), xid(4): (1, None)}
     body = mixed_picks(1, 0)
-    body["picks"].insert(0, {"id": xid(3), "pick_reason": REASON})  # 库里 X 在前，GitHub 那条仍是 GitHub 第 1
+    body["picks"].insert(0, {"id": xid(4), "pick_reason": REASON})  # 库里 X 在前，GitHub 那条仍是 GitHub 第 1
     assert c.post("/api/radar/domains/quant/picks", json=body).status_code == 200
     got = {it["id"]: (it["rank"], it["rank_prev"]) for it in domains(c)[0]["quant"]["items"]}
-    assert got == {"gh:m/r0": (1, 1), xid(3): (1, None)}
+    assert got == {"gh:m/r0": (1, 1), xid(4): (1, None)}
 
 
 def test_top_is_the_best_first_place_of_either_source(tmp_path, monkeypatch):
@@ -889,12 +889,13 @@ def test_top_is_the_best_first_place_of_either_source(tmp_path, monkeypatch):
 
 
 def test_french_place_does_not_push_x_over_its_quota(tmp_path, monkeypatch):
-    setup(tmp_path, github={"learning": ["topic:srs"]}, accounts=all_accounts(法语=["fr"], 学习方法=["s1", "s2"]))
+    setup(tmp_path, github={"learning": ["topic:srs"]}, accounts=all_accounts(法语=["fr"], 学习方法=["s1", "s2", "s3"]))
     _install(monkeypatch, FakeRSSHub(feeds={
-        "fr": feed("fr", (1, 0, 40, TEXT)), "s1": feed("s1", (2, 9000, 2, TEXT)), "s2": feed("s2", (3, 8000, 2, TEXT))}))
+        "fr": feed("fr", (1, 0, 40, TEXT)), "s1": feed("s1", (2, 9000, 2, TEXT)),
+        "s2": feed("s2", (3, 8000, 2, TEXT)), "s3": feed("s3", (4, 7000, 2, TEXT))}))
     fetch(tmp_path, Search(srs=found(*[repo(f"g/r{i}", 90000 - i) for i in range(5)])))
     learning = domains(client(tmp_path, monkeypatch))[0]["learning"]
-    assert ids(learning) == ["gh:g/r0", "gh:g/r1", "gh:g/r2", xid(2), xid(1)]  # 顶掉的是 X 的第 2 条，不占 GitHub 的
+    assert ids(learning) == ["gh:g/r0", "gh:g/r1", "gh:g/r2", xid(2), xid(3), xid(1)]  # 顶掉的是 X 的第 3 条，不占 GitHub 的
 
 
 def test_domain_x_window_is_seven_days_and_x_hot_stays_48_hours(tmp_path, monkeypatch):
@@ -929,13 +930,13 @@ def test_x_post_shown_on_an_earlier_day_is_no_longer_a_candidate_anywhere(tmp_pa
 
 
 def test_x_post_that_was_only_a_candidate_can_come_back(tmp_path, monkeypatch):
-    setup(tmp_path, accounts=all_accounts(量化=["a1", "a2", "a3"]))
-    _install(monkeypatch, FakeRSSHub(feeds={f"a{n}": feed(f"a{n}", (n, 9000 - n, 2, TEXT)) for n in (1, 2, 3)}))
+    setup(tmp_path, accounts=all_accounts(量化=["a1", "a2", "a3", "a4"]))
+    _install(monkeypatch, FakeRSSHub(feeds={f"a{n}": feed(f"a{n}", (n, 9000 - n, 2, TEXT)) for n in (1, 2, 3, 4)}))
     fetch(tmp_path)
     c = client(tmp_path, monkeypatch)
-    assert ids(domains(c)[0]["quant"]) == [xid(1), xid(2)]
+    assert ids(domains(c)[0]["quant"]) == [xid(1), xid(2), xid(3)]
     fetch(tmp_path, now=NOW + timedelta(days=1))
-    assert ids(domains(c)[0]["quant"]) == [xid(3)]
+    assert ids(domains(c)[0]["quant"]) == [xid(4)]
 
 
 def test_same_day_refetch_keeps_shown_and_picked_x_posts(mixed_setup):
@@ -969,7 +970,7 @@ def test_x_down_does_not_empty_the_page_because_of_dedup(mixed_setup, monkeypatc
     _install(monkeypatch, FakeRSSHub(exit_code=1))
     assert fetch(data, search(9000), now=NOW + timedelta(days=5)) == 1  # 补的帖子也按 7 天算
     q = domains(c)[0]["quant"]
-    assert ids(q)[2:] == [xid(1), xid(2)] and "X 这次没抓全，用上次的补了" in q["note"]
+    assert ids(q)[2:] == [xid(1), xid(2), xid(3)] and "X 这次没抓全，用上次的补了" in q["note"]
     # 第 8 天：X 帖过期撤下，GitHub 条目还在页上。喂没上过页的新仓库，旧的会被去重成空列表
     fresh = Search(**{"topic:q": found(*[repo(f"m/n{i}", 90000 - i * 1000) for i in range(3)])})
     fetch(data, fresh, now=NOW + timedelta(days=8))

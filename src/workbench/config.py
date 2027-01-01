@@ -32,6 +32,7 @@ class Config:
     radar_x_max_reads_per_run: int | None = None
     # 前沿雷达按领域推荐：radar.load_domain_sources 自己读原始 JSON 并校验
     radar_domains: dict | None = None  # {"<领域 id>": {"github": ["GitHub 搜索式"]}}
+    radar_active_domains: list[str] | None = None  # 聚焦哪些领域；不填则默认原有 7 个领域
     coach_monthly_usd: float | None = None  # 健身教练每月最多花多少美元，到了就停；不填就不限
     about_me: str = ""       # 一句话介绍学习者（母语、水平、在学什么）；法语页和课程实训的 AI 老师会带上，不填就用通用说法
     bus_url: str = ""        # 公交实时到站的数据网址（Opendatasoft 的 …/exports/json）；不填就查不了到站时间

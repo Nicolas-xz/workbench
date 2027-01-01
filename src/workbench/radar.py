@@ -396,7 +396,7 @@ def _compute_rank_prev_and_streak(
     day: str,
     item_id: str,
 ) -> tuple[int | None, int]:
-    if board in DOMAIN_NAMES:
+    if board in ALL_DOMAIN_NAMES:
         table, key, col = "domain_entries", "domain", "shown_rank"  # 只是候选、没上页面的不算
     else:
         table, key, col = "board_entries", "board", "rank"
@@ -406,7 +406,7 @@ def _compute_rank_prev_and_streak(
     ).fetchone()
     prev_day = prev_row["prev_day"] if prev_row else None
     rank_prev = None
-    if prev_day and board in DOMAIN_NAMES:
+    if prev_day and board in ALL_DOMAIN_NAMES:
         rank_prev = _source_rank(db, board, prev_day, item_id)
     elif prev_day:
         rp = db.execute(
@@ -793,12 +793,28 @@ def save_analysis(
     return out
 
 
-def get_queue(db: sqlite3.Connection, *, now: datetime | None = None) -> dict:
+def _db_dir(db: sqlite3.Connection) -> Path | None:
+    try:
+        for _, name, path in db.execute("PRAGMA database_list"):
+            if name == "main" and path:
+                return Path(path).parent
+    except sqlite3.Error:
+        pass
+    return None
+
+
+def get_queue(
+    db: sqlite3.Connection,
+    *,
+    now: datetime | None = None,
+    domains_only: bool = False,
+    domains: list[tuple[str, str]] | tuple[tuple[str, str], ...] | None = None,
+) -> dict:
     """定时任务深拆解队列：
     1. queued_for_deep_dive = true 的条目（按 queued_at 从早到晚）；
-    2. 各领域挑中（picked）的条目里 has_deep_dive 为假的，按领域顺序、名次排；没挑过的领域不排；
+    2. 当前活跃领域挑中（picked）的条目里 has_deep_dive 为假的，按领域顺序、名次排；没挑过的领域不排；
     3. 当天三个榜（和榜单页一样只看 AI 相关）里 has_deep_dive 为假的全部条目，
-       按 github_daily → github_weekly → x_hot、榜内名次排，跨榜去重。
+       按 github_daily → github_weekly → x_hot、榜内名次排，跨榜去重；domains_only=True 时跳过总榜。
     另给 needs_one_liner：第 2、3 项同样范围里 one_liner 为空的全部条目，顺序相同，去重。
     """
     result: list[dict] = []
@@ -816,11 +832,13 @@ def get_queue(db: sqlite3.Connection, *, now: datetime | None = None) -> dict:
     needs: list[dict] = []
     needs_seen: set[str] = set()
     groups = []
-    for domain, _ in DOMAINS:
+    active = domains if domains is not None else active_domains(_db_dir(db))
+    for domain, _ in active:
         latest = _domain_day(db, domain)
         if latest is not None and latest["picked_at"]:
             groups.append(_domain_items(db, domain, latest["day"], shown=True))
-    groups += [get_board(db, board, include_all=False, now=now)["items"] for board in BOARDS]
+    if not domains_only:
+        groups += [get_board(db, board, include_all=False, now=now)["items"] for board in BOARDS]
     for items in groups:
         for it in items:
             if not it["has_deep_dive"] and it["id"] not in seen:
@@ -834,12 +852,12 @@ def get_queue(db: sqlite3.Connection, *, now: datetime | None = None) -> dict:
 
 
 def health_status(db_path: Path, *, now: datetime | None = None) -> dict:
-    """/api/health 顶层 radar 字段：外层是三个榜，domains 是 7 个领域（各自 ok / warn，绝不泄漏路径）。"""
+    """/api/health 顶层 radar 字段：外层是三个榜，domains 是当前活跃领域（各自 ok / warn，绝不泄漏路径）。"""
     return {**_boards_health(db_path, now=now), "domains": _domains_health(db_path, now=now)}
 
 
 def _domains_health(db_path: Path, *, now: datetime | None = None) -> dict:
-    """7 个领域都配好来源、36 小时内成功抓过为 ok，否则合成一条 warn；同样的问题并在一起说。"""
+    """当前活跃领域都配好来源、36 小时内成功抓过为 ok，否则合成一条 warn；同样的问题并在一起说。"""
     p = Path(db_path)
     last_ok: dict[str, str] = {}
     if p.exists():
@@ -853,8 +871,9 @@ def _domains_health(db_path: Path, *, now: datetime | None = None) -> dict:
             db.close()
     problems: dict[str, list[str]] = {}
     sources = load_domain_sources(p.parent)
-    for domain, name in DOMAINS:
-        src, as_of = sources[domain], last_ok.get(f"domain:{domain}")
+    for domain, src in sources.items():
+        name = src.get("name") or ALL_DOMAIN_NAMES.get(domain, domain)
+        as_of = last_ok.get(f"domain:{domain}")
         if src["problem"]:
             problems.setdefault(src["problem"], []).append(name)
         if not has_sources(src):
@@ -865,7 +884,7 @@ def _domains_health(db_path: Path, *, now: datetime | None = None) -> dict:
         elif is_stale(as_of, now=now):
             problems.setdefault(f"超过 {STALE_HOURS} 小时没更新", []).append(name)
     if not problems:
-        return {"status": "ok", "detail": f"7 个领域均在 {STALE_HOURS} 小时内更新"}
+        return {"status": "ok", "detail": f"{len(sources)} 个领域均在 {STALE_HOURS} 小时内更新"}
     return {"status": "warn", "detail": "；".join(f"{msg}：{'、'.join(names)}" for msg, names in problems.items())}
 
 
@@ -1477,6 +1496,8 @@ DOMAINS = (
     ("quant", "量化交易"),
 )
 DOMAIN_NAMES = dict(DOMAINS)
+ALL_DOMAINS = DOMAINS + (("trending", "全网热门风向"),)
+ALL_DOMAIN_NAMES = dict(ALL_DOMAINS)
 # X 账号文件里的中文名 → (领域, 分组)。有分组的保底：有合格的帖子就至少留 1 条在候选和 rule_shown 里，占 X 的名额
 ACCOUNT_KEYS = {
     "AI产品": ("ai_product", None),
@@ -1488,8 +1509,9 @@ ACCOUNT_KEYS = {
     "量化": ("quant", None),
     "法语": ("learning", "法语"),
 }
+_ACCOUNT_DOMAINS = {d for d, _ in ACCOUNT_KEYS.values()}
 DOMAIN_CANDIDATES = 15
-SHOWN_BY_SOURCE = {"github": 3, "x": 2}  # 每个领域页面上各最多几条
+SHOWN_BY_SOURCE = {"github": 3, "x": 3}  # 每个领域页面上各最多几条
 SOURCE_LABELS = {"github": "GitHub", "x": "X"}
 X_DOMAIN_WINDOW_HOURS = 168  # 领域这条路看 7 天的 X；X 热榜仍是 X_WINDOW_HOURS
 POSTS_PER_ACCOUNT = 2  # 一个领域里同一个 X 账号最多占几条，免得一个人刷屏
@@ -1502,31 +1524,106 @@ NO_SOURCES = "这个领域还没配来源"
 _LINK_OR_MENTION_RE = re.compile(r"https?://\S+|@\w+")
 
 
-def load_domain_sources(data_dir: Path | str) -> dict[str, dict]:
-    """7 个领域各自的来源：{"github": [搜索式], "accounts": {账号: 分组或 None}, "problem": 中文说明或 None}。
+def _read_config_dict(data_dir: Path | str) -> dict:
+    try:
+        cfg = json.loads((Path(data_dir) / "config.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
 
-    读 <data_dir>/config.json 的 radar_domains 和 radar_x_accounts_file。从不抛错：写错、读不了的都变成 problem（不带路径）。
+
+def _parse_active_domains(cfg: dict) -> tuple[tuple[tuple[str, str], ...], str | None]:
+    domains_cfg = cfg.get("radar_domains")
+    domains_cfg = domains_cfg if isinstance(domains_cfg, dict) else {}
+
+    def display_name(domain_id: str) -> str:
+        entry = domains_cfg.get(domain_id)
+        nm = entry.get("name") if isinstance(entry, dict) else None
+        return nm.strip() if isinstance(nm, str) and nm.strip() else ALL_DOMAIN_NAMES[domain_id]
+
+    raw = cfg.get("radar_active_domains")
+    if raw is None:
+        return tuple((d, display_name(d)) for d, _ in DOMAINS), None
+    if not isinstance(raw, (list, tuple)):
+        return tuple((d, display_name(d)) for d, _ in DOMAINS), "配置 radar_active_domains 写得不对（要写成领域 id 列表），已用默认领域"
+    if not raw:
+        return tuple((d, display_name(d)) for d, _ in DOMAINS), None
+
+    seen: list[str] = []
+    bad = False
+    for item in raw:
+        if isinstance(item, str) and item in ALL_DOMAIN_NAMES:
+            if item not in seen:
+                seen.append(item)
+        else:
+            bad = True
+    if not seen:
+        return tuple((d, display_name(d)) for d, _ in DOMAINS), "配置 radar_active_domains 里没有合法的领域 id，已用默认领域"
+    prob = "配置 radar_active_domains 里有不认识的领域 id，已忽略" if bad else None
+    return tuple((d, display_name(d)) for d in seen), prob
+
+
+def active_domains(data_dir_or_cfg=None) -> tuple[tuple[str, str], ...]:
+    """当前活跃领域 ((id, 中文名), ...)；未配 radar_active_domains 或为空时返回原有 7 个 DOMAINS。"""
+    if data_dir_or_cfg is None:
+        return DOMAINS
+    if isinstance(data_dir_or_cfg, (list, tuple)):
+        res, _ = _parse_active_domains({"radar_active_domains": list(data_dir_or_cfg)})
+        return res
+    if isinstance(data_dir_or_cfg, (str, Path)):
+        res, _ = _parse_active_domains(_read_config_dict(data_dir_or_cfg))
+        return res
+    if isinstance(data_dir_or_cfg, dict):
+        res, _ = _parse_active_domains(data_dir_or_cfg)
+        return res
+    res, _ = _parse_active_domains({
+        "radar_active_domains": getattr(data_dir_or_cfg, "radar_active_domains", None),
+        "radar_domains": getattr(data_dir_or_cfg, "radar_domains", None),
+    })
+    return res
+
+
+def load_domain_sources(data_dir: Path | str) -> dict[str, dict]:
+    """当前活跃领域各自的来源：{"github": [搜索式], "accounts": {账号: 分组或 None}, "from_boards": bool, "name": 中文名, "problem": 中文说明或 None}。
+
+    读 <data_dir>/config.json 的 radar_active_domains、radar_domains 和 radar_x_accounts_file。从不抛错：写错、读不了的都变成 problem（不带路径）。
     """
-    out = {d: {"github": [], "accounts": {}, "problem": None} for d, _ in DOMAINS}
+    cfg = _read_config_dict(data_dir)
+    active, active_prob = _parse_active_domains(cfg)
+    out = {d: {"github": [], "accounts": {}, "from_boards": False, "name": name, "problem": None} for d, name in active}
 
     def problem(domain, msg):
         have = out[domain]["problem"]
         out[domain]["problem"] = f"{have}；{msg}" if have else msg
 
-    try:
-        cfg = json.loads((Path(data_dir) / "config.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        cfg = {}
-    cfg = cfg if isinstance(cfg, dict) else {}
+    if active_prob:
+        for d in out:
+            problem(d, active_prob)
 
-    domains = cfg.get("radar_domains") or {}
+    domains = cfg.get("radar_domains")
+    if domains is None:
+        domains = {}
     for d in out:
         entry = domains.get(d, {}) if isinstance(domains, dict) else None
-        queries = entry.get("github", []) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            problem(d, '配置 radar_domains 写得不对（每个领域要写成 {"github": ["搜索式"]}）')
+            continue
+        queries = entry.get("github", [])
         if isinstance(queries, list) and all(isinstance(q, str) and q.strip() for q in queries):
             out[d]["github"] = [q.strip() for q in queries]
         else:
             problem(d, '配置 radar_domains 写得不对（每个领域要写成 {"github": ["搜索式"]}）')
+        fb = entry.get("from_boards", False)
+        if isinstance(fb, bool):
+            out[d]["from_boards"] = fb
+        else:
+            problem(d, "配置 radar_domains 的 from_boards 要写成 true 或 false")
+        nm = entry.get("name")
+        if nm is not None:
+            if isinstance(nm, str) and nm.strip():
+                out[d]["name"] = nm.strip()
+            else:
+                problem(d, "配置 radar_domains 的 name 要写成非空文字")
 
     accounts_file = cfg.get("radar_x_accounts_file")
     if accounts_file is None:
@@ -1537,9 +1634,12 @@ def load_domain_sources(data_dir: Path | str) -> dict[str, dict]:
             raise ValueError
     except (OSError, ValueError, TypeError, RuntimeError):
         for d in out:
-            problem(d, "X 账号文件没有或读不了，这个领域没有 X 来源")
+            if d in _ACCOUNT_DOMAINS:
+                problem(d, "X 账号文件没有或读不了，这个领域没有 X 来源")
         return out
     for key, (d, group) in ACCOUNT_KEYS.items():
+        if d not in out:
+            continue
         names = accounts.get(key)
         if not isinstance(names, list):
             problem(d, f"X 账号文件里没有「{key}」的账号列表")
@@ -1555,7 +1655,7 @@ def load_domain_sources(data_dir: Path | str) -> dict[str, dict]:
 
 
 def has_sources(src: dict) -> bool:
-    return bool(src["github"] or src["accounts"])
+    return bool(src.get("github") or src.get("accounts") or src.get("from_boards"))
 
 
 # ---- 打分 ----
@@ -1626,7 +1726,7 @@ def rank_domains(found: dict[str, list[dict]], picked: dict[str, set[str]]) -> d
         must[d] = picked.get(d, set()) | ({first_grouped} if first_grouped else set())
         ranked[d], posts = [], Counter()
         for it in items:
-            who = it["source"] == "x" and it["handle"].lower()
+            who = it["source"] == "x" and (it.get("handle") or "").lower()
             if it["id"] in must[d] or (it["score"] >= DOMAIN_MIN_SCORE and not (who and posts[who] >= POSTS_PER_ACCOUNT)):
                 ranked[d].append(it)
                 posts[who] += 1
@@ -1791,10 +1891,28 @@ def _top(domains: list[dict]) -> dict | None:
     return {"domain": best["domain"], "id": best["id"]} if best else None
 
 
-def _past_domains(db: sqlite3.Connection, day: str) -> dict:
-    """某一天上过页的条目，形状和 get_domains 一样。抓取失败、过期只对今天有意义，这里一律不提；来源后来撤了也照样能翻到。"""
+def shown_domains(db: sqlite3.Connection, day: str, domain_config=None) -> list[tuple[str, str]]:
+    """按规范顺序列出当天上过页的领域，已撤下的旧 id 排在最后。"""
+    shown = {r[0] for r in db.execute(
+        "SELECT DISTINCT domain FROM domain_entries WHERE day=? AND shown_rank IS NOT NULL", (day,)
+    )}
+    names = active_domains({"radar_active_domains": list(ALL_DOMAIN_NAMES), "radar_domains": domain_config})
+    return [(d, name) for d, name in names if d in shown] + [(d, d) for d in sorted(shown - ALL_DOMAIN_NAMES.keys())]
+
+
+def _past_domains(db: sqlite3.Connection, day: str, sources: dict[str, dict] | None = None) -> dict:
+    """翻看历史按当天上榜领域。未配置聚焦时保留旧七领域空板块。"""
+    directory = _db_dir(db)
+    cfg = _read_config_dict(directory) if directory else {}
+    active = ([(d, src.get("name") or ALL_DOMAIN_NAMES.get(d, d)) for d, src in sources.items()]
+              if sources is not None else active_domains(cfg))
+    raw = cfg.get("radar_active_domains")
+    focused = isinstance(raw, list) and any(isinstance(d, str) and d in ALL_DOMAIN_NAMES for d in raw)
+    ordered = shown_domains(db, day, cfg.get("radar_domains"))
+    if not ordered or (not focused and all(d in DOMAIN_NAMES for d, _ in ordered)):
+        ordered = active
     domains = []
-    for domain, name in DOMAINS:
+    for domain, name in ordered:
         row = db.execute("SELECT picked_at FROM domain_days WHERE domain=? AND day=?", (domain, day)).fetchone()
         domains.append({"id": domain, "name": name, "picked": bool(row and row["picked_at"]), "note": None,
                         "items": _domain_items(db, domain, day, shown=True)})
@@ -1809,9 +1927,15 @@ def get_days(db: sqlite3.Connection, sources: dict[str, dict] | None = None, *, 
         "COUNT(DISTINCT CASE WHEN i.is_read=0 THEN e.item_id END) AS unread "
         "FROM domain_entries e JOIN items i ON i.id = e.item_id "
         "WHERE e.shown_rank IS NOT NULL GROUP BY e.day ORDER BY e.day DESC").fetchall()
-    latest = max((r["day"] for domain, _ in DOMAINS
-                  if (sources is None or has_sources(sources[domain])) and (r := _domain_day(db, domain))), default=None)
-    return {"today": now_iso(now)[:10], "latest": latest, "days": [dict(r) for r in rows]}
+    domain_ids = ([d for d, src in sources.items() if has_sources(src)] if sources is not None
+                  else [d for d, _ in active_domains(_db_dir(db))])
+    latest = max((r["day"] for d in domain_ids if (r := _domain_day(db, d))), default=None)
+    # 从历史页返回时也要知道默认页当天是否只展示了部分领域。日历仍取全库日期。
+    default_total = sum(r["total"] for r in db.execute(
+        "SELECT domain, COUNT(*) AS total FROM domain_entries WHERE day=? AND shown_rank IS NOT NULL GROUP BY domain",
+        (latest,),
+    ) if r["domain"] in domain_ids)
+    return {"today": now_iso(now)[:10], "latest": latest, "default_total": default_total, "days": [dict(r) for r in rows]}
 
 
 _FETCH_AT_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d", re.ASCII)
@@ -1864,13 +1988,13 @@ def next_fetch_at(
 def get_domains(db: sqlite3.Connection, sources: dict[str, dict], *, candidates: bool = False,
                 day: str | None = None, now: datetime | None = None,
                 fetch_at=None, tz: str | ZoneInfo | None = None) -> dict:
-    """7 个领域的推荐（candidates=True 时 items 换成全部候选）。sources 来自 load_domain_sources。
+    """当前活跃领域的推荐（candidates=True 时 items 换成全部候选）。sources 来自 load_domain_sources。
     给了 day 就是翻那一天上过页的。"""
     if day is not None:
-        return _past_domains(db, parse_day(day))
+        return _past_domains(db, parse_day(day), sources=sources)
     domains, days, runs = [], [], []
-    for domain, name in DOMAINS:
-        src = sources[domain]
+    for domain, src in sources.items():
+        name = src.get("name") or ALL_DOMAIN_NAMES.get(domain, domain)
         notes = [src["problem"]] if src["problem"] else []
         items: list[dict] = []
         picked = False
@@ -1894,9 +2018,11 @@ def get_domains(db: sqlite3.Connection, sources: dict[str, dict], *, candidates:
                 if latest["note"]:
                     notes.append(latest["note"])
                 shown = _shown_count(db, domain, latest["day"])  # 候选接口也按页面上的条数说
+                fb = bool(src.get("from_boards"))
+                expected = sum(n for s, n in SHOWN_BY_SOURCE.items() if fb or src["accounts" if s == "x" else s])
                 if not shown:
                     notes.append("今天没有够格的")
-                elif not picked and shown < sum(n for s, n in SHOWN_BY_SOURCE.items() if src["accounts" if s == "x" else s]):
+                elif not picked and shown < expected:
                     notes.append(f"今天够格的只有 {shown} 条")
         elif not notes:
             notes.append(NO_SOURCES)
@@ -1942,20 +2068,20 @@ def _validate_picks(payload) -> list[tuple[str, str]]:
 
 def save_picks(db: sqlite3.Connection, domain: str, payload, *, now: datetime | None = None) -> None:
     """写某领域当天挑中的条目（顺序就是名次，GitHub、X 各算各的；整批替换上次挑的）；有一条不合规、哪边超名额都全不写。空列表 = 今天没有够格的。"""
-    if domain not in DOMAIN_NAMES:
+    if domain not in ALL_DOMAIN_NAMES:
         raise NotFoundError(f"没有这个领域：{domain}")
     picks = _validate_picks(payload)
     with db:
         db.execute("BEGIN IMMEDIATE")
         latest = _domain_day(db, domain)
         if latest is None:
-            raise ValidationError(f"{DOMAIN_NAMES[domain]}还没有候选，先抓一次")
+            raise ValidationError(f"{ALL_DOMAIN_NAMES[domain]}还没有候选，先抓一次")
         have = {r["id"]: r["source"] for r in db.execute(
             "SELECT i.id, i.source FROM domain_entries e JOIN items i ON i.id = e.item_id WHERE e.domain=? AND e.day=?",
             (domain, latest["day"]))}
         for item_id, _ in picks:
             if item_id not in have:
-                raise ValidationError(f"{item_id} 不在{DOMAIN_NAMES[domain]} {latest['day']} 的候选里")
+                raise ValidationError(f"{item_id} 不在{ALL_DOMAIN_NAMES[domain]} {latest['day']} 的候选里")
         count = Counter(have[item_id] for item_id, _ in picks)
         over = [f"{SOURCE_LABELS[s]} 最多 {n} 条，这次给了 {count[s]} 条" for s, n in SHOWN_BY_SOURCE.items() if count[s] > n]
         if over:

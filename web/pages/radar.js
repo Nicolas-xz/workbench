@@ -707,7 +707,10 @@ export async function render(root, alive) {
   const domainOf = o => data?.domains.find(d => d.items.includes(o));
   const shown = xs => xs.filter(o => !only || !o.is_read);
   const todayStr = () => days?.today || localWall(Date.now()).slice(0, 10);
-  const latest = () => days?.latest || data?.date || todayStr();
+  const calendarEnd = () => {
+    const newest = days?.days[0]?.day;
+    return newest && (!days.latest || newest > days.latest) ? newest : days?.latest || data?.date || todayStr();
+  };
   const isToday = () => !data?.date || data.date === todayStr();
   const when = () => (isToday() ? '今天' : '那天');
 
@@ -870,7 +873,7 @@ export async function render(root, alive) {
     return true;
   }
 
-  const weekOf = () => (view.day && days ? Math.max(0, Math.floor(daysApart(latest(), view.day) / 7)) : 0);
+  const weekOf = () => (view.day && days ? Math.max(0, Math.floor(daysApart(calendarEnd(), view.day) / 7)) : 0);
 
   async function turnDay() {
     if (days) {
@@ -939,15 +942,19 @@ export async function render(root, alive) {
   }
 
   function daysCard() {
-    if (!days?.days?.length || !data?.date) return null;
+    if (!days?.days?.length) return null;
     const today = todayStr();
-    const chosen = view.day || latest();
+    const chosen = view.day || data.date;
+    const visible = items();
+    const defaultDay = days.latest || (!view.day && data.date);
+    const defaultTotal = view.day ? days.default_total : visible.length;
     const listed = new Map(days.days.map(d => [d.day, d]));
-    const span = Math.ceil(Math.max(7, daysApart(latest(), days.days.at(-1).day) + 1) / 7) * 7;
-    const count = day => (day === data.date
-      ? { day, total: items().length, unread: items().filter(o => !o.is_read).length }
+    const end = calendarEnd();
+    const span = Math.ceil(Math.max(7, daysApart(end, days.days.at(-1).day) + 1) / 7) * 7;
+    const count = day => (day === data.date && !(listed.get(day)?.total > visible.length)
+      ? { day, total: visible.length, unread: visible.filter(o => !o.is_read).length }
       : listed.get(day) || { day, total: 0, unread: 0 });
-    const all = Array.from({ length: span }, (_, n) => count(dayBefore(latest(), n)));
+    const all = Array.from({ length: span }, (_, n) => count(dayBefore(end, n)));
     const size = d => (only ? d.unread : d.total);
     const top = Math.max(1, ...all.map(size));
     const now = count(chosen);
@@ -977,7 +984,7 @@ export async function render(root, alive) {
         !only && h('span', { class: 'all' }, `${dayText(chosen, today)} ${now.total} 条`)),
       h('div', { class: 'cols' }, week.map(d => {
         const label = `${dayText(d.day, today)}，${!d.total ? '没有新的' : only ? `没看 ${d.unread} 条` : `${d.total} 条，没看 ${d.unread} 条`}`;
-        const toDay = d.day === latest() ? null : d.day;
+        const toDay = d.day === defaultDay && !(d.total > defaultTotal) ? null : d.day;
         return h('a', {
           class: 'day', href: radarHash({ day: toDay }), 'data-key': d.day,
           'aria-current': d.day === chosen ? 'page' : null,

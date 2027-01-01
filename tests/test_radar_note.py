@@ -770,3 +770,27 @@ def test_rerun_with_nothing_new_does_not_rewrite_the_file(tmp_path, capsys, bom)
     assert tool.main([*args, "--day", DAY]) == 0
     after = note.stat()
     assert (after.st_mtime_ns, after.st_ino) == (before.st_mtime_ns, before.st_ino) and "没变" in capsys.readouterr().out
+
+
+def test_focus_repair_trending_note(tmp_path):
+    db = radar.connect(tmp_path / "radar.db")
+    radar.save_domain_day(db, "trending", DAY, [_item("gh:o/hot", "o/hot")], started_at=f"{DAY}T08:30:00+01:00")
+    note = _tool().render(db, DAY)
+    db.close()
+    assert note and "## 全网热门风向" in note and "o/hot" in note
+
+
+def test_focus_repair_mixed_note(tmp_path):
+    args, note = _setup(tmp_path)
+    path = Path(args[1])
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["radar_domains"] = {"trending": {"name": "热门 [[榜]]"}, "workbench": {"name": "工程"}}
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    db = radar.connect(path.parent / "radar.db")
+    for d in ("trending", "workbench", "creator"):
+        radar.save_domain_day(db, d, DAY, [_item(f"gh:o/{d}", f"o/{d}")], started_at=f"{DAY}T08:30:00+01:00")
+    db.close()
+    assert _tool().main([*args, "--day", DAY]) == 0
+    assert re.findall(r"^## (.+)$", note.read_text(encoding="utf-8"), re.M) == [
+        "AI 产品", "自媒体短视频", "工程", r"热门 \[\[榜\]\]",
+    ]

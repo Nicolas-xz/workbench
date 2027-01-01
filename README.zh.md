@@ -66,7 +66,7 @@
 | about_me、french_scenes | 学习者介绍、法语场景与中文翻译 |
 | bus_url、commute_hint | 到站数据网址和常用线路 |
 | coach_monthly_usd | 健身教练月预算（美元），null 不限 |
-| radar_domains、radar_x_accounts_file、radar_fetch_at | 领域搜索式、账号文件、仅供显示的定时抓取时间（不会创建任务） |
+| radar_domains、radar_active_domains、radar_x_accounts_file、radar_fetch_at | 领域来源与自定义名、聚焦领域列表、账号文件、仅供显示的定时抓取时间（不会创建任务） |
 | radar_x_source、radar_rsshub_dir、radar_x_handles、radar_x_filter_handles | X 来源、RSSHub 目录、关注和过滤名单 |
 | radar_x_max_per_handle、radar_x_max_reads_per_run | 每个账号、每次运行的读取上限 |
 
@@ -179,23 +179,28 @@ X 榜默认经本机的 [RSSHub](https://docs.rsshub.app/) 读关注名单里每
 
    用户名对应的 id 缓存在 `data/x_users.json`。单价与花费上限以控制台为准。
 
-### 按领域推荐（7 个领域）
+### 按领域推荐（默认 7 个领域，支持聚焦配置）
 
-三个榜之外，另按 7 个领域推荐（每个领域 GitHub 最多 3 条、X 最多 2 条）：`ai_product`、`creator`、`learning`、`pkm`、`workbench`、`ui_design`、`quant`。
+三个榜之外，另按领域推荐（每个领域 GitHub 最多 3 条、X 最多 3 条）：默认 7 个领域为 `ai_product`、`creator`、`learning`、`pkm`、`workbench`、`ui_design`、`quant`，另内置 `trending`（「全网热门风向」，配 `from_boards: true` 从三个总榜破圈汇总并排除其他活跃领域重复项）。
 
 ```bash
 uv run python tools/radar_fetch.py --board domains
 ```
 
 ```json
-"radar_domains": {"quant": {"github": ["topic:backtesting", "topic:algorithmic-trading stars:>100"]}},
+"radar_active_domains": ["workbench", "ui_design", "creator", "trending"],
+"radar_domains": {
+  "workbench": {"github": ["topic:self-hosted stars:>1000"], "name": "AI 工程与智能体"},
+  "trending": {"from_boards": true}
+},
 "radar_x_accounts_file": "C:/path/to/x-accounts.json"
 ```
 
+- `radar_active_domains`（可选）：只启用并按顺序展示指定的领域；留空或 `null` 时保持原有 7 个领域。可在 `radar_domains.<id>.name` 覆盖展示名；翻看历史日期仍保留旧领域数据。
 - `radar_x_accounts_file` 的 8 个固定键：`AI产品`、`自媒体`、`学习方法`、`知识管理`、`工作台`、`设计`、`量化`、`法语`（法语归到学习方法，带 `group: "法语"`）。
 - `radar_fetch_at`（可选）：本地定时抓取钟点 `"HH:MM"`，仅用于界面显示。
 - 打分（0–100，低于 40 不进候选）：GitHub 按近 7 天涨星（75）+ 总星数（25）对数加权；X 按点赞（45）+ 相对平时倍数（30）+ 新鲜度（25）。未挑之前按规则放够格条目（≥55 分，X 另要 ≥50 赞）。
-- 主要接口：`GET /api/radar/domains`（支持 `?day=YYYY-MM-DD`）、`GET /api/radar/days`、`GET /api/radar/domains/candidates`、`POST /api/radar/domains/<领域>/picks`。
+- 主要接口：`GET /api/radar/domains`（支持 `?day=YYYY-MM-DD`）、`GET /api/radar/days`、`GET /api/radar/domains/candidates`、`POST /api/radar/domains/<领域>/picks`、`GET /api/radar/queue`（支持 `?domains_only=true` 仅返回手动排队与活跃领域已挑中条目）。
 
 ### 每天一份进知识库
 

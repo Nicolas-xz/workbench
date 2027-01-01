@@ -1387,10 +1387,12 @@ def api_radar_board(board: str | None = None, all: str | None = None):  # noqa: 
 
 
 @app.get("/api/radar/queue")
-def api_radar_queue():
-    db = _radar_db()
+def api_radar_queue(domains_only: bool = False):
+    cfg = load_config()
+    path = radar.path_for(cfg)
+    db = radar.connect(path)
     try:
-        return radar.get_queue(db)
+        return radar.get_queue(db, domains_only=domains_only, domains=radar.active_domains(path.parent))
     finally:
         db.close()
 
@@ -1439,9 +1441,15 @@ def _radar_write_picks(domain: str, body):
     db = _radar_db()
     try:
         radar.save_picks(db, domain, body)
+        found = next((d for d in _radar_domains(candidates=False)["domains"] if d["id"] == domain), None)
+        if found is not None:
+            return found
+        latest = radar._domain_day(db, domain)
+        items = radar._domain_items(db, domain, latest["day"], shown=True) if latest is not None else []
+        return {"id": domain, "name": radar.ALL_DOMAIN_NAMES[domain], "picked": bool(latest and latest["picked_at"]),
+                "note": None, "items": items}
     finally:
         db.close()
-    return next(d for d in _radar_domains(candidates=False)["domains"] if d["id"] == domain)
 
 
 @app.post("/api/radar/domains/{domain}/picks")

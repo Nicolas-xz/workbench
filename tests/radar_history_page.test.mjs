@@ -32,8 +32,9 @@ const OLD = { tldr: '旧讲解的一句话。', sections: [sec('pain', '解决�
 const DIVES = { 'gh:o/new': NEW, 'gh:o/old': OLD };
 const DAYS = { [D0]: ['gh:o/new', 'gh:o/old', 'x:1'], [D1]: ['gh:o/b', 'gh:o/c'], [D2]: ['gh:o/seen'] };
 const DESC = '一个没有讲解的帖子，原文就是它的正文，要和别的正文一样好读。'.repeat(4);
-let read, posts, failWrite, failDays, dayIds, slowDay, hits, slowState;
+let focusPage, read, posts, failWrite, failDays, dayIds, slowDay, hits, slowState;
 const reset = () => {
+  focusPage = null;
   read = new Set(['gh:o/seen', 'gh:o/c']);
   posts = [];
   failWrite = false;
@@ -70,7 +71,7 @@ const item = (id, rank) => ({
   handle: id.startsWith('x:') ? '@alice' : null,
   posted_at: null,
 });
-const domainsBody = day => {
+const domainsBody = (day, groups = null) => {
   const ids = dayIds[day] || [];
   const items = ids.map(id => item(id, ids.filter(o => o.startsWith('x:') === id.startsWith('x:')).indexOf(id) + 1));
   return {
@@ -78,14 +79,16 @@ const domainsBody = day => {
     as_of: `${day}T08:30:00+01:00`,
     stale: false,
     top: items[0] ? { domain: 'ai_product', id: items[0].id } : null,
-    domains: [['ai_product', 'AI 产品', items], ['quant', '量化交易', []]].map(([id, name, its]) => ({
+    domains: (groups ? groups.map(id => [id, id, items.splice(0, 1)]) :
+      [['ai_product', 'AI 产品', items], ['quant', '量化交易', []]]).map(([id, name, its]) => ({
       id, name, picked: true, note: null, items: its,
     })),
   };
 };
 const daysBody = () => ({
-  today: D0,
-  latest: D0,
+  today: focusPage ? '2027-01-01' : D0,
+  default_total: focusPage?.domains.flatMap(d => d.items).length,
+  latest: focusPage?.date ?? D0,
   days: Object.entries(dayIds)
     .filter(([, ids]) => ids.length)
     .map(([day, ids]) => ({ day, total: ids.length, unread: ids.filter(i => !read.has(i)).length })),
@@ -97,7 +100,7 @@ const server = http.createServer((q, r) => {
   if (p === '/api/events') return r.writeHead(200, { 'Content-Type': 'text/event-stream' }).write('retry: 60000\n\n');
   if (p === '/api/radar/domains') {
     const day = u.searchParams.get('day');
-    const body = domainsBody(day ?? D0);
+    const body = day ? domainsBody(day, focusPage?.historyGroups) : focusPage ?? domainsBody(D0);
     hits.domains++;
     return void setTimeout(() => json(r, day ? { ...body, as_of: null } : body), day && day === slowDay ? 500 : 0);
   }
@@ -249,6 +252,7 @@ test('只看没看的：看过的收起来，都看完时写一句话并能退�
 });
 
 test('只看没看的时候进一个全看完的领域页也写一句话', async () => {
+  focusPage = null;
   read = new Set([...DAYS[D0]]);
   await go('#/radar?d=ai_product');
   await click('.k-toggle[data-key=only]');
@@ -433,4 +437,31 @@ test('只看没看的：「看过」还没存完就关掉最后一条，存完�
   await until("!!document.querySelector('.pg-radar .lead.blank')", '存完重画');
   assert.equal(await ev("document.activeElement === document.querySelector('.k-toggle[data-key=only]')"), true, '存完重画后焦点回到「只看没看的」开关');
   await tap('.k-toggle[data-key=only]');
+});
+
+
+test('聚焦切换后默认页只有三条，昨天仍能打开七条', async () => {
+  const day = '2026-12-31';
+  dayIds = { [day]: DAYS[D0] };
+  focusPage = domainsBody(day, ['workbench', 'ui_design', 'creator', 'trending']);
+  focusPage.top.domain = 'workbench';
+  focusPage.historyGroups = ['ai_product', 'creator', 'learning', 'pkm', 'workbench', 'ui_design', 'quant'];
+  dayIds[day] = [...DAYS[D0], 'gh:o/d', 'gh:o/e', 'gh:o/f', 'gh:o/g'];
+  await go('#/radar');
+  assert.equal((await shown()).length, 3);
+  assert.match(await ev(`document.querySelector('.day[data-key="${day}"] .sr').textContent`), /昨天.*7 条.*没看 7 条/);
+  await click(`.day[data-key="${day}"]`);
+  await until(`location.hash==='#/radar?day=${day}' && !!document.querySelector('[data-id="gh:o/g"]')`, '完整历史');
+  assert.deepEqual((await shown()).sort(), [...dayIds[day]].sort());
+});
+
+test('聚焦切换后旧领域日期晚于默认页，仍可访问', async () => {
+  dayIds = { '2026-12-30': ['gh:o/d'], '2026-12-29': ['gh:o/e'], '2026-12-28': DAYS[D0] };
+  focusPage = domainsBody('2026-12-28');
+  await go('#/radar');
+  for (const day of ['2026-12-30', '2026-12-29']) {
+    assert.equal(await ev(`document.querySelector('.day[data-key="${day}"]')?.getAttribute('href')`), `#/radar?day=${day}`);
+  }
+  await click('.day[data-key="2026-12-30"]');
+  await until(`!!document.querySelector('[data-id="gh:o/d"]')`, '旧领域最新一天');
 });
