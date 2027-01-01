@@ -1,11 +1,10 @@
-import json
-import os
 import re
 import shutil
-import tempfile
 import threading
 from datetime import datetime
 from pathlib import Path
+
+from workbench.io_util import read_json, write_json
 
 DICTS = ("done", "picks", "open", "watch", "tasked")
 LISTS = ("wrong", "dates")  # 真实数据里这两个是字符串数组
@@ -80,7 +79,7 @@ def _load(p):
         return None, False
     # 读不到（OSError，比如被同步软件暂时占着）直接抛出去，不当坏文件覆盖
     try:
-        d = json.loads(p.read_text(encoding="utf-8-sig"))
+        d = read_json(p)
     except ValueError:
         return None, True
     return (_normalise(d), False) if isinstance(d, dict) else (None, True)
@@ -98,14 +97,5 @@ def write(path, incoming):
             shutil.copyfile(p, p.with_name(f"{p.name}.corrupt-{datetime.now():%Y%m%d%H%M%S%f}.bak"))
         out = merge(old, _normalise(incoming))
         p.parent.mkdir(parents=True, exist_ok=True)
-        if old:
-            shutil.copyfile(p, p.with_name(p.name + ".bak"))
-        fd, tmp = tempfile.mkstemp(dir=p.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(out, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, p)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        write_json(p, out, indent=2, backup=bool(old))
     return out

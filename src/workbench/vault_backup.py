@@ -18,6 +18,7 @@ from datetime import date
 from pathlib import Path
 
 from workbench.config import load_config
+from workbench.io_util import atomic_file
 
 log = logging.getLogger(__name__)
 DEST = Path.home() / "备份" / "知识库"
@@ -59,16 +60,13 @@ def scan(vault: Path) -> tuple[list[tuple[Path, str]], int, int, int]:
 
 def _write_zip(target: Path, items: list[tuple[Path, str]]) -> int:
     """先写 .tmp 再改名，半路出错不留半个备份；返回读不了的个数。"""
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.unlink(missing_ok=True)
     bad = 0
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+    with atomic_file(target) as stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zf:
         for path, rel in items:
             try:
                 zf.write(path, rel)
             except OSError:  # 被 Obsidian 占着等：这一个跳过，别拖垮整份
                 bad += 1
-    tmp.replace(target)
     return bad
 
 

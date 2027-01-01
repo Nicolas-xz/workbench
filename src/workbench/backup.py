@@ -8,6 +8,7 @@ import logging
 import re
 import shutil
 import sqlite3
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -23,9 +24,21 @@ def run(data_dir: Path, dest: Path = DEST, today: date | None = None) -> Path | 
     target = dest / (today or date.today()).isoformat()
     if target.exists():
         return None
-    tmp = dest / (target.name + ".tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest, suffix=".tmp") as work:
+        tmp = Path(work)
+        _copy_data(data_dir, tmp)
+        try:
+            tmp.rename(target)
+        except FileExistsError:  # 另一进程已备好今天这份
+            return None
+    old = sorted(d for d in dest.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d\d-\d\d", d.name))
+    for d in old[:-KEEP]:
+        shutil.rmtree(d)
+    return target
+
+
+def _copy_data(data_dir: Path, tmp: Path) -> None:
     for p in sorted(data_dir.iterdir()):
         if p.suffix == ".db":
             # 用 SQLite 自己的备份接口：工作台正在写也能拿到一致的一份，直接复制文件可能拷到写了一半的
@@ -39,11 +52,6 @@ def run(data_dir: Path, dest: Path = DEST, today: date | None = None) -> Path | 
             shutil.copy2(p, tmp / p.name)
         elif p.is_dir() and p.name == "chat":
             shutil.copytree(p, tmp / p.name)
-    tmp.rename(target)
-    old = sorted(d for d in dest.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d\d-\d\d", d.name))
-    for d in old[:-KEEP]:
-        shutil.rmtree(d)
-    return target
 
 
 async def loop(load_config) -> None:

@@ -451,22 +451,11 @@ def test_handles_validated_and_deduplicated(tmp_path, monkeypatch):
 
 # ---- 开关、和 GitHub 榜隔离 ----
 
-def test_source_api_uses_card_c_code(tmp_path, monkeypatch, capsys):
-    import tools.radar_fetch as rf
-
+def test_source_api_is_retired_without_network(tmp_path, monkeypatch, capsys):
     data = _setup(tmp_path, radar_x_source="api")
-    called = {}
-
-    def fake_api(handles, **kw):
-        called["handles"] = handles
-        called["kw"] = kw
-        raise radar.XFetchError("没配置 X token（环境变量 X_BEARER_TOKEN 或 data/x_api.env）")
-
-    monkeypatch.setattr(radar, "fetch_x", fake_api)
-    fake = _install(monkeypatch, FakeRSSHub())
-    rc = rf.run_fetch(board="x_hot", data_dir=data, now=NOW_X)
-    assert rc == 1 and called["handles"] == ["fixture_acct"]
-    assert "rsshub_dir" not in called["kw"]
+    fake = FakeRSSHub()
+    rc, board = _run(data, monkeypatch, capsys, fake)
+    assert rc == 1 and "已退役付费 X 官方 API，请改用本机 rsshub" in board["error"]
     assert fake.urls == [] and fake.spawned == []
 
 

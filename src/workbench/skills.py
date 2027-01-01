@@ -1,8 +1,8 @@
-"""技能清单底账：把编码课、AI 原理课、学习路线、学校课程里已学完/勾完的条目整份写进知识库的 技能清单.md（放哪个文件夹看 config 的 skills_dir）。"""
+"""技能清单底账：把 AI 原理课、学习路线、学校课程里已学完/勾完的条目整份写进知识库的 技能清单.md（放哪个文件夹看 config 的 skills_dir）。"""
 import re
 from pathlib import Path
 
-from workbench import code_course, lessons, review, route
+from workbench import lessons, review, route
 from workbench.schedule_edit import _write_atomic
 
 FILE = "技能清单.md"
@@ -31,26 +31,6 @@ def _clean_wikilinks(text: str) -> str:
 def _french_name(code: str) -> str:
     s = _CODE_PREFIX_RE.sub("", (code or "").strip()).strip()
     return s if re.search(r"[A-Za-z]", s) else ""
-
-
-def _code_group(cfg, exps: list[dict]) -> list[str]:
-    st = code_course._state(cfg)
-    lv = code_course.levels(cfg, exps)
-    done_exps: dict[str, list[str]] = {}
-    for e in exps:
-        if e.get("lesson") and e.get("done"):
-            done_exps.setdefault(e["lesson"], []).append(e["id"])
-    rows: list[tuple[str | None, str]] = []
-    for x in lv:
-        for l in x["lessons"]:
-            if l.get("status") != "passed":
-                continue
-            lid = l["id"]
-            dt = _iso_date((st.get(lid) or {}).get("passed"))
-            ex_ids = done_exps.get(lid) or []
-            ev = f"{lid} · 实验 {'、'.join(ex_ids)}" if ex_ids else lid
-            rows.append((dt, f"- {l['title']} · {ev} · {dt or '—'}"))
-    return _sort_lines(rows)
 
 
 def _ai_group(cfg) -> list[str]:
@@ -109,20 +89,18 @@ def _safe(fn, default):
 
 
 def build(cfg, exps: list[dict]) -> str:
-    """从四个现有来源现算底账 Markdown，不写盘；单个来源异常时只置空该组。"""
-    code_lines = _safe(lambda: _code_group(cfg, exps), [])
+    """从三个来源现算底账 Markdown，不写盘；单个来源异常时只置空该组。"""
     ai_lines = _safe(lambda: _ai_group(cfg), [])
     route_lines = _safe(lambda: _route_group(cfg, exps), [])
     review_groups, review_count = _safe(lambda: _review_group(cfg), ([], 0))
 
     summary = (
-        f"Python 编码 {len(code_lines)} 课 · AI 原理与 Agent {len(ai_lines)} 课"
+        f"AI 原理与 Agent {len(ai_lines)} 课"
         f" · 学习路线 {len(route_lines)} 步 · 学校课程 {review_count} 章"
     )
     out = [HEAD, "", summary]
 
     for title, lines in (
-        ("## Python 编码", code_lines),
         ("## AI 原理与 Agent 工程", ai_lines),
         ("## 学习路线", route_lines),
     ):
@@ -146,7 +124,6 @@ def mirror(cfg, exps: list[dict]) -> str | None:
     if not getattr(cfg, "vault_dir", None):
         return "vault_dir 未配置"
     try:
-        code_course._state(cfg, strict=True)
         text = build(cfg, exps)
         out = Path(cfg.vault_dir) / str(cfg.skills_dir or "") / FILE
         out.parent.mkdir(parents=True, exist_ok=True)

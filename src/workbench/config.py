@@ -1,10 +1,11 @@
 import dataclasses
-import json
 import logging
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+from workbench.io_util import read_json
 
 
 @dataclass
@@ -24,7 +25,7 @@ class Config:
     vault_dir: Path | None = None   # 知识库根目录：健身记录、没懂的问题抄进这里；没有就不抄（测试默认不配，碰不到真库）
     practice_dir: Path | None = None  # 动手练习场文件夹；没配就用工作台仓库旁边的 练习场/
     # 前沿雷达 X 榜：tools/radar_fetch.py 自己读原始 JSON 并校验（见 README），登记在这里只为不被当成拼错的键
-    radar_x_source: str = "rsshub"  # "rsshub" 或 "api"
+    radar_x_source: str = "rsshub"
     radar_rsshub_dir: str | None = None
     radar_x_handles: list | None = None
     radar_x_filter_handles: list | None = None  # 名单里不专讲 AI 的账号：只有它们的帖子还过关键词表
@@ -44,6 +45,13 @@ class Config:
     manage_schedule: bool = False  # 仅显式 true 允许新建日程中的日期
     usage_sources: dict | None = None  # 可选：本机 AI 额度与 Token 日志来源（仅本机 data/config.json 填，公开版默认关闭）
 
+    def __post_init__(self):
+        if self.radar_x_source == "api":
+            raise ValueError(X_API_RETIRED)
+
+
+X_API_RETIRED = "已退役付费 X 官方 API，请改用本机 rsshub"
+
 
 def learning_dir(cfg) -> Path | None:
     if cfg.map_progress_json:
@@ -53,8 +61,15 @@ def learning_dir(cfg) -> Path | None:
     return None
 
 
+def tutor_path(cfg, day: str) -> Path:
+    directory = learning_dir(cfg)
+    if directory is None:
+        raise FileNotFoundError("还没配置学习目录")
+    return directory / "编码课" / "AI老师对话" / f"{day}｜AI老师对话.md"
+
+
 def load_config(path: Path = Path("data/config.json")) -> Config:
-    return from_raw(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+    return from_raw(read_json(Path(path)))
 
 
 def unknown_key(k) -> str:

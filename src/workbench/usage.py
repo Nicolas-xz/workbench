@@ -13,6 +13,7 @@ import stat
 import threading
 import time
 from datetime import date, datetime, time as dt_time, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -373,96 +374,54 @@ def _load_orca_usage_json(path_str: str, provider_label: str, tz: ZoneInfo,
     return agg, scan_dt
 
 
-def _read_orca_claude_usage(path_str: str, tz: ZoneInfo,
-                            warnings: list[str]) -> tuple[dict[date, dict[str, int]], datetime | None]:
-    totals: dict[date, dict[str, int]] = {}
-    agg, scan_dt = _load_orca_usage_json(path_str, "Claude", tz, warnings)
-    if agg is None:
-        return totals, scan_dt
+def _tokens(row: dict, provider: str, *, orca: bool) -> tuple:
+    inp = _nonneg_int(row.get("inputTokens" if orca else "input_tokens"))
+    out = _nonneg_int(row.get("outputTokens" if orca else "output_tokens"))
+    if provider == "Claude":
+        read = _nonneg_int(row.get("cacheReadTokens" if orca else "cache_read_input_tokens"))
+        write = _nonneg_int(row.get("cacheWriteTokens" if orca else "cache_creation_input_tokens"))
+        inp += read + write
+        return inp, out, read, write, inp + out, 0
+    # Codex 的输入已含缓存，推理也已计入输出。
+    read = min(inp, _nonneg_int(row.get("cachedInputTokens" if orca else "cached_input_tokens")))
+    write = _nonneg_int(row.get("cacheWriteTokens" if orca else "cache_write_input_tokens"))
+    reasoning = _nonneg_int(row.get("reasoningOutputTokens" if orca else "reasoning_output_tokens"))
+    total = _nonneg_int(row.get("totalTokens" if orca else "total_tokens"))
+    return inp, out, read, write, max(total, inp + out), reasoning
 
-    bad_row = False
-    for row in agg:
-        if not isinstance(row, dict):
-            bad_row = True
-            continue
-        day = _parse_day_str(row.get("day"))
+
+def _add_tokens(totals, day, tokens):
+    inp, out, read, write, total, reasoning = tokens
+    if day not in totals:
+        totals[day] = dict(input_tokens=0, output_tokens=0, cache_read_tokens=0,
+                           cache_write_tokens=0, total_tokens=0, reasoning_output_tokens=0)
+    bucket = totals[day]
+    bucket["input_tokens"] += inp
+    bucket["output_tokens"] += out
+    bucket["cache_read_tokens"] += read
+    bucket["cache_write_tokens"] += write
+    bucket["total_tokens"] += total
+    bucket["reasoning_output_tokens"] += reasoning
+
+
+def _read_orca_usage(provider, path_str, tz, warnings):
+    rows, scan_dt = _load_orca_usage_json(path_str, provider, tz, warnings)
+    totals = {}
+    for row in rows or ():
+        day = _parse_day_str(row.get("day")) if isinstance(row, dict) else None
         if day is None or any(_out_of_range(v) for v in row.values()):
-            bad_row = True
+            _add_warning(warnings, f"部分 {provider} 预聚合用量记录格式异常，已跳过")
             continue
-        raw_in = _nonneg_int(row.get("inputTokens"))
-        c_read = _nonneg_int(row.get("cacheReadTokens"))
-        c_write = _nonneg_int(row.get("cacheWriteTokens"))
-        out_tok = _nonneg_int(row.get("outputTokens"))
-        total_in = raw_in + c_read + c_write
-        total = total_in + out_tok
-        b = totals.setdefault(day, {
-            "total_tokens": 0, "input_tokens": 0, "output_tokens": 0,
-            "cache_read_tokens": 0, "cache_write_tokens": 0,
-        })
-        b["input_tokens"] += total_in
-        b["output_tokens"] += out_tok
-        b["cache_read_tokens"] += c_read
-        b["cache_write_tokens"] += c_write
-        b["total_tokens"] += total
-
-    if bad_row:
-        _add_warning(warnings, "部分 Claude 预聚合用量记录格式异常，已跳过")
+        _add_tokens(totals, day, _tokens(row, provider, orca=True))
     return totals, scan_dt
 
 
-def _read_orca_codex_usage(path_str: str, tz: ZoneInfo,
-                           warnings: list[str]) -> tuple[dict[date, dict[str, int]], datetime | None]:
-    totals: dict[date, dict[str, int]] = {}
-    agg, scan_dt = _load_orca_usage_json(path_str, "Codex", tz, warnings)
-    if agg is None:
-        return totals, scan_dt
-
-    bad_row = False
-    for row in agg:
-        if not isinstance(row, dict):
-            bad_row = True
-            continue
-        day = _parse_day_str(row.get("day"))
-        if day is None or any(_out_of_range(v) for v in row.values()):
-            bad_row = True
-            continue
-        inp = _nonneg_int(row.get("inputTokens"))
-        cached = min(_nonneg_int(row.get("cachedInputTokens")), inp)
-        c_write = _nonneg_int(row.get("cacheWriteTokens"))
-        out_tok = _nonneg_int(row.get("outputTokens"))
-        reasoning = _nonneg_int(row.get("reasoningOutputTokens"))
-        tot = _opt_nonneg_int(row.get("totalTokens"))
-        total = tot if (tot is not None and tot >= inp + out_tok) else (inp + out_tok)
-        b = totals.setdefault(day, {
-            "total_tokens": 0, "input_tokens": 0, "output_tokens": 0,
-            "cache_read_tokens": 0, "cache_write_tokens": 0, "reasoning_output_tokens": 0,
-        })
-        b["total_tokens"] += total
-        b["input_tokens"] += inp
-        b["output_tokens"] += out_tok
-        b["cache_read_tokens"] += cached
-        b["cache_write_tokens"] += c_write
-        b["reasoning_output_tokens"] += reasoning
-
-    if bad_row:
-        _add_warning(warnings, "部分 Codex 预聚合用量记录格式异常，已跳过")
-    return totals, scan_dt
-
-
-def _scan_claude(claude_dir: str | None, mtime_cutoff: float, tz: ZoneInfo,
-                 warnings: list[str]) -> dict[date, dict[str, int]]:
-    totals: dict[date, dict[str, int]] = {}
-    if not claude_dir:
-        return totals
-    files = _collect_jsonl_files(claude_dir, mtime_cutoff, "Claude", warnings)
-    if not files:
-        return totals
-
-    dedup: dict[tuple, tuple[float, int, date, int, int, int, int]] = {}
-    seq = 0
-    read_err = False
-    bad_line = False
-
+def _scan(provider, marker, kind, container, ids, directory, mtime_cutoff, tz, warnings):
+    if not directory:
+        return {}
+    files = _collect_jsonl_files(directory, mtime_cutoff, provider, warnings)
+    dedup = {}
+    read_err = bad_line = False
     for file_idx, fp in enumerate(files):
         try:
             with fp.open("r", encoding="utf-8-sig", errors="replace") as fh:
@@ -473,149 +432,51 @@ def _scan_claude(claude_dir: str | None, mtime_cutoff: float, tz: ZoneInfo,
                     if not (line.startswith("{") and line.endswith("}")):
                         bad_line = True
                         continue
-                    if '"usage"' not in line:
+                    if marker not in line:
                         continue
                     try:
                         obj = _strict_json_loads(line)
                     except ValueError:
                         bad_line = True
                         continue
-                    if not isinstance(obj, dict) or obj.get("type") != "assistant":
+                    if not isinstance(obj, dict) or obj.get("type") != kind:
                         continue
-                    msg = obj.get("message")
-                    if not isinstance(msg, dict):
-                        continue
-                    u = msg.get("usage")
-                    if not isinstance(u, dict):
+                    payload = obj.get(container)
+                    usage = payload.get("usage") if isinstance(payload, dict) else None
+                    if not isinstance(usage, dict):
                         continue
                     dt = _parse_timestamp(obj.get("timestamp"), tz)
-                    if dt is None or any(_out_of_range(v) for v in u.values()):
+                    if dt is None or any(_out_of_range(v) for v in usage.values()):
                         bad_line = True
                         continue
-
-                    raw_in = _nonneg_int(u.get("input_tokens"))
-                    cache_write = _nonneg_int(u.get("cache_creation_input_tokens"))
-                    cache_read = _nonneg_int(u.get("cache_read_input_tokens"))
-                    out_tok = _nonneg_int(u.get("output_tokens"))
-                    total_in = raw_in + cache_write + cache_read
-
-                    msg_id = msg.get("id")
-                    key = ("id", msg_id) if isinstance(msg_id, str) and msg_id else ("anon", file_idx, line_no)
-                    seq += 1
-                    ts_epoch = dt.timestamp()
-                    prev = dedup.get(key)
-                    if prev is None or (ts_epoch, seq) >= (prev[0], prev[1]):
-                        dedup[key] = (ts_epoch, seq, dt.date(), total_in, out_tok, cache_read, cache_write)
+                    key = ("anon", file_idx, line_no)
+                    for field in ids:
+                        value = payload.get(field)
+                        if isinstance(value, str) and value:
+                            key = (field, value)
+                            break
+                    stamp = dt.timestamp()
+                    if key not in dedup or stamp >= dedup[key][0]:  # 同时刻取最后读到的那条
+                        dedup[key] = stamp, dt.date(), _tokens(usage, provider, orca=False)
         except OSError:
             read_err = True
 
     if read_err:
-        _add_warning(warnings, "部分 Claude 本地日志文件无法读取，统计可能不完整")
+        _add_warning(warnings, f"部分 {provider} 本地日志文件无法读取，统计可能不完整")
     if bad_line:
-        _add_warning(warnings, "部分 Claude 本地日志存在损坏或截断行，已跳过")
-
-    for _ts, _seq, day, inp, out_tok, c_read, c_write in dedup.values():
-        b = totals.setdefault(day, {
-            "total_tokens": 0, "input_tokens": 0, "output_tokens": 0,
-            "cache_read_tokens": 0, "cache_write_tokens": 0,
-        })
-        b["input_tokens"] += inp
-        b["output_tokens"] += out_tok
-        b["cache_read_tokens"] += c_read
-        b["cache_write_tokens"] += c_write
-        b["total_tokens"] += inp + out_tok
+        _add_warning(warnings, f"部分 {provider} 本地日志存在损坏或截断行，已跳过")
+    totals = {}
+    for _, day, tokens in dedup.values():
+        _add_tokens(totals, day, tokens)
     return totals
 
 
-def _scan_codex(codex_dir: str | None, mtime_cutoff: float, tz: ZoneInfo,
-                warnings: list[str]) -> dict[date, dict[str, int]]:
-    totals: dict[date, dict[str, int]] = {}
-    if not codex_dir:
-        return totals
-    files = _collect_jsonl_files(codex_dir, mtime_cutoff, "Codex", warnings)
-    if not files:
-        return totals
-
-    dedup: dict[tuple, tuple[float, int, date, int, int, int, int, int, int]] = {}
-    seq = 0
-    read_err = False
-    bad_line = False
-
-    for file_idx, fp in enumerate(files):
-        try:
-            with fp.open("r", encoding="utf-8-sig", errors="replace") as fh:
-                for line_no, raw_line in enumerate(fh, 1):
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    if not (line.startswith("{") and line.endswith("}")):
-                        bad_line = True
-                        continue
-                    if '"token_usage_record"' not in line:
-                        continue
-                    try:
-                        obj = _strict_json_loads(line)
-                    except ValueError:
-                        bad_line = True
-                        continue
-                    if not isinstance(obj, dict) or obj.get("type") != "token_usage_record":
-                        continue
-                    payload = obj.get("payload")
-                    if not isinstance(payload, dict):
-                        continue
-                    u = payload.get("usage")
-                    if not isinstance(u, dict):
-                        continue
-                    dt = _parse_timestamp(obj.get("timestamp"), tz)
-                    if dt is None or any(_out_of_range(v) for v in u.values()):
-                        bad_line = True
-                        continue
-
-                    inp = _nonneg_int(u.get("input_tokens"))
-                    cached = min(_nonneg_int(u.get("cached_input_tokens")), inp)
-                    cache_write = _nonneg_int(u.get("cache_write_input_tokens"))
-                    out_tok = _nonneg_int(u.get("output_tokens"))
-                    reasoning = _nonneg_int(u.get("reasoning_output_tokens"))
-                    raw_total = _opt_nonneg_int(u.get("total_tokens"))
-                    total = raw_total if (raw_total is not None and raw_total >= inp + out_tok) else (inp + out_tok)
-
-                    resp_id = payload.get("response_id")
-                    turn_id = payload.get("turn_id")
-                    if isinstance(resp_id, str) and resp_id:
-                        key = ("resp", resp_id)
-                    elif isinstance(turn_id, str) and turn_id:
-                        key = ("turn", turn_id)
-                    else:
-                        key = ("anon", file_idx, line_no)
-
-                    seq += 1
-                    ts_epoch = dt.timestamp()
-                    prev = dedup.get(key)
-                    if prev is None or (ts_epoch, seq) >= (prev[0], prev[1]):
-                        dedup[key] = (ts_epoch, seq, dt.date(), total, inp, out_tok, cached, cache_write, reasoning)
-        except OSError:
-            read_err = True
-
-    if read_err:
-        _add_warning(warnings, "部分 Codex 本地日志文件无法读取，统计可能不完整")
-    if bad_line:
-        _add_warning(warnings, "部分 Codex 本地日志存在损坏或截断行，已跳过")
-
-    for _ts, _seq, day, total, inp, out_tok, cached, cache_write, reasoning in dedup.values():
-        b = totals.setdefault(day, {
-            "total_tokens": 0, "input_tokens": 0, "output_tokens": 0,
-            "cache_read_tokens": 0, "cache_write_tokens": 0, "reasoning_output_tokens": 0,
-        })
-        b["total_tokens"] += total
-        b["input_tokens"] += inp
-        b["output_tokens"] += out_tok
-        b["cache_read_tokens"] += cached
-        b["cache_write_tokens"] += cache_write
-        b["reasoning_output_tokens"] += reasoning
-    return totals
+_scan_claude = partial(_scan, "Claude", '"usage"', "assistant", "message", ("id",))
+_scan_codex = partial(_scan, "Codex", '"token_usage_record"', "token_usage_record", "payload", ("response_id", "turn_id"))
 
 
 def _cache_hit_pct(cache_read: int, input_tokens: int) -> float | None:
+    """按输入 token 算百分比，未发生输入时不显示命中率。"""
     if input_tokens <= 0:
         return None
     clamped = min(cache_read, input_tokens)
@@ -642,7 +503,7 @@ def _format_provider(bucket: dict[str, int] | None, *, include_reasoning: bool) 
     return res
 
 
-def _combine_day(day: date, claude_b: dict[str, int] | None, codex_b: dict[str, int] | None) -> dict:
+def _combined(claude_b: dict | None, codex_b: dict | None) -> dict:
     cl = _format_provider(claude_b, include_reasoning=False)
     cx = _format_provider(codex_b, include_reasoning=True)
     total = cl["total_tokens"] + cx["total_tokens"]
@@ -651,7 +512,6 @@ def _combine_day(day: date, claude_b: dict[str, int] | None, codex_b: dict[str, 
     c_read = cl["cache_read_tokens"] + cx["cache_read_tokens"]
     c_write = cl["cache_write_tokens"] + cx["cache_write_tokens"]
     return {
-        "day": day.isoformat(),
         "total_tokens": total,
         "input_tokens": inp,
         "output_tokens": out_tok,
@@ -674,22 +534,8 @@ def _sum_range(daily: list[dict], days: int, start_day: date, end_day: date) -> 
             cl_sum[k] += cl[k]
         for k in cx_sum:
             cx_sum[k] += cx[k]
-    cl_fmt = _format_provider(cl_sum, include_reasoning=False)
-    cx_fmt = _format_provider(cx_sum, include_reasoning=True)
-    inp = cl_fmt["input_tokens"] + cx_fmt["input_tokens"]
-    c_read = cl_fmt["cache_read_tokens"] + cx_fmt["cache_read_tokens"]
-    return {
-        "days": days,
-        "start_day": start_day.isoformat(),
-        "end_day": end_day.isoformat(),
-        "total_tokens": cl_fmt["total_tokens"] + cx_fmt["total_tokens"],
-        "input_tokens": inp,
-        "output_tokens": cl_fmt["output_tokens"] + cx_fmt["output_tokens"],
-        "cache_read_tokens": c_read,
-        "cache_write_tokens": cl_fmt["cache_write_tokens"] + cx_fmt["cache_write_tokens"],
-        "cache_hit_pct": _cache_hit_pct(c_read, inp),
-        "by_provider": {"claude": cl_fmt, "codex": cx_fmt},
-    }
+    return {"days": days, "start_day": start_day.isoformat(), "end_day": end_day.isoformat(),
+            **_combined(cl_sum, cx_sum)}
 
 
 def _sum_overall(
@@ -718,21 +564,7 @@ def _sum_overall(
             active_days += 1
             if since_day is None:
                 since_day = d.isoformat()
-    cl_fmt = _format_provider(cl_sum, include_reasoning=False)
-    cx_fmt = _format_provider(cx_sum, include_reasoning=True)
-    inp = cl_fmt["input_tokens"] + cx_fmt["input_tokens"]
-    c_read = cl_fmt["cache_read_tokens"] + cx_fmt["cache_read_tokens"]
-    return {
-        "since_day": since_day,
-        "active_days": active_days,
-        "total_tokens": cl_fmt["total_tokens"] + cx_fmt["total_tokens"],
-        "input_tokens": inp,
-        "output_tokens": cl_fmt["output_tokens"] + cx_fmt["output_tokens"],
-        "cache_read_tokens": c_read,
-        "cache_write_tokens": cl_fmt["cache_write_tokens"] + cx_fmt["cache_write_tokens"],
-        "cache_hit_pct": _cache_hit_pct(c_read, inp),
-        "by_provider": {"claude": cl_fmt, "codex": cx_fmt},
-    }
+    return {"since_day": since_day, "active_days": active_days, **_combined(cl_sum, cx_sum)}
 
 
 def summary(cfg, days: int = DEFAULT_DAYS, now: datetime | None = None) -> dict:
@@ -767,23 +599,23 @@ def summary(cfg, days: int = DEFAULT_DAYS, now: datetime | None = None) -> dict:
     quotas = _read_quotas(orca_file, now_local, tz, warnings)
     scan_dts: list[datetime | None] = []
     if orca_claude_file:
-        claude_by_day, cl_scan_dt = _read_orca_claude_usage(orca_claude_file, tz, warnings)
+        claude_by_day, cl_scan_dt = _read_orca_usage("Claude", orca_claude_file, tz, warnings)
         scan_dts.append(cl_scan_dt)
     else:
         claude_by_day = _scan_claude(claude_dir, mtime_cutoff, tz, warnings)
 
     if orca_codex_file:
-        codex_by_day, cx_scan_dt = _read_orca_codex_usage(orca_codex_file, tz, warnings)
+        codex_by_day, cx_scan_dt = _read_orca_usage("Codex", orca_codex_file, tz, warnings)
         scan_dts.append(cx_scan_dt)
     else:
         codex_by_day = _scan_codex(codex_dir, mtime_cutoff, tz, warnings)
 
     daily = [
-        _combine_day(start_day + timedelta(days=i), claude_by_day.get(start_day + timedelta(days=i)),
-                     codex_by_day.get(start_day + timedelta(days=i)))
-        for i in range(clamped_days)
+        {"day": day.isoformat(), **_combined(claude_by_day.get(day), codex_by_day.get(day))}
+        for day in (start_day + timedelta(days=i) for i in range(clamped_days))
     ]
     range_total = _sum_range(daily, clamped_days, start_day, end_day)
+    # 展示窗口只限制 daily 和 range_total。历史合计覆盖实际读到的全部日期。
     overall_total = _sum_overall(claude_by_day, codex_by_day)
     # 原始日志按文件修改时间剪枝，扫描到的记录可能横跨多个窗口。
     overall_total["complete"] = not ((claude_dir and not orca_claude_file)

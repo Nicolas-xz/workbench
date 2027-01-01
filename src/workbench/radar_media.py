@@ -21,7 +21,6 @@ import re
 import socket
 import ssl
 import struct
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -29,6 +28,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from itertools import islice
 from pathlib import Path
+
+from workbench.io_util import atomic_file
 
 MEDIA_DIR = "radar_media"  # 和 radar.db 同目录
 NAME_RE = re.compile(r"[0-9a-f]+\.(png|jpg|webp|gif)")
@@ -444,17 +445,12 @@ def store(data: bytes, media_dir: Path, *, min_width: int = 0) -> dict:
     path = Path(media_dir) / name
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{name}.", suffix=".tmp")  # 名字唯一
         try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            try:
-                os.replace(tmp, path)
-            except OSError:
-                if not path.is_file():  # 同一张（同哈希）别的线程已经写好了，就用它
-                    raise
-        finally:
-            Path(tmp).unlink(missing_ok=True)
+            with atomic_file(path) as stream:
+                stream.write(data)
+        except OSError:
+            if not path.is_file():  # 同一张（同哈希）别的线程已经写好了，就用它
+                raise
     return {"name": name, "w": w, "h": h}
 
 

@@ -210,15 +210,15 @@ def test_nothing_due_leaves_no_marker_and_empty_record_clears_it(tmp_path):
 def test_truncated_utf8_does_not_break_reading(tmp_path):
     # 终审：写到一半断电，文件末尾半个汉字/重音字母，不能让整个接口 500
     c = cfg(tmp_path, NOTE2)
-    msgs(c, [m("m0", "2026-11-25")])
-    p = c.db_path.parent / "french-messages.jsonl"
+    words(c, [{"id": "m0"}])
+    p = c.db_path.parent / "french-words.jsonl"
     p.write_bytes(p.read_bytes() + '{"id": "m9", "original": "é'.encode("utf-8")[:-1])
     note = c.vault_dir / french.NOTE
     note.write_bytes(note.read_bytes() + "- **à**".encode("utf-8")[:-1])
     rules_table(c, "- #règle/genre：genre ｜ 阴阳性 ｜ gender\n")
     t = c.vault_dir / french.RULES
     t.write_bytes(t.read_bytes() + "阴".encode("utf-8")[:-1])
-    assert [x["id"] for x in french.messages(c, date(2026, 11, 25))["messages"]] == ["m0"]
+    assert [x["id"] for x in french._jsonl(p)] == ["m0"]
     assert french.stats(c, date(2026, 11, 25))["rules"][0]["zh"] == "阴阳性"
 
 
@@ -228,58 +228,22 @@ def test_due_limit_and_order(tmp_path):
     assert [r["regle"] for r in french.due(c, date(2026, 11, 25))] == ["r6", "r5", "r4", "r3", "r2"]
 
 
-# ---- 11-26：按整段话复习 ----
-def msgs(c, rows):
-    (c.db_path.parent / "french-messages.jsonl").write_text("".join(
-        r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-
-
-def m(id, d, regle="genre"):
-    return {"id": id, "date": d, "time": "14:20", "original": "o " + id, "naturel": "n", "tr": {},
-            "fautes": [{"faux": "a", "correct": "b", "pourquoi": "p", "regle": regle}]}
-
-
 NOTE2 = "## 2026-11-24\n### 14:20\n- **a** → **b**：p #règle/genre\n## 2026-11-25\n- **c** → **d** #règle/genre\n"
 
 
-def test_messages_rounds_and_rule_count(tmp_path):
-    c = cfg(tmp_path, NOTE2)
-    msgs(c, [m("m1", "2026-11-24"), m("m3", "2026-11-22"), m("m2", "2026-11-23")])
-    out = french.messages(c, date(2026, 11, 25))
-    assert out["fallback"] is False
-    assert [(x["id"], x["ago"]) for x in out["messages"]] == [("m1", 1), ("m2", 2), ("m3", 3)]
-    assert out["messages"][0]["fautes"][0]["n"] == 2       # genre 在本子里一共 2 次
-    assert out["messages"][0]["original"] == "o m1"
+def test_stats_still_reads_old_checked_heading(tmp_path):
+    c = cfg(tmp_path, NOTE2.replace("### 14:20", "### 14:20 ✓ 11-25 ✓ 11-27"))
+    assert french.stats(c, date(2026, 11, 27))["rules"][0]["total"] == 2
 
 
-def test_message_seen_hides_until_next_round(tmp_path):
-    c = cfg(tmp_path, NOTE2)
-    msgs(c, [m("m1", "2026-11-24")])
-    french.msg_seen(c, "m1", date(2026, 11, 25))
-    assert french.messages(c, date(2026, 11, 26))["messages"] == []
-    assert [x["id"] for x in french.messages(c, date(2026, 11, 27))["messages"]] == ["m1"]   # 第 3 天那轮
-
-
-def test_messages_fallback_today_and_bad_line(tmp_path):
-    c = cfg(tmp_path, NOTE2)
-    msgs(c, [m("m0", "2026-11-25"), "{bad\n"])
-    out = french.messages(c, date(2026, 11, 25))
-    assert out["fallback"] is True and [x["id"] for x in out["messages"]] == ["m0"]
-    assert french.messages(cfg(tmp_path / "e"), date(2026, 11, 25)) == {"messages": [], "fallback": False}
-
-
-# ---- 11-26：接口和 MCP ----
 def test_french_api(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from workbench import api
     c = cfg(tmp_path, NOTE2)
-    msgs(c, [m("m1", "2026-11-24")])
     monkeypatch.setattr(api, "load_config", lambda: c)
     t = TestClient(api.app)
     s = t.get("/api/french/stats").json()
     assert {"stats", "daily", "due"} <= s.keys() and len(s["daily"]) == 30 and s["stats"]["rules"][0]["regle"] == "genre"
-    assert [x["id"] for x in t.get("/api/french/messages").json()["messages"]] == ["m1"]
-    assert t.post("/api/french/msg-seen", json={"id": "m1"}).json() == {"ok": True}
 
 
 def test_french_mcp_tools(tmp_path, monkeypatch):
@@ -292,42 +256,3 @@ def test_french_mcp_tools(tmp_path, monkeypatch):
     assert out["results"][0]["regle"] == "genre" and "next" in out["results"][0]
     assert mcp_server.french_due()["rules"] == [] and mcp_server.french_due()["top"]["regle"] == "genre"
     assert "error" in mcp_server.french_record([{"regle": "nope", "ok": True}])
-
-
-def exprs(c, rows):
-    import json
-    c.db_path.with_name("french-expressions.jsonl").write_text(
-        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-
-
-def e(id, d, t="08:00"):
-    return {"id": id, "date": d, "time": t, "zh": "中 " + id, "fr": "fr " + id, "mots": []}
-
-
-def test_expressions_due_like_messages(tmp_path):
-    c = cfg(tmp_path)
-    exprs(c, [e("old", "2026-11-10"), e("b", "2026-11-26"), e("t", "2026-11-27")])
-    out = french.expressions(c, date(2026, 11, 27))
-    assert out["fallback"] is False and [x["id"] for x in out["expressions"]] == ["b"]  # 今天的还不到第 1 天；两周前的不再给
-    french.msg_seen(c, "b", date(2026, 11, 27))
-    out = french.expressions(c, date(2026, 11, 27))
-    assert out["fallback"] is True and [x["id"] for x in out["expressions"]] == ["t"]  # 没有到期的：先看今天的
-    assert [x["id"] for x in french.expressions(c, date(2026, 11, 29))["expressions"]] == ["t", "b"]  # b 第 3 天、t 第 1 天又该复习
-
-
-def test_seen_ticks_heading_in_note(tmp_path):
-    c = cfg(tmp_path, NOTE2)
-    msgs(c, [m("m1", "2026-11-24")])
-    french.msg_seen(c, "m1", date(2026, 11, 25))
-    french.msg_seen(c, "m1", date(2026, 11, 25))  # 同一天点两次只记一次
-    french.msg_seen(c, "m1", date(2026, 11, 27))
-    note = (tmp_path / french.NOTE).read_text(encoding="utf-8")
-    assert "### 14:20 ✓ 11-25 ✓ 11-27\n" in note
-    assert french.stats(c, date(2026, 11, 27))["rules"][0]["total"] == 2  # 打了勾照样读得懂
-    # 中文说法：打在法语表达本那一段
-    p = tmp_path / french.EXPR_NOTE
-    p.write_text("# 法语表达本\n\n## 2026-11-26\n### 08:00\n- 中 b\n- **fr b**\n### 09:00\n- 别的\n", encoding="utf-8")
-    exprs(c, [e("b", "2026-11-26")])
-    french.msg_seen(c, "b", date(2026, 11, 27))
-    assert p.read_text(encoding="utf-8").split("\n")[3:6] == ["### 08:00 ✓ 11-27", "- 中 b", "- **fr b**"]
-    french.msg_seen(c, "nope", date(2026, 11, 27))  # 找不到那一段：只记数据库，不报错

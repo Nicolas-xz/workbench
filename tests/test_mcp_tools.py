@@ -188,7 +188,7 @@ def _crash(monkeypatch, started):
     monkeypatch.setattr(mcp_server, "load_config", boom)
     monkeypatch.setattr(mcp_server, "STARTED", started)
     with pytest.raises(ToolError) as e:
-        asyncio.run(mcp_server.mcp.call_tool("translations_todo", {}))
+        asyncio.run(mcp_server.mcp.call_tool("today", {}))
     return str(e.value)
 
 

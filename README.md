@@ -45,7 +45,7 @@ Clone it, point it at your own files, and make it yours. One person per install;
 - **Gym & Training (`#/gym`, `#/gym/train`)**: rule-based training plan with loads and progression computed deterministically (not by an LLM), muscle-group heatmap, weekly overview, weight / activity / sleep / water tracking, and an optional AI coach.
 - **Learning (`#/learn`)**: multi-week AI learning route, knowledge sphere, lesson viewer, and spaced-repetition review cards. *(The old standalone Python coding course has been removed; `#/code` redirects to `#/learn`.)*
 - **French (`#/french`)**: spoken-French fault log with spaced review, daily scene packs, reaction drills, scenarios, speaking islands, and optional AI speaking feedback.
-- **AI Radar (`#/radar`)**: daily GitHub Trending (daily/weekly), X following feed (defaults to local RSSHub, optional X API v2), and 7 domain recommendations fetched offline by CLI (`tools/radar_fetch.py`), plus daily Markdown note export (`tools/radar_note.py`).
+- **AI Radar (`#/radar`)**: daily GitHub Trending (daily/weekly), X following feed (local RSSHub), and 7 domain recommendations fetched offline by CLI (`tools/radar_fetch.py`), plus daily Markdown note export (`tools/radar_note.py`).
 - **Daily Memory Digest & Weekly Proposals**: `python -m workbench.memory_digest` summarizes the previous day's logs and chat history into a compact digest (no LLM call). Weekly habit proposals (`judgment.py`) use structured output and keep only items whose cited dates actually exist in the log history; nothing is saved without approval.
 - **Chat Assistant**: tool-calling assistant that can check and update your schedule, revision list, gym log, and done records, or search your vault notes (read-only). Defaults to a local Ollama model; can switch to Claude via `ANTHROPIC_API_KEY`.
 - **MCP Server**: `workbench.mcp_server` (stdio) exposes 25 tools so other MCP clients share the same schedule, revision, gym, French, learning, and log data.
@@ -58,7 +58,7 @@ Clone it, point it at your own files, and make it yours. One person per install;
 | Home, Week Planner, Courses, Gym logging, Learning route, Spaced review | Full | Nothing |
 | French drills, packs, fault log & review | Full | Nothing |
 | AI Radar browsing & GitHub fetch | Full | `gh` CLI for GitHub metadata/domain search |
-| AI Radar X feed | Works with local RSSHub | RSSHub + Node (or `X_BEARER_TOKEN` for paid X API v2) |
+| AI Radar X feed | Works with local RSSHub | RSSHub + Node |
 | Daily memory digest (`memory_digest`) | Full | Nothing (no LLM call) |
 | MCP server | Full | Nothing |
 | Chat assistant | Needs local Ollama | `OLLAMA_BASE_URL` / `WORKBENCH_CHAT_MODEL`, or `WORKBENCH_CHAT_BACKEND=anthropic` + `ANTHROPIC_API_KEY` |
@@ -129,14 +129,13 @@ Adjust dates as needed. Check your drive and paths before replacing missing file
 
 | Key | Purpose |
 |---|---|
-| `radar_x_source` | `"rsshub"` (default, free/no login via local RSSHub) or `"api"` (paid X API v2). |
+| `radar_x_source` | `"rsshub"` (default, free/no login via local RSSHub). |
 | `radar_rsshub_dir` | Absolute path to your local RSSHub checkout (required when `radar_x_source` is `"rsshub"`). |
 | `radar_x_handles` | List of X handles to follow for the X hot list. |
 | `radar_x_filter_handles` | Subset of handles whose posts are filtered by AI keywords. |
-| `radar_x_max_per_handle` | X API mode: max posts per handle per run (default: `5`). |
-| `radar_x_max_reads_per_run` | X API mode: hard cap on total reads per run (default: `100`). |
 | `radar_domains` | Map of domain id to GitHub search queries, optional `from_boards` (e.g. `trending`), and optional display `name` (see `config.example.json`). |
 | `radar_active_domains` | Optional list of active domain ids in display order (defaults to the 7 built-in domains when `null` or empty; may include `trending`). |
+| `radar_x_max_per_handle`, `radar_x_max_reads_per_run` | Legacy settings accepted for compatibility. RSSHub ignores both. |
 | `radar_x_accounts_file` | Path to a separate JSON file mapping the 8 fixed Chinese domain labels to X handles. |
 | `radar_fetch_at` | Local scheduled fetch time (`"HH:MM"`) used only for display on the Radar page. |
 | `usage_sources` | Optional local paths for read-only quota/token usage stats (`orca_readings_file`, fast-path pre-aggregated `orca_claude_usage_file` / `orca_codex_usage_file`, fallback raw JSONL dirs `claude_projects_dir` / `codex_sessions_dir`); disabled when `null` or empty. |
@@ -153,7 +152,7 @@ uv run python tools/radar_fetch.py --refetch-covers       # retry low-quality Gi
 uv run python tools/radar_note.py                         # export today's radar note to vault
 ```
 
-Full RSSHub / X API v2 setup, scoring rules, and note export details are documented in [README.zh.md](README.zh.md#前沿雷达).
+Full RSSHub setup, scoring rules, and note export details are documented in [README.zh.md](README.zh.md#前沿雷达).
 
 ### Environment variables / `data/.env`
 
@@ -166,14 +165,13 @@ Secrets are read from the process environment first, then `data/.env` (gitignore
 | `OLLAMA_BASE_URL` | Ollama server URL (default: `http://127.0.0.1:11434`). |
 | `WORKBENCH_CHAT_MODEL` | Ollama model name for chat (optional override). |
 | `ANTHROPIC_API_KEY` | Needed for Claude chat, gym AI coach, French speaking feedback, and weekly habit proposals. |
-| `X_BEARER_TOKEN` | Needed only when `radar_x_source` is `"api"` (also accepted in `data/x_api.env`). |
 | `BARK_KEY` | Optional push-reminder key for Bark; empty disables reminders. |
 | `WORKBENCH_TEST_DIR` | Enables isolated test mode when pointing at a directory containing `.workbench-test`. |
 
 ## Where data lives
 
 - `data/config.json`: local configuration.
-- `data/.env` (and optional `data/x_api.env`): secrets (skipped by daily backup).
+- `data/.env`: secrets (skipped by daily backup).
 - `data/workbench.db`: main SQLite database (logs, gym, French, learning state).
 - `data/radar.db` & `data/radar_media/`: AI Radar snapshots and cached images.
 - `data/chat/`: chat transcripts (JSONL).

@@ -3,28 +3,6 @@ import json
 from workbench import skills
 from workbench.config import Config
 
-CODE_NOTE = """---
-id: {lid}
-title: {title}
----
-## 讲给十五岁的你
-讲解内容。
-## 电脑一步步怎么跑
-| 行 | x |
-|---|---|
-| 1 | 1 |
-## 常见的错
-- 错例
-## 法语关键词
-- 词（mot）
-## 先猜后看
-```json
-[{{"q": "a", "c": ["1", "2", "3"], "a": 0, "e": "e"}},
- {{"q": "b", "c": ["1", "2", "3"], "a": 1, "e": "e"}},
- {{"q": "c", "c": ["1", "2", "3"], "a": 2, "e": "e"}}]
-```
-"""
-
 AI_NOTE = """---
 id: {lid}
 title: {title}
@@ -66,12 +44,6 @@ def _cfg(tmp_path, with_vault=True):
     )
 
 
-def _put_code(tmp_path, lid, title, level="第1级"):
-    d = tmp_path / "04-AI学习" / "编码课" / level
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{lid}.md").write_text(CODE_NOTE.format(lid=lid, title=title), encoding="utf-8")
-
-
 def _put_ai(tmp_path, lid, title, topic="原理"):
     d = tmp_path / "04-AI学习" / "AI学习课" / topic
     d.mkdir(parents=True, exist_ok=True)
@@ -83,10 +55,6 @@ def _set_ai_done(tmp_path, done: dict):
     p = tmp_path / "04-AI学习" / "前线训练地图进度.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({"savedAt": "2026-11-30T00:00:00Z", "progress": {"done": done}}), encoding="utf-8")
-
-
-def _set_code_state(tmp_path, state: dict):
-    (tmp_path / "code-course.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
 
 def _put_route(tmp_path, text: str, checks: dict | None = None):
@@ -105,10 +73,8 @@ def _put_review(tmp_path, course: str, lines: list[str], weights: str | None = N
         (tmp_path / "02-课程" / "课程权重.md").write_text(weights, encoding="utf-8")
 
 
-def test_build_four_groups_in_order(tmp_path):
+def test_build_three_groups_in_order(tmp_path):
     c = _cfg(tmp_path)
-    _put_code(tmp_path, "py01", "变量与赋值")
-    _set_code_state(tmp_path, {"py01": {"quiz": "2026-11-28", "passed": "2026-11-28"}})
     _put_ai(tmp_path, "p1", "模型怎么回话")
     _set_ai_done(tmp_path, {"p1": True})
     _put_route(
@@ -120,8 +86,8 @@ def test_build_four_groups_in_order(tmp_path):
 
     text = skills.build(c, [])
     assert text.startswith("# 技能清单\n\n工作台自动生成，只用来看：学完一课、勾完一章就整份重写。")
-    assert "Python 编码 1 课 · AI 原理与 Agent 1 课 · 学习路线 1 步 · 学校课程 1 章" in text
-    heads = ["## Python 编码", "## AI 原理与 Agent 工程", "## 学习路线", "## 学校课程"]
+    assert "AI 原理与 Agent 1 课 · 学习路线 1 步 · 学校课程 1 章" in text
+    heads = ["## AI 原理与 Agent 工程", "## 学习路线", "## 学校课程"]
     pos = [text.index(h) for h in heads]
     assert pos == sorted(pos)
 
@@ -129,23 +95,11 @@ def test_build_four_groups_in_order(tmp_path):
 def test_empty_group_says_none(tmp_path):
     c = _cfg(tmp_path)
     text = skills.build(c, [])
-    assert "Python 编码 0 课 · AI 原理与 Agent 0 课 · 学习路线 0 步 · 学校课程 0 章" in text
-    assert text.count("\n还没有\n") == 4 or text.rstrip().endswith("\n还没有")
-    for h in ("## Python 编码", "## AI 原理与 Agent 工程", "## 学习路线", "## 学校课程"):
+    assert "AI 原理与 Agent 0 课 · 学习路线 0 步 · 学校课程 0 章" in text
+    assert text.count("\n还没有\n") == 3
+    for h in ("## AI 原理与 Agent 工程", "## 学习路线", "## 学校课程"):
         seg = text.split(h, 1)[1].split("\n## ", 1)[0].strip()
         assert seg == "还没有"
-
-
-def test_code_lesson_line(tmp_path):
-    c = _cfg(tmp_path)
-    _put_code(tmp_path, "py01", "变量和类型")
-    _set_code_state(tmp_path, {"py01": {"quiz": "2026-11-28", "passed": "2026-11-28"}})
-    exps = [
-        {"id": "py01-1", "lesson": "py01", "done": "2026-11-28", "redo": False, "title": "实验1"},
-        {"id": "py01-2", "lesson": "py01", "done": None, "redo": False, "title": "实验2"},
-    ]
-    text = skills.build(c, exps)
-    assert "- 变量和类型 · py01 · 实验 py01-1 · 2026-11-28" in text
 
 
 def test_ai_lesson_date_from_record(tmp_path):
@@ -165,8 +119,6 @@ def test_ai_lesson_date_from_record(tmp_path):
 
 def test_route_skips_code_and_ai_steps(tmp_path):
     c = _cfg(tmp_path)
-    _put_code(tmp_path, "py01", "变量")
-    _set_code_state(tmp_path, {"py01": {"passed": "2026-11-28"}})
     _put_ai(tmp_path, "p1", "模型回话")
     _set_ai_done(tmp_path, {"p1": True})
     _put_route(
@@ -248,14 +200,11 @@ def test_order_newest_first_undated_last(tmp_path):
 
 def test_one_source_broken_others_still_written(tmp_path):
     c = _cfg(tmp_path)
-    _put_code(tmp_path, "py01", "变量")
-    _set_code_state(tmp_path, {"py01": {"passed": "2026-11-28"}})
     _put_ai(tmp_path, "p1", "模型")
     _set_ai_done(tmp_path, {"p1": True})
     _put_review(tmp_path, "概率论", ["- [x] 01 入门"])
     # 学习路线.md 不存在
     text = skills.build(c, [])
-    assert "- 变量 · py01 · 2026-11-28" in text
     assert "- 模型 · p1 · —" in text
     assert "- 01 入门 · 概率论 · —" in text
     route_sec = text.split("## 学习路线", 1)[1].split("\n## ", 1)[0].strip()
@@ -274,16 +223,3 @@ def test_mirror_null_skills_dir_means_vault_root(tmp_path):
     c.skills_dir = None  # config.json 里写了 null
     assert skills.mirror(c, []) is None
     assert (tmp_path / skills.FILE).is_file()
-
-
-def test_mirror_unreadable_code_state_does_not_write(tmp_path):
-    c = _cfg(tmp_path, with_vault=True)
-    _put_code(tmp_path, "py01", "变量")
-    _set_code_state(tmp_path, {"py01": {"passed": "2026-11-28"}})
-    assert skills.mirror(c, []) is None
-    out = tmp_path / skills.FILE
-    before = out.read_text(encoding="utf-8")
-    (tmp_path / "code-course.json").write_text("{", encoding="utf-8")
-    reason = skills.mirror(c, [])
-    assert isinstance(reason, str) and reason
-    assert out.read_text(encoding="utf-8") == before

@@ -1,8 +1,11 @@
-"""编码课的 AI 老师（用户 11-27）：实验检查红了，前端带上「第几次」来问；老师看讲解、任务、答案、学生代码和检查输出，
+"""练习场的 AI 老师（用户 11-27）：实验检查红了，前端带上「第几次」来问；老师看任务、答案、学生代码和检查输出，
 按次数一层层引导，不贴完整答案。用工作台对话框同一个 key 和模型。没 key / 调用失败 → {"ok": False}，前端只显示测试报错。"""
+from datetime import date, datetime
+
 import anthropic
 
-from workbench import chat, code_course, practice
+from workbench import chat, practice
+from workbench.config import tutor_path
 
 SYSTEM = """你是带十五岁学生学 Python 的老师。学生刚写完一个小实验，检查没过，你要带他自己改对。
 
@@ -18,11 +21,8 @@ SYSTEM = """你是带十五岁学生学 Python 的老师。学生刚写完一个
 - 最多 8 行，纯文字，代码只用行内的 `反引号`。"""
 
 
-def _prompt(task: dict, lesson: dict | None, files: dict, res: dict, rnd: int, who: str = "") -> str:
-    parts = ["【学生学到哪】", who] if who else []
-    if lesson:
-        parts += ["【这一课的讲解】", lesson["teach"], "【这一课的常见的错】", *("- " + e for e in lesson["errors"])]
-    parts += ["【实验的任务】", task["title"], *(f"{i}. {s}" for i, s in enumerate(task["steps"], 1))]
+def _prompt(task: dict, files: dict, res: dict, rnd: int) -> str:
+    parts = ["【实验的任务】", task["title"], *(f"{i}. {s}" for i, s in enumerate(task["steps"], 1))]
     if task["answer"]:
         parts += ["【参考答案（只给你看，不许贴出来）】", *task["answer"]]
     for name, code in files.items():
@@ -37,10 +37,6 @@ def ask(root, pid: str, rnd: int, cfg, client=None) -> dict:
     if res["ok"]:
         return {"ok": False}
     task = practice._task(d)
-    try:
-        lesson = code_course.get(task["lesson"], cfg, []) if task["lesson"] else None
-    except (code_course.BadNote, code_course.NotReady, OSError):
-        lesson = None
     files = {n: (d / n).read_text(encoding="utf-8", errors="replace")[:6000] for n in practice._editable(d)}
     try:
         if client is None:
@@ -52,12 +48,31 @@ def ask(root, pid: str, rnd: int, cfg, client=None) -> dict:
             model=chat.MODEL, max_tokens=2000, system=SYSTEM,
             output_config={"effort": "low"},
             betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-            messages=[{"role": "user", "content": _prompt(task, lesson, files, res, rnd, code_course.brief(cfg, task["lesson"]))}],
+            messages=[{"role": "user", "content": _prompt(task, files, res, rnd)}],
         )
     except anthropic.APIError:
         return {"ok": False}
     text = "".join(b.text for b in msg.content if b.type == "text").strip()
     if msg.stop_reason == "refusal" or not text:
         return {"ok": False}
-    code_course.log_tutor(cfg, task, pid, rnd, res.get("why", ""), text)  # 抄进 Obsidian，写不进也照样回
+    log_tutor(cfg, task, pid, rnd, res.get("why", ""), text)  # 抄进 Obsidian，写不进也照样回
     return {"ok": True, "reply": text}
+
+
+def log_tutor(cfg, task: dict, pid: str, rnd: int, why: str, reply: str) -> str | None:
+    """AI 老师每回一次，追加到 编码课/AI老师对话/YYYY-MM-DD｜AI老师对话.md（用户 11-28）。只记检查说了什么、老师说了什么，
+    不抄学生代码。追加写，用户同时在 Obsidian 里看也不会被覆盖。不抛。"""
+    try:
+        day = date.today().isoformat()
+        p = tutor_path(cfg, day)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        head = "" if p.exists() else (f"---\ntags:\n  - 编码课\ndate: {day}\n---\n# {day}｜AI老师对话\n\n"
+                                      "练习场实验检查没过时 AI 老师说的话，工作台自动追加，只用来看。\n")
+        first = next((ln for ln in (why or "").splitlines() if ln.strip()), "")
+        block = [f"\n### {datetime.now():%H:%M} · {task.get('lesson') or ''} · {task.get('title') or pid}（第 {rnd} 次没过）",
+                 f"- 检查说：{first[:300]}", "- 老师说：", *("  > " + ln for ln in reply.splitlines())]
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(head + "\n".join(block) + "\n")
+    except OSError as e:
+        return str(e)
+    return None

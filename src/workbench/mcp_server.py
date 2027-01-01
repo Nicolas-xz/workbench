@@ -10,7 +10,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
-from workbench import bus, dayflow, french, gcal, i18n_content, kept, log, memory, schedule, schedule_edit, vault_log
+from workbench import bus, dayflow, french, gcal, kept, log, memory, schedule, schedule_edit, vault_log
 from workbench.config import load_config
 from workbench.gym import body, plan, store
 from workbench.gym.rules import load_exercises
@@ -138,7 +138,7 @@ def _week(out: dict) -> dict | None:
 
 @mcp.tool()
 def learning_progress() -> dict:
-    """大模型学习路线的进度：week 现在第几周、goal 这周目标、done/total 路线上做完几步/一共几步（不算编码课）、code 是编码课通过数（passed/total/labs/levels）。"""
+    """大模型学习路线的进度：week 现在第几周、goal 这周目标、done/total 路线上做完几步/一共几步（不算编码课）、code.labs 是已完成的实验数，其余编码课字段只为兼容旧客户端保留。"""
     try:
         out = _route()
     except OSError:
@@ -282,23 +282,6 @@ def french_record(results: list[dict], extra: bool = False) -> dict:
     try:
         return {"results": french.record(load_config(), results, date.today(), extra)}
     except (ValueError, sqlite3.Error) as e:
-        return {"error": str(e)}
-
-
-@mcp.tool()
-def translations_todo(limit: int = 200) -> dict:
-    """工作台页面上出现过、还没有法语 / 英语译文的中文内容（日程、新闻、课名、健身动作……）。
-    翻好用 add_translations 写回。界面默认法语（用户 11-26），清晨排程顺手清一批。"""
-    return {"texts": i18n_content.todo(load_config(), limit)}
-
-
-@mcp.tool()
-def add_translations(items: list[dict]) -> dict:
-    """写回译文：items = [{"zh": 原文一字不改, "fr": 自然的法语, "en": 自然的英语}]。课名、人名、地名、代码照抄原样。
-    要像年轻法国人平时说的，不要逐字翻；时间、数字、符号（· — ：）保持原样。返回收了几条。"""
-    try:
-        return {"saved": i18n_content.add(load_config(), items)}
-    except (OSError, ValueError) as e:
         return {"error": str(e)}
 
 

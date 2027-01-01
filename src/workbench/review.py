@@ -1,9 +1,10 @@
 import os
 import re
-import tempfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+
+from workbench.io_util import atomic_write_text
 
 FILENAME = "复习进度.md"
 ITEM_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s*)(.*?)\s*$")
@@ -117,14 +118,7 @@ def toggle(courses_dir: Path, path: Path, line_no: int, expected_text: str, done
     ln = lines[line_no - 1]
     i = len(m.group(1))
     lines[line_no - 1] = ln[:i] + ("x" if done else " ") + ln[i + 1:]
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")  # 每次一个新名字：网页和 MCP 同时打勾不会撞同一个 .tmp
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write((b"\xef\xbb\xbf" if bom else b"") + "\n".join(lines).encode("utf-8"))
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_text(path, "\n".join(lines), bom=bom)
 
 
 def _read(p: Path) -> bytes | None:
@@ -173,12 +167,5 @@ def add_items(courses_dir: Path, course: str, items: list[str], exam: date | Non
         return 0, len(items), False
     if _read(p) != raw:  # 读完以后文件又被改了：不硬写
         raise Conflict("文件刚被改过，请再试一次")
-    fd, tmp = tempfile.mkstemp(dir=p.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write((b"\xef\xbb\xbf" if bom else b"") + "\n".join(lines).encode("utf-8"))
-        os.replace(tmp, p)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_text(p, "\n".join(lines), bom=bom)
     return len(new), len(items) - len(new), fill

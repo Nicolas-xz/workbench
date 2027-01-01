@@ -11,7 +11,6 @@ import os
 import re
 import sqlite3
 import sys
-import tempfile
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import closing
@@ -20,7 +19,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from workbench import log, schedule
-from workbench.config import load_config
+from workbench.config import load_config, tutor_path
+from workbench.io_util import read_json, write_json
 from workbench.gym.rules import load_exercises
 
 PER_MSG = 1500       # 旧版限长渲染器的参数，日摘要不再使用
@@ -145,7 +145,7 @@ def _bot_name(bot_dir: Path) -> str:
     bj = bot_dir / "bot.json"
     if bj.is_file():
         try:
-            data = json.loads(bj.read_text(encoding="utf-8-sig", errors="replace"))
+            data = read_json(bj, errors="replace")
             name = str(data.get("name") or "").strip() if isinstance(data, dict) else ""
             if name:
                 return name
@@ -1651,9 +1651,8 @@ def _learning(md: Path | None, day: date) -> str:
 
 def _tutor(cfg, day: date) -> str:
     """编码课 AI 老师那天说过的话（用户 11-28）：看出写代码常卡在哪。去掉属性区和开头说明，只留 ### 那几段。"""
-    from workbench import code_course
     try:
-        p = code_course.root(cfg) / code_course.TUTOR_DIR / f"{day.isoformat()}｜AI老师对话.md"
+        p = tutor_path(cfg, day.isoformat())
         text = p.read_text(encoding="utf-8-sig", errors="replace")
     except (OSError, TypeError):
         return NONE
@@ -1912,13 +1911,7 @@ def _write_receipt(cfg, receipt: dict) -> None:
     folder = Path(cfg.db_path).parent / "digest_receipts"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{receipt['day']}.json"
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".tmp") as f:
-        tmp = Path(f.name)
-    try:
-        tmp.write_text(json.dumps(receipt, ensure_ascii=False) + "\n", encoding="utf-8")
-        tmp.replace(target)
-    finally:
-        tmp.unlink(missing_ok=True)
+    write_json(target, receipt, indent=None, end="\n")
 
 
 def main(argv=None) -> None:

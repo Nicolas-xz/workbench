@@ -5,7 +5,7 @@ import math
 import os
 import re
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -22,18 +22,41 @@ from pydantic import BaseModel, Field, StrictBool
 
 import threading
 
-from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, kept, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, schedule, testmode, usage, vault_log, version
+from workbench import (
+    backup, chat, events, extras, french, french_coach, french_daily, french_life, freereps, health,
+    judgment, kept, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media,
+    remind, route, schedule, schedule_edit, skills, spaced_review, testmode, tutor, usage, vault_log, version,
+)
 from workbench.config import load_config
 from workbench.gym import body, coach, plan, store
 from workbench.gym.rules import MUSCLES, REGIONS, load_exercises
 from workbench.review import Conflict, load_courses, load_weights, toggle
 from workbench.schedule import today_view, week_view
-from workbench.schedule_edit import _write_atomic
-from workbench import schedule_edit
+from workbench.io_util import write_json
+
+
+@contextmanager
+def _http_errors(*rules):
+    """按路由指定的顺序匹配异常。只在显式允许时把异常原文返回给客户端。"""
+    try:
+        yield
+    except Exception as exc:
+        for kind, status, detail in rules:
+            if isinstance(exc, kind):
+                raise HTTPException(status, str(exc) if detail is None else detail) from exc
+        raise
+
+
+_BAD_INPUT = (ValueError, 400, None)
+_RADAR_INVALID = (radar.ValidationError, 422, None)
+_FR_DB = (sqlite3.Error, 503, "没记上，稍后再试")
+_FR_SAVE = ((OSError, sqlite3.Error), 503, "没记上，稍后再试")
+_REACTION_MISSING = (KeyError, 404, "没找到这条接话练习")
+_SCENE_MISSING = (KeyError, 404, "没找到这个对话场景")
 
 
 def _warm_route():
-    """启动时后台先读一遍路线（U 盘冷读约 600ms，之后编码课和练习场各自的缓存让它 ~12ms）。"""
+    """启动时后台先读一遍路线。"""
     try:
         api_route()
     except Exception:
@@ -53,7 +76,7 @@ async def lifespan(app):
     outward = [] if testmode.on() else [
         asyncio.create_task(remind.loop(load_config)),  # 到点经 Bark 推提醒；没设 BARK_KEY 就空转
         asyncio.create_task(backup.loop(load_config))]  # 每天备一份 data/ 到 C 盘
-    init = asyncio.create_task(asyncio.to_thread(_mirror))  # 启动时重写一次编码课副本和技能清单底账，不卡启动
+    init = asyncio.create_task(asyncio.to_thread(_mirror))  # 启动时重写一次技能清单底账，不卡启动
     warm = asyncio.create_task(asyncio.to_thread(_warm_route))
     yield
     if extras.local:
@@ -180,10 +203,8 @@ def api_review():
 @app.get("/api/note")
 def api_note(n: str):
     """在工作台里读一篇笔记（复习不跳 Obsidian，用户 11-30）：按笔记名找，返回原文，页面自己排版。"""
-    try:
+    with _http_errors(((OSError, UnicodeDecodeError), 503, "这篇笔记暂时读不了（可能 Obsidian 正占着），等一下再试")):
         out = notes.read_note(load_config(), n)
-    except (OSError, UnicodeDecodeError):
-        raise HTTPException(503, "这篇笔记暂时读不了（可能 Obsidian 正占着），等一下再试")
     if not out:
         raise HTTPException(404, f"没找到笔记「{n}」")
     return out
@@ -245,17 +266,14 @@ class ToggleBody(BaseModel):
 
 @app.post("/api/review/toggle")
 def api_review_toggle(b: ToggleBody):
-    try:
+    with _http_errors(
+        (UnicodeDecodeError, 422, "这份复习进度不是 UTF-8 编码（可能被记事本另存过），在 Obsidian 里重新存一下"),
+        (ValueError, 400, "路径不在课程目录下"),
+        (OSError, 503, "复习进度暂时写不了（可能 Obsidian 正占着），等一下再点"),
+        (Conflict, 409, None),
+    ):
         toggle(load_config().courses_dir, Path(b.path), b.line_no, b.text, b.done)
-    except UnicodeDecodeError:  # 是 ValueError 的子类，要先接
-        raise HTTPException(422, "这份复习进度不是 UTF-8 编码（可能被记事本另存过），在 Obsidian 里重新存一下")
-    except ValueError:
-        raise HTTPException(400, "路径不在课程目录下")
-    except OSError:
-        raise HTTPException(503, "复习进度暂时写不了（可能 Obsidian 正占着），等一下再点")
-    except Conflict as e:
-        raise HTTPException(409, str(e))
-    _mirror(include_code=False)
+    _mirror()
     events.publish("review")
     return {"ok": True}
 
@@ -268,10 +286,8 @@ def api_config_public():
 
 @app.get("/api/map/progress")
 def api_map_progress_get():
-    try:
+    with _http_errors((OSError, 503, "进度文件暂时读不了，稍后再试")):
         data = map_sync.read(load_config().map_progress_json)
-    except OSError:
-        raise HTTPException(503, "进度文件暂时读不了，稍后再试")
     if data is None:
         raise HTTPException(404, "还没有保存过地图进度")
     return data
@@ -324,10 +340,8 @@ def api_log_done(b: DoneBody):
             events.publish("log")  # 没撤到就不报：页面一听到就重读、又来接着撤，会转个不停
         return {"ok": True, "wait": log.has_done(db, unsure)}  # wait：还有勾说不准，没动，下次再来
     olds, _ = _left(cfg, b.olds)
-    try:
+    with _http_errors(_BAD_INPUT):
         log.put_done(db, b.day, b.title, b.start, b.note, olds, b.carry) if b.done else log.undo_done(db, b.day, b.title, b.start, olds)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
     events.publish("log")
     return {"ok": True}
 
@@ -339,19 +353,15 @@ def _bg(fn) -> None:
 @app.post("/api/schedule/edit")
 def api_schedule_edit(op: dict):
     cfg = load_config()
-    try:
+    with _http_errors(
+        (schedule_edit.Conflict, 409, None),
+        ((ValueError, KeyError, TypeError), 400, None),
+        (schedule_edit.Half, 424, None),  # 5xx 会触发页面重读，误报已保存
+        (schedule_edit.KeptBusy, 503, None),
+        (OSError, 503, "日程文件暂时写不了，稍后再试"),
+    ):
         out = schedule_edit.edit(cfg.schedule_json, op, kept_db=kept.path_for(cfg),
                                  manage_schedule=cfg.manage_schedule)
-    except schedule_edit.Conflict as e:
-        raise HTTPException(409, str(e))
-    except (ValueError, KeyError, TypeError) as e:
-        raise HTTPException(400, str(e))
-    except schedule_edit.Half as e:
-        raise HTTPException(424, str(e))  # 不用 5xx：页面碰上 5xx 会重读，看到新位置有了就说「已保存」
-    except schedule_edit.KeptBusy as e:
-        raise HTTPException(503, str(e))
-    except OSError:
-        raise HTTPException(503, "日程文件暂时写不了，稍后再试")
     events.publish("schedule")
     for d, pair in mcp_server.edit_pairs(op, out):  # 记一笔改动；今天的同步手机日历，放后台不拖慢页面
         _bg(lambda d=d, pair=pair: mcp_server.record_change(cfg, d, [pair], out["note"], None, "web"))
@@ -369,10 +379,8 @@ def api_suggestions():
 
 @app.post("/api/suggestions/{sid}")
 def api_suggestion_answer(sid: str, b: Answer):
-    try:
+    with _http_errors((KeyError, 404, "没有这条建议")):
         out = judgment.answer(load_config(), sid, b.ok)
-    except KeyError:
-        raise HTTPException(404, "没有这条建议")
     if out.get("ok") is False:  # 网页只看状态码：没存上要让它知道
         raise HTTPException(409, out.get("error") or "没记上")
     return out
@@ -385,10 +393,8 @@ def api_memory_changes():
 
 @app.post("/api/memory/changes/{cid}")
 def api_memory_answer(cid: int, b: Answer):
-    try:
+    with _http_errors((KeyError, 404, "没有这条记忆改动")):
         out = memory.answer(load_config(), cid, b.ok)
-    except KeyError:
-        raise HTTPException(404, "没有这条记忆改动")
     if "error" in out:
         raise HTTPException(409, out["error"])  # 前端看的是状态码，200 带 error 会被当成成功
     events.publish("log")
@@ -440,46 +446,7 @@ if extras.local:
     app.include_router(extras.local.router)
 
 
-@app.get("/api/home/layout")
-def api_home_layout_get():
-    return layout.read(load_config())
-
-
-@app.put("/api/home/layout")
-def api_home_layout_put(body: dict):
-    if not layout.valid(body):
-        raise HTTPException(400, "主页排法的格式不对")
-    try:
-        return layout.write(load_config(), body)
-    except OSError:
-        raise HTTPException(503, "排法暂时存不了，稍后再试")
-
-
-# 11-26：按规则计数、进步页、整段话复习、复习技能的后备记录路径
-# 11-26：内容翻译记忆（页面默认法语，按钮切中文 / English）
-class Missing(BaseModel):
-    texts: list[str] = Field(max_length=500)
-
-
-@app.get("/api/i18n/content")
-def api_i18n_content():
-    return i18n_content.load(load_config())
-
-
-@app.post("/api/i18n/missing")
-def api_i18n_missing(b: Missing):
-    try:
-        return {"added": i18n_content.note_missing(load_config(), b.texts)}
-    except (OSError, ValueError) as e:
-        raise HTTPException(503, str(e))
-
-
 # 动手练习场：文件夹和记录的读法都在 practice.py
-def _practice():
-    cfg = load_config()
-    return practice.root(cfg), Path(cfg.db_path).with_name("practice.json")
-
-
 def _rec(name: str = "practice.json") -> tuple[Path, dict]:
     cfg = load_config()
     try:
@@ -494,10 +461,8 @@ def api_practice_list():
 
 
 def _known(pid: str, fn, *a):
-    try:
-        return fn(_practice()[0], pid, *a)
-    except KeyError:
-        raise HTTPException(404, "没有这个练习")
+    with _http_errors((KeyError, 404, "没有这个练习")):
+        return fn(practice.root(load_config()), pid, *a)
 
 
 @app.post("/api/practice/{pid}/check")
@@ -506,11 +471,11 @@ def api_practice_check(pid: str):
     if r["ok"]:
         rec, done = _rec()
         done[pid] = date.today().isoformat()
-        _write_atomic(rec, json.dumps(done, ensure_ascii=False), False)
+        write_json(rec, done, indent=None, sync=True)
         pf, peek = _rec("practice-peek.json")
         if practice.redo_due(peek.get(pid), date.today()):  # 看过答案满 3 天又自己写对了：这题过了
             del peek[pid]
-            _write_atomic(pf, json.dumps(peek, ensure_ascii=False), False)
+            write_json(pf, peek, indent=None, sync=True)
         _mirror()
     return r
 
@@ -523,7 +488,7 @@ def api_practice_peek(pid: str):
     if pid not in peek and pid in _rec()[1]:
         return {"ok": True, "peeked": None}
     peek[pid] = date.today().isoformat()
-    _write_atomic(pf, json.dumps(peek, ensure_ascii=False), False)
+    write_json(pf, peek, indent=None, sync=True)
     _mirror()
     return {"ok": True, "peeked": peek[pid]}
 
@@ -534,87 +499,36 @@ class TutorBody(BaseModel):
 
 @app.post("/api/practice/{pid}/tutor")
 def api_practice_tutor(pid: str, body: TutorBody):
-    """编码课实验检查红了：请 AI 老师看一眼（11-27 用户：知道我为什么错，一点点引导我改，不直接给答案）。"""
-    from workbench import tutor
-    root = _practice()[0]
-    _known(pid, practice._dir)
-    return tutor.ask(root, pid, body.round, load_config())
+    """练习场实验检查红了：请 AI 老师看一眼（11-27 用户：知道我为什么错，一点点引导我改，不直接给答案）。"""
+    cfg = load_config()
+    root = practice.root(cfg)
+    with _http_errors((KeyError, 404, "没有这个练习")):
+        practice._dir(root, pid)
+    return tutor.ask(root, pid, body.round, cfg)
 
 
-# 编码课（11-27）：左侧栏单独一页；实验就是练习场里 课: pyNN 的练习
-def _exps():
-    return practice.exps(load_config())
-
-
-def _mirror(include_code: bool = True):
-    """编码课进度和技能清单底账抄一份进 Obsidian；读写不了就算了，下次有变化再抄。"""
-    from workbench import code_course, skills
+def _mirror():
+    """技能清单底账抄一份进 Obsidian；读写不了就算了，下次有变化再抄。"""
     if testmode.on():
         return
     try:
-        cfg, exps = load_config(), _exps()
-        if include_code:
-            code_course.mirror(cfg, exps)
-        skills.mirror(cfg, exps)
+        cfg = load_config()
+        skills.mirror(cfg, practice.exps(cfg))
     except (OSError, ValueError):
         pass
 
 
-def _code(fn):
-    from workbench import code_course, lessons
-    try:
-        return fn(code_course)
-    except lessons.NotReady as e:
-        raise HTTPException(404, f"{e}：在 Claude 里说「备编码课」")
-    except lessons.BadNote as e:
-        raise HTTPException(422, f"这课的笔记有误：{e}")
-    except OSError:
-        raise HTTPException(503, "课的文件暂时读写不了（可能 Obsidian 正占着），等一下再试")
-    except ValueError:
-        raise HTTPException(503, "编码课进度文件 data/code-course.json 坏了，没动它；修好再点")
-
-
-@app.get("/api/code")
-def code_list():
-    return _code(lambda C: C.list_all(load_config(), _exps()))
-
-
-@app.get("/api/code/levels")   # 要排在 /api/code/{lid} 前面，不然 levels 会被当成课号
-def code_levels():
-    return _code(lambda C: C.levels(load_config(), _exps()))
-
-
-@app.get("/api/code/{lid}")
-def code_get(lid: str):
-    return _code(lambda C: C.get(lid, load_config(), _exps()))
-
-
-class Miss(BaseModel):  # 先猜后看答错的那道：编码课和 AI 学习课共用
+class Miss(BaseModel):  # 先猜后看答错的那道：AI 学习课
     q: int
     picked: int
-
-
-class CodeProgress(BaseModel):
-    quiz: bool = False
-    wrong: list[Miss] = Field(default_factory=list, max_length=20)
-
-
-@app.post("/api/code/{lid}/progress")
-def code_progress(lid: str, body: CodeProgress):
-    out = _code(lambda C: C.progress(lid, load_config(), _exps(), body.quiz, [m.model_dump() for m in body.wrong]))
-    _mirror()
-    events.publish("map")  # 编码课也在网状图和学习路线里，主页 AI 卡跟着刷新
-    return out
 
 
 @app.get("/api/route")
 def api_route():
     """交错学习路线（用户 11-28）：每一步完成没有、下一步是哪一步、今天哪几步（当天第一次打开就定下来）。路线笔记在库里 04-AI学习/学习路线.md"""
-    from workbench import route
-    try:
-        return route.open_day(load_config(), _exps())
-    except OSError:
-        raise HTTPException(503, "路线笔记暂时读不了（可能 Obsidian 正占着），等一下再试")
+    with _http_errors((OSError, 503, "路线笔记暂时读不了（可能 Obsidian 正占着），等一下再试")):
+        cfg = load_config()
+        return route.open_day(cfg, practice.exps(cfg))
 
 
 class RouteCheckBody(BaseModel):
@@ -624,16 +538,13 @@ class RouteCheckBody(BaseModel):
 @app.post("/api/route/check/{sid}")
 def api_route_check(sid: str, body: RouteCheckBody | None = None):
     """路线里 wf/iv 这类没有别处记录的步骤，手动打勾/取消；给了 done 就设成那个值，不给就切换"""
-    from workbench import route
-    try:
+    with _http_errors(
+        (KeyError, 404, "路线里没有这一步"),
+        (OSError, 503, "路线笔记暂时读写不了，等一下再试"),
+        (ValueError, 503, "打勾记录 data/route-checks.json 坏了，没动它；修好再点"),
+    ):
         done = route.toggle(load_config(), sid, date.today(), done=body.done if body else None)
-    except KeyError:
-        raise HTTPException(404, "路线里没有这一步")
-    except OSError:
-        raise HTTPException(503, "路线笔记暂时读写不了，等一下再试")
-    except ValueError:
-        raise HTTPException(503, "打勾记录 data/route-checks.json 坏了，没动它；修好再点")
-    _mirror(include_code=False)
+    _mirror()
     events.publish("map")
     return {"id": sid, "done": done}
 
@@ -663,35 +574,10 @@ def api_french_stats():
     return {"stats": s, "daily": french.daily(c, t), "due": [r["regle"] for r in s["rules"] if r["next"] <= t.isoformat()]}
 
 
-@app.get("/api/french/messages")
-def api_french_messages():
-    return french.messages(load_config(), date.today())
-
-
-class FrMsgSeen(BaseModel):
-    id: str = Field(min_length=1, max_length=200)
-
-
-@app.get("/api/french/expressions")
-def api_french_expressions():
-    return french.expressions(load_config(), date.today())
-
-
-@app.post("/api/french/msg-seen")
-def api_french_msg_seen(b: FrMsgSeen):
-    try:
-        french.msg_seen(load_config(), b.id, date.today())
-    except sqlite3.Error:
-        raise HTTPException(503, "没记上，稍后再试")
-    return {"ok": True}
-
-
 @app.get("/api/french/today")
 def api_french_today():
-    try:
+    with _http_errors((sqlite3.Error, 503, "读不到法语卡片，稍后再试")):
         return french_daily.today(load_config(), date.today())
-    except sqlite3.Error:
-        raise HTTPException(503, "读不到法语卡片，稍后再试")
 
 
 class FrGrade(BaseModel):
@@ -702,12 +588,8 @@ class FrGrade(BaseModel):
 
 @app.post("/api/french/grade")
 def api_french_grade(b: FrGrade):
-    try:
+    with _http_errors((KeyError, 404, "这张卡的句子在笔记里找不到了"), _FR_DB):
         return french_daily.grade(load_config(), b.id, b.grade, date.today(), b.request_id)
-    except KeyError:
-        raise HTTPException(404, "这张卡的句子在笔记里找不到了")
-    except sqlite3.Error:
-        raise HTTPException(503, "没记上，稍后再试")
 
 
 class FrSwap(BaseModel):
@@ -716,12 +598,8 @@ class FrSwap(BaseModel):
 
 @app.post("/api/french/swap")
 def api_french_swap(b: FrSwap):
-    try:
+    with _http_errors((KeyError, 404, "只能换今天新挑、还没练过的句子"), (sqlite3.Error, 503, "没换成，稍后再试")):
         french_daily.swap(load_config(), b.id, date.today())
-    except KeyError:
-        raise HTTPException(404, "只能换今天新挑、还没练过的句子")
-    except sqlite3.Error:
-        raise HTTPException(503, "没换成，稍后再试")
     return {"ok": True}
 
 
@@ -739,26 +617,18 @@ class FrSpeak(BaseModel):
 @app.post("/api/french/speak")
 def api_french_speak(b: FrSpeak):
     """今日一说：浏览器听写的文字交给 AI 教练。第 1 遍只指哪句错，第 2 遍完整纠错并记下。场景和重点规则由这边算，不信前端。"""
-    from workbench import french_coach
     c, t = load_config(), date.today()
-    try:
+    with _http_errors(_BAD_INPUT, _FR_SAVE):
         fo = french_daily.focus(c, t)
         scene = french_daily.scene(c, t)
         return french_coach.coach(c, t, b.text, b.round, scene, fo, b.first.model_dump() if b.first else None)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except (OSError, sqlite3.Error):
-        raise HTTPException(503, "没记上，稍后再试")
 
 
 @app.get("/api/french/packs")
 def api_french_packs():
     """真实生活法语口语：5 秒听觉接话反应包、真场景乒乓对聊、5 座个人生活语岛与本周进度。"""
-    from workbench import french_life
-    try:
+    with _http_errors((sqlite3.Error, 503, "读不到法语场景，稍后再试")):
         return french_life.overview(load_config(), date.today())
-    except sqlite3.Error:
-        raise HTTPException(503, "读不到法语场景，稍后再试")
 
 
 class FrReactionDone(BaseModel):
@@ -772,13 +642,8 @@ class FrReactionSubmit(FrReactionDone):
 
 @app.post("/api/french/reaction/done")
 def api_french_reaction_done(b: FrReactionSubmit):
-    from workbench import french_life
-    try:
+    with _http_errors(_REACTION_MISSING, _FR_DB):
         return french_life.record_reaction(load_config(), date.today(), b.id, b.said, b.request_id)
-    except KeyError:
-        raise HTTPException(404, "没找到这条接话练习")
-    except sqlite3.Error:
-        raise HTTPException(503, "没记上，稍后再试")
 
 
 class FrChunk(BaseModel):
@@ -790,26 +655,14 @@ class FrChunk(BaseModel):
 @app.post("/api/french/chunk")
 def api_french_chunk(b: FrChunk):
     """「收下」：练习里看到的好说法进卡组，过几天在「我的句子」里回来。"""
-    from workbench import french_daily
-    try:
+    with _http_errors(_BAD_INPUT, (sqlite3.Error, 503, "没收下，稍后再试")):
         return french_daily.keep(load_config(), b.fr, b.zh, b.ctx, date.today())
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except sqlite3.Error:
-        raise HTTPException(503, "没收下，稍后再试")
 
 
 @app.post("/api/french/reaction/coach")
 def api_french_reaction_coach(b: FrReactionDone):
-    from workbench import french_life
-    try:
+    with _http_errors(_REACTION_MISSING, _BAD_INPUT, _FR_SAVE):
         return french_life.reaction_coach(load_config(), date.today(), b.id, b.said)
-    except KeyError:
-        raise HTTPException(404, "没找到这条接话练习")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except (OSError, sqlite3.Error):
-        raise HTTPException(503, "没记上，稍后再试")
 
 
 class FrChatMsg(BaseModel):
@@ -825,18 +678,11 @@ class FrChatTurn(BaseModel):
 
 @app.post("/api/french/chat/turn")
 def api_french_chat_turn(b: FrChatTurn):
-    from workbench import french_life
-    try:
+    with _http_errors(_SCENE_MISSING, _BAD_INPUT, _FR_SAVE):
         return french_life.chat_turn(
             load_config(), date.today(), b.scenario_id,
             [m.model_dump() for m in b.history], b.user_text,
         )
-    except KeyError:
-        raise HTTPException(404, "没找到这个对话场景")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except (OSError, sqlite3.Error):
-        raise HTTPException(503, "没记上，稍后再试")
 
 
 class FrChatRecap(BaseModel):
@@ -846,18 +692,11 @@ class FrChatRecap(BaseModel):
 
 @app.post("/api/french/chat/recap")
 def api_french_chat_recap(b: FrChatRecap):
-    from workbench import french_life
-    try:
+    with _http_errors(_SCENE_MISSING, _BAD_INPUT, _FR_SAVE):
         return french_life.chat_recap(
             load_config(), date.today(), b.scenario_id,
             [m.model_dump() for m in b.history],
         )
-    except KeyError:
-        raise HTTPException(404, "没找到这个对话场景")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except (OSError, sqlite3.Error):
-        raise HTTPException(503, "没记上，稍后再试")
 
 
 class FrNewScenario(BaseModel):
@@ -867,13 +706,8 @@ class FrNewScenario(BaseModel):
 
 @app.post("/api/french/chat/new-scenario")
 def api_french_new_scenario(b: FrNewScenario):
-    from workbench import french_life
-    try:
+    with _http_errors(_BAD_INPUT, ((OSError, sqlite3.Error), 503, "没存上新话题，稍后再试")):
         return french_life.new_scenario(load_config(), date.today(), b.pack, b.topic)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except (OSError, sqlite3.Error):
-        raise HTTPException(503, "没存上新话题，稍后再试")
 
 
 class FrIsland(BaseModel):
@@ -883,15 +717,8 @@ class FrIsland(BaseModel):
 
 @app.post("/api/french/island")
 def api_french_island(b: FrIsland):
-    from workbench import french_life
-    try:
+    with _http_errors((KeyError, 404, "没找到这座生活语岛"), _BAD_INPUT, _FR_SAVE):
         return french_life.island_story(load_config(), date.today(), b.island_id, b.text)
-    except KeyError:
-        raise HTTPException(404, "没找到这座生活语岛")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except (OSError, sqlite3.Error):
-        raise HTTPException(503, "没记上，稍后再试")
 
 
 @app.get("/api/log/questions")
@@ -1314,7 +1141,7 @@ class PassBody(BaseModel):
 @app.post("/api/lesson/{lid}/pass")
 def lesson_pass(lid: str, body: PassBody):
     out = _lesson(lid, lambda L: L.passed(lid, [m.model_dump() for m in body.wrong]))
-    _mirror(include_code=False)
+    _mirror()
     events.publish("map")
     return out
 
@@ -1333,7 +1160,6 @@ def lesson_feynman(lid: str, body: FeynmanBody):
 @app.get("/api/learn/due")
 def api_learn_due(limit: int = 6):
     """每日 10 分钟跨章间隔回测队列（AI 课的错题 + 过关课的费曼卡；编码课和实验 12-27 起不进来）。"""
-    from workbench import spaced_review
     return spaced_review.due_queue(load_config(), limit=max(1, min(limit, 20)))
 
 
@@ -1344,7 +1170,6 @@ class DueGradeBody(BaseModel):
 
 @app.post("/api/learn/due/grade")
 def api_learn_due_grade(body: DueGradeBody):
-    from workbench import spaced_review
     try:
         out = spaced_review.grade(body.id, body.ok, load_config())
     except spaced_review.StateUnreadable as e:
@@ -1359,7 +1184,7 @@ def api_learn_due_grade(body: DueGradeBody):
 
 # AI 前沿雷达：读写 data/radar.db，不在请求链路里联网；带后缀的写路由注册在 GET {item_id:path} 之前
 def _radar_db():
-    return radar.connect(radar.path_for(load_config()))
+    return closing(radar.connect(radar.path_for(load_config())))
 
 
 def _parse_radar_all(raw: str | None) -> bool:
@@ -1383,31 +1208,21 @@ async def _read_radar_json(request: Request):
 @app.get("/api/radar")
 def api_radar_board(board: str | None = None, all: str | None = None):  # noqa: A002 -- 合同参数名就是 all
     include_all = _parse_radar_all(all)
-    db = _radar_db()
-    try:
+    with _radar_db() as db, _http_errors(_RADAR_INVALID):
         return radar.get_board(db, board, include_all=include_all)
-    except radar.ValidationError as e:
-        raise HTTPException(422, str(e))
-    finally:
-        db.close()
 
 
 @app.get("/api/radar/queue")
 def api_radar_queue(domains_only: bool = False):
-    cfg = load_config()
-    path = radar.path_for(cfg)
-    db = radar.connect(path)
-    try:
+    path = radar.path_for(load_config())
+    with closing(radar.connect(path)) as db:
         return radar.get_queue(db, domains_only=domains_only, domains=radar.active_domains(path.parent))
-    finally:
-        db.close()
 
 
 def _radar_domains(candidates: bool, day: str | None = None):
     cfg = load_config()
     path = radar.path_for(cfg)
-    db = radar.connect(path)
-    try:
+    with closing(radar.connect(path)) as db:
         result = radar.get_domains(
             db,
             radar.load_domain_sources(path.parent),
@@ -1417,25 +1232,19 @@ def _radar_domains(candidates: bool, day: str | None = None):
             tz=cfg.timezone,
         )
         return _with_schedule_mode(cfg, result)
-    finally:
-        db.close()
 
 
 @app.get("/api/radar/domains")
 def api_radar_domains(day: str | None = None):
-    try:
+    with _http_errors(_RADAR_INVALID):
         return _radar_domains(candidates=False, day=day)
-    except radar.ValidationError as e:
-        raise HTTPException(422, str(e))
 
 
 @app.get("/api/radar/days")
 def api_radar_days():
-    db = _radar_db()
-    try:
-        return radar.get_days(db, radar.load_domain_sources(radar.path_for(load_config()).parent))
-    finally:
-        db.close()
+    path = radar.path_for(load_config())
+    with closing(radar.connect(path)) as db:
+        return radar.get_days(db, radar.load_domain_sources(path.parent))
 
 
 @app.get("/api/radar/domains/candidates")
@@ -1443,74 +1252,43 @@ def api_radar_domain_candidates():
     return _radar_domains(candidates=True)
 
 
-def _radar_write_picks(domain: str, body):
-    db = _radar_db()
-    try:
-        radar.save_picks(db, domain, body)
-        found = next((d for d in _radar_domains(candidates=False)["domains"] if d["id"] == domain), None)
-        if found is not None:
-            return found
-        latest = radar._domain_day(db, domain)
-        items = radar._domain_items(db, domain, latest["day"], shown=True) if latest is not None else []
-        return {"id": domain, "name": radar.ALL_DOMAIN_NAMES[domain], "picked": bool(latest and latest["picked_at"]),
-                "note": None, "items": items}
-    finally:
-        db.close()
+def _save_picks(db, domain: str, body):
+    radar.save_picks(db, domain, body)
+    found = next((d for d in _radar_domains(candidates=False)["domains"] if d["id"] == domain), None)
+    if found is not None:
+        return found
+    latest = radar._domain_day(db, domain)
+    items = radar._domain_items(db, domain, latest["day"], shown=True) if latest is not None else []
+    return {"id": domain, "name": radar.ALL_DOMAIN_NAMES[domain], "picked": bool(latest and latest["picked_at"]),
+            "note": None, "items": items}
+
+
+async def _radar_write(request, fn, key):
+    body = await _read_radar_json(request)
+
+    def save():
+        with _radar_db() as db:
+            return fn(db, key, body)
+
+    with _http_errors(_RADAR_INVALID, (radar.NotFoundError, 404, None)):
+        out = await run_in_threadpool(save)
+    events.publish("radar")
+    return out
 
 
 @app.post("/api/radar/domains/{domain}/picks")
 async def api_radar_picks(domain: str, request: Request):
-    body = await _read_radar_json(request)
-    try:
-        out = await run_in_threadpool(_radar_write_picks, domain, body)
-    except radar.ValidationError as e:
-        raise HTTPException(422, str(e))
-    except radar.NotFoundError as e:
-        raise HTTPException(404, str(e))
-    events.publish("radar")
-    return out
-
-
-def _radar_write_state(item_id: str, body):
-    db = _radar_db()
-    try:
-        return radar.update_state(db, item_id, body)
-    finally:
-        db.close()
-
-
-def _radar_write_analysis(item_id: str, body):
-    db = _radar_db()
-    try:
-        return radar.save_analysis(db, item_id, body)
-    finally:
-        db.close()
+    return await _radar_write(request, _save_picks, domain)
 
 
 @app.post("/api/radar/items/{item_id:path}/state")
 async def api_radar_state(item_id: str, request: Request):
-    body = await _read_radar_json(request)
-    try:
-        out = await run_in_threadpool(_radar_write_state, item_id, body)
-    except radar.ValidationError as e:
-        raise HTTPException(422, str(e))
-    except radar.NotFoundError as e:
-        raise HTTPException(404, str(e))
-    events.publish("radar")
-    return out
+    return await _radar_write(request, radar.update_state, item_id)
 
 
 @app.post("/api/radar/items/{item_id:path}/analysis")
 async def api_radar_analysis(item_id: str, request: Request):
-    body = await _read_radar_json(request)
-    try:
-        out = await run_in_threadpool(_radar_write_analysis, item_id, body)
-    except radar.ValidationError as e:
-        raise HTTPException(422, str(e))
-    except radar.NotFoundError as e:
-        raise HTTPException(404, str(e))
-    events.publish("radar")
-    return out
+    return await _radar_write(request, radar.save_analysis, item_id)
 
 
 @app.get("/api/radar/media/{name}")
@@ -1528,11 +1306,8 @@ def api_radar_media(name: str):
 
 @app.get("/api/radar/items/{item_id:path}")
 def api_radar_item(item_id: str):
-    db = _radar_db()
-    try:
+    with _radar_db() as db:
         out = radar.get_item(db, item_id)
-    finally:
-        db.close()
     if out is None:
         raise HTTPException(404, f"找不到条目 {item_id}")
     return out

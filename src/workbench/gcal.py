@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from workbench.dayflow import classify
+from workbench.io_util import atomic_write_text
 
 TAG = "〔日程助手〕"
 SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
@@ -24,9 +25,7 @@ def service(cfg):
     creds = Credentials.from_authorized_user_file(str(token), SCOPES)
     if not creds.valid and creds.refresh_token:
         creds.refresh(Request())
-        tmp = token.with_suffix(".tmp")
-        tmp.write_text(creds.to_json(), encoding="utf-8")
-        tmp.replace(token)
+        atomic_write_text(token, creds.to_json())
     return build("calendar", "v3", credentials=creds, cache_discovery=False)
 
 

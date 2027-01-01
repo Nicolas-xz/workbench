@@ -45,7 +45,7 @@
 - **完全不用 API key**：主页、周计划、课程复习、健身计划与记录、学习路线与回测、法语练习与纠错本、前沿雷达浏览与 GitHub 抓取、每日整理（`memory_digest`）、MCP 服务。
 - **需要本机 Ollama（或 `WORKBENCH_CHAT_BACKEND=anthropic` + `ANTHROPIC_API_KEY`）**：对话框。
 - **需要 `ANTHROPIC_API_KEY`**：健身 AI 教练、法语「今日一说」AI 点评、每周习惯建议。
-- **可选外部配置**：X 官方 API（`X_BEARER_TOKEN`）、Google 日历（`gcal_dir`）、实时公交（`bus_url`）、Bark 提醒（`BARK_KEY`）。
+- **可选外部配置**：Google 日历（`gcal_dir`）、实时公交（`bus_url`）、Bark 提醒（`BARK_KEY`）。
 
 ## 配置与文件样例
 
@@ -68,7 +68,7 @@
 | coach_monthly_usd | 健身教练月预算（美元），null 不限 |
 | radar_domains、radar_active_domains、radar_x_accounts_file、radar_fetch_at | 领域来源与自定义名、聚焦领域列表、账号文件、仅供显示的定时抓取时间（不会创建任务） |
 | radar_x_source、radar_rsshub_dir、radar_x_handles、radar_x_filter_handles | X 来源、RSSHub 目录、关注和过滤名单 |
-| radar_x_max_per_handle、radar_x_max_reads_per_run | 每个账号、每次运行的读取上限 |
+| radar_x_max_per_handle、radar_x_max_reads_per_run | 兼容旧配置保留，RSSHub 不使用这两个上限 |
 | usage_sources | 可选，本机额度与 Token 统计来源（`orca_readings_file`，优先预聚合快路径 `orca_claude_usage_file`、`orca_codex_usage_file`，原始日志回退目录 `claude_projects_dir`、`codex_sessions_dir`），默认 `null` 关闭 |
 
 ### 三种文件的最小样例
@@ -109,7 +109,7 @@
 |---|---|
 | WORKBENCH_PORT、WORKBENCH_TEST_DIR | 手动启动端口、隔离测试目录 |
 | WORKBENCH_CHAT_BACKEND、OLLAMA_BASE_URL、WORKBENCH_CHAT_MODEL | 对话后端、Ollama 地址、模型名 |
-| ANTHROPIC_API_KEY、X_BEARER_TOKEN、BARK_KEY | AI、X 官方接口和 Bark 提醒的可选密钥 |
+| ANTHROPIC_API_KEY、BARK_KEY | AI 和 Bark 提醒的可选密钥 |
 
 data/ 还保存数据库、雷达缓存 radar_media/、聊天记录 chat/ 和整理回执 digest_receipts/。
 
@@ -155,30 +155,13 @@ X 榜默认经本机的 [RSSHub](https://docs.rsshub.app/) 读关注名单里每
    "radar_x_handles": ["karpathy", "sama", "AnthropicAI", "OpenAI", "ylecun"]
    ```
 
-   - `radar_x_source`：`"rsshub"`（默认）或 `"api"`（官方 API）。
+   - `radar_x_source`：`"rsshub"`（默认）。
    - `radar_rsshub_dir`：RSSHub 源码目录。
-   - `radar_x_filter_handles`（可选，两条路线都认）：关注名单里不专讲 AI 的账号；只有列在这里的账号，帖子才再过一遍 AI 关键词表。账号名不分大小写，`@` 可写可不写。
+   - `radar_x_filter_handles`（可选）：关注名单里不专讲 AI 的账号；只有列在这里的账号，帖子才再过一遍 AI 关键词表。账号名不分大小写，`@` 可写可不写。
 3. **每次抓取怎么跑**：先看 `127.0.0.1:1200` 上有没有 RSSHub 在响应（`/healthz`）；没有就临时起一个（只听本机，环境变量只传白名单，不传任何 API key），等就绪（最多 90 秒），抓完关掉整棵进程树。输出写在 `data/rsshub.log`。
 4. **怎么排**：RSSHub 不登录时每个账号只给最新 5 条原创，只留 48 小时内发的帖子，按「点赞 ÷ 该账号本次中位数」取前 20；卡片上显示的仍是点赞数。
-5. **它会断**：x.com 未登录页面改版时需在 RSSHub 目录 `git pull` 并重新 `pnpm i`、`pnpm build`，或切到下面的官方 API。
+5. **它会断**：x.com 未登录页面改版时需在 RSSHub 目录 `git pull` 并重新 `pnpm i`、`pnpm build`。
 6. **报错**：写进 `fetch_runs.error`，退出码 1，旧数据保留，GitHub 两个榜照常更新。
-
-### 备选：X 官方 API（按量付费，默认关）
-
-把 `data/config.json` 里的 `radar_x_source` 改成 `"api"` 即可。调 [X API v2](https://docs.x.com/x-api/getting-started/pricing) 的两个只读接口：`GET /2/users/by` 和 `GET /2/users/:id/tweets`。
-
-1. 在 [console.x.com](https://console.x.com) 建 App 并复制 **Bearer Token**。
-2. 放在环境变量 `X_BEARER_TOKEN` 或 `data/x_api.env`（一行 `X_BEARER_TOKEN=你的token`，UTF-8；每日备份不复制 `.env`）。
-3. 在控制台买 credits 并设 **Spending limit**。默认 5 条/号、每天 1 次、总上限 100 条/次：
-
-   ```json
-   "radar_x_source": "api",
-   "radar_x_handles": ["karpathy", "sama", "AnthropicAI", "OpenAI", "ylecun"],
-   "radar_x_max_per_handle": 5,
-   "radar_x_max_reads_per_run": 100
-   ```
-
-   用户名对应的 id 缓存在 `data/x_users.json`。单价与花费上限以控制台为准。
 
 ### 按领域推荐（默认 7 个领域，支持聚焦配置）
 

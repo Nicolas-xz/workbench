@@ -27,7 +27,7 @@ def cfg(tmp_path):
     for rel, text in files.items():
         (v / rel).parent.mkdir(parents=True, exist_ok=True)
         (v / rel).write_text(text, encoding="utf-8")
-    for d in ("04-AI学习/AI学习课/第02周", "04-AI学习/编码课", "../out", "../练习场"):
+    for d in ("04-AI学习/AI学习课/第02周", "../out", "../练习场"):
         (v / d).mkdir(parents=True, exist_ok=True)
     return Config(v / "01-每日/日程.json", tmp_path / "m.html", v / "02-课程", tmp_path / "data/w.db", "V",
                   map_progress_json=v / "04-AI学习/前线训练地图进度.json", memory_dir=v / "07-个人档案/AI记忆",

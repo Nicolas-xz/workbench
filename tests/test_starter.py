@@ -172,9 +172,9 @@ def test_month_of_activity(tmp_path, day, hour):
     assert done <= set(past) and len(done) == max(0, len(past) - 1)
     assert not any("健身" in title for _, _, title in set(past) - done)
     assert route.status(cfg, [], day)["core_done"] == 2
-    deck = french.expressions(cfg, day)
-    assert len(deck["expressions"]) == 6 and not deck["fallback"]
-    assert all(c["ago"] >= 1 for c in deck["expressions"])
+    expressions = french._exprs(cfg)
+    assert len(expressions) == 6
+    assert sorted((day - date.fromisoformat(c["date"])).days for c in expressions) == list(range(1, 7))
     cards = french_daily.today(cfg, day)["cards"]
     assert len(cards) == 6 and sum(not c["new"] for c in cards) == 5
 

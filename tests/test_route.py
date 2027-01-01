@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from workbench import code_course, lessons, route
+from workbench import lessons, route
 from workbench.config import Config
 
 
@@ -15,13 +15,11 @@ def cfg(tmp_path):
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """编码课 py01 过了（第1级）、py60 没过（第6级）；AI 课 p1 还没写、p2 写好没学"""
+    """AI 课 p1 还没写、p2 写好没学"""
     c = cfg(tmp_path)
-    code = {"py01": {"status": "passed", "level": "第1级"}, "py60": {"status": "new", "level": "第6级"}}
     ai = {"p2": "上下文窗口"}
     mins = {}
     done = {}
-    monkeypatch.setattr(code_course, "list_all", lambda cfg, exps: [{"id": k, "title": "课" + k, **v} for k, v in code.items()])
 
     def get(lid, cfg=None):
         if lid not in ai:
@@ -35,7 +33,7 @@ def world(tmp_path, monkeypatch):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
     write.mins = mins
-    return c, code, done, write
+    return c, done, write
 
 
 def checks(c, d):
@@ -58,7 +56,7 @@ MON, SAT = date(2026, 11, 30), date(2026, 12, 5)
 
 
 def test_weeks_parse_title_goal_minutes(world):
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     out = route.status(c, [], MON)
     w1, w2 = out["weeks"]
@@ -70,28 +68,28 @@ def test_weeks_parse_title_goal_minutes(world):
 
 
 def test_note_min_overrides_default(world):
-    c, _, _, write = world
+    c, _, write = world
     write.mins["p2"] = 40
     write(NOTE)
     assert route.status(c, [], MON)["weeks"][0]["steps"][0]["min"] == 40
 
 
 def test_next_is_first_ready_undone_and_sets_week(world):
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     out = route.status(c, [], MON)
     assert out["next"]["id"] == "p2" and out["week"] == 1
 
 
 def test_next_skips_unready_into_next_week(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p1\n## 第2周 ｜ 乙 ｜ 2026-12-07\n- ai:p2\n")
     out = route.status(c, [], MON)
     assert out["next"]["id"] == "p2" and out["week"] == 2 and not out["stuck"] and out["missing"] == ["p1"]
 
 
 def test_wf_done_comes_from_checks(world):
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     checks(c, {"w1-read": "2026-11-30"})
     assert route.status(c, [], MON)["weeks"][0]["steps"][1]["done"] is True
@@ -103,7 +101,7 @@ DEEP = "[" * 200_000  # 嵌套太深，json 抛的是 RecursionError，不是 Va
 @pytest.mark.parametrize("bad", ["{坏", pytest.param(DEEP, id="deep")])
 def test_bad_checks_file_reads_as_empty_but_toggle_keeps_it(world, monkeypatch, bad):
     # 显示时坏文件当空；打勾时不能把它当空再整份覆盖，不然之前的勾全没了
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     checks(c, bad)
     assert route.status(c, [], MON)["weeks"][0]["steps"][1]["done"] is False
@@ -117,7 +115,7 @@ def test_bad_checks_file_reads_as_empty_but_toggle_keeps_it(world, monkeypatch, 
 
 
 def test_toggle_flips_and_rejects_unknown(world):
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     assert route.toggle(c, "w2-pitch", MON) is True and route.toggle(c, "w2-pitch", MON) is False
     for bad in ("py01", "nope"):
@@ -126,27 +124,27 @@ def test_toggle_flips_and_rejects_unknown(world):
 
 
 def test_steps_before_first_week_are_stray(world):
-    c, _, _, write = world
+    c, _, write = world
     write("- code:py01\n## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p2\n")
     out = route.status(c, [], MON)
     assert out["stray"] == ["py01"] and [s["id"] for s in out["steps"]] == ["p2"]
 
 
 def test_week_header_accepts_ascii_bar(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 | 甲 | 2026-11-30\n- ai:p2\n")
     assert route.status(c, [], MON)["weeks"][0]["title"] == "甲"
 
 
 def test_today_weekday_fills_budget(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p2\n- wf:a 甲（30）\n- wf:b 乙（30）\n- wf:c 丙（30）\n")
     out = route.status(c, [], MON)  # 工作日预算 60：25 + 30 = 55 < 60，再加 30 达标后停（不超 3 步）
     assert out["budget"] == 60 and [s["id"] for s in out["today"]] == ["p2", "a", "b"]
 
 
 def test_today_weekend_budget_and_runs_out(world):
-    c, _, done, write = world
+    c, done, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p2\n- wf:a 甲（30）\n")
     out = route.status(c, [], SAT)
     assert out["budget"] == 90 and [s["id"] for s in out["today"]] == ["p2", "a"]
@@ -157,14 +155,14 @@ def test_today_weekend_budget_and_runs_out(world):
 
 
 def test_video_step_extracts_youtube_timestamp_url(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第3周 ｜ RAG ｜ 2026-12-14\n- wf:v03 看《RAG》youtu.be/psLc-46GqY0 片段 23:28–29:25（30）\n")
     out = route.status(c, [], MON)
     assert out["weeks"][0]["steps"][0]["video_url"] == "https://youtu.be/psLc-46GqY0?t=1408"
 
 
 def test_video_step_title_drops_link_and_keeps_clip_apart(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第5周 ｜ 评测 ｜ 2026-12-14\n- wf:v05 看《Eval》youtu.be/8fNP4N46RRo 片段 28:00–54:06：当评委的三种偏差（35）\n"
           "- wf:v06 看《LoRA》youtu.be/DhRoTONcyZE 全片：为什么两个小矩阵就够（15）\n- wf:v07 看《RAG》youtu.be/psLc-46GqY0 片段 1:00–2:00 切块\n"
           "- wf:v08 看《RAG》youtu.be/psLc-46GqY0 片段 3:00–4:10 切块 + 48:42–1:02:34 混合检索（30）\n- wf:v09 看《RAG》youtu.be/psLc-46GqY0 片段 1:00–2:00（30）\n")
@@ -175,23 +173,16 @@ def test_video_step_title_drops_link_and_keeps_clip_apart(world):
     assert not any("youtu" in x["title"] for x in s)
 
 
-def test_code_ability_counts_whole_course_like_code_page(world, monkeypatch):
-    """11-30：学习页、主页、#/code 三处同一份——整门编码课（不只路线里排到的课），级数照 #/code 的路线图（含还没出课的级）"""
-    c, code, _, write = world
-    code["py40"] = {"status": "passed", "level": "第4级"}  # 不在路线里，也要算
-    monkeypatch.setattr(code_course, "levels", lambda cfg, exps: [
-        {"n": 1, "n_passed": 1, "lessons": [code["py01"]]}, {"n": 4, "n_passed": 1, "lessons": [code["py40"]]},
-        {"n": 6, "n_passed": 0, "lessons": [code["py60"]]}, {"n": 7, "n_passed": 0, "lessons": []}])
+def test_route_keeps_lab_count_and_legacy_keys(world):
+    c, _, write = world
     write(NOTE)
     out = route.status(c, [{"done": True}, {"done": False}], MON)
-    assert out["code"] == {"passed": 2, "total": 3, "labs": 1,
-                           "levels": [{"n": 1, "passed": 1, "total": 1}, {"n": 4, "passed": 1, "total": 1},
-                                      {"n": 6, "passed": 0, "total": 1}, {"n": 7, "passed": 0, "total": 0}]}
-    assert out["feedback"]["passed"] == out["code"]["passed"]
+    assert out["code"] == {"passed": 0, "total": 0, "labs": 1, "levels": []}
+    assert out["feedback"] == {"ahead": 0, "passed": 0, "peeked": 0, "hard": []}
 
 
 def test_duplicate_id_counts_once(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p2\n- ai:p2\n")
     out = route.status(c, [], MON)
     assert out["dup"] == ["p2"] and out["total"] == 1
@@ -204,7 +195,7 @@ def test_missing_file_has_full_empty_shape(world):
 
 
 def test_stray_id_still_counts_inside_week(world):
-    c, _, _, write = world
+    c, _, write = world
     write("- ai:p2\n## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p2\n")
     out = route.status(c, [], MON)
     assert out["stray"] == ["p2"] and out["dup"] == [] and [s["id"] for s in out["steps"]] == ["p2"]
@@ -213,7 +204,7 @@ def test_stray_id_still_counts_inside_week(world):
 def test_check_api_toggles_and_404(world, monkeypatch):
     from fastapi.testclient import TestClient
     from workbench import api
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     monkeypatch.setattr(api, "load_config", lambda: c)
     t = TestClient(api.app)
@@ -224,7 +215,7 @@ def test_check_api_toggles_and_404(world, monkeypatch):
 
 
 def test_no_week_header_is_error(world):
-    c, _, _, write = world
+    c, _, write = world
     write("- code:py01\n- ai:p2\n")
     out = route.status(c, [], MON)
     assert "周头" in out["error"] and out["weeks"] == [] and out["next"] is None
@@ -232,32 +223,17 @@ def test_no_week_header_is_error(world):
 
 # ---- 首页路线卡的反馈（用户 11-28 选了 B 版）----
 def test_feedback_counts_steps_done_before_first_week(world):
-    c, _, done, write = world
+    c, done, write = world
     write(NOTE)
     done["p2"] = True
     fb = route.status(c, [], date(2026, 11, 28))["feedback"]
-    assert fb["ahead"] == 1          # p2 在第 1 周开始前就过了；编码课 py01 也过了，不算
+    assert fb["ahead"] == 1          # p2 在第 1 周开始前就过了
     assert route.status(c, [], MON)["feedback"]["ahead"] == 0
-
-
-def test_feedback_hard_lists_lessons_with_two_or_more_first_guess_wrongs(world, monkeypatch):
-    c, _, _, write = world
-    write(NOTE)
-    monkeypatch.setattr(code_course, "_state", lambda cfg: {
-        "py01": {"quiz": True, "wrong": [{"q": 1}, {"q": 2}]}, "py60": {"quiz": True, "wrong": [{"q": 1}]}})
-    assert route.status(c, [], MON)["feedback"]["hard"] == [{"id": "py01", "title": "课py01", "wrong": 2}]
-
-
-def test_feedback_peeked_counts_passed_lessons_with_a_looked_answer(world):
-    c, _, _, write = world
-    write(NOTE)
-    fb = route.status(c, [{"lesson": "py01", "peeked": True}, {"lesson": "py60", "peeked": True}], MON)["feedback"]
-    assert (fb["passed"], fb["peeked"]) == (1, 1)   # py60 没过关，不算
 
 
 def test_project_step_links_to_its_lab_and_is_done_when_green(world):
     # 用户 11-29：项目步点得开。wf:pjNN-k 对应练习场里 pjNN-k-名字 那个实验；没出实验算待补，检查绿了算做完
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- wf:pj01-1 读懂老师那段（60）\n- wf:pj01-2 本机模型出口（120）\n- wf:w1-talk 录一段演示（30）\n")
     lab = {"id": "pj01-1-读懂AI老师怎么调Claude", "lesson": "pj01", "done": None, "redo": False}
     s1, s2, s3 = route.status(c, [lab], MON)["weeks"][0]["steps"]
@@ -270,7 +246,7 @@ def test_project_step_links_to_its_lab_and_is_done_when_green(world):
 # ---- 12-22：一周一站的短名、选学周、只算必学的进度 ----
 @pytest.mark.parametrize("head", ["目标：会跑\n短名：起步", "短名: 起步\n\n目标: 会跑"])
 def test_short_name_and_goal_in_any_order(world, head):
-    c, _, _, write = world
+    c, _, write = world
     write(f"## 第1周 ｜ 甲 ｜ 2026-11-30\n{head}\n- ai:p1\n短名：太晚了\n## 第2周 ｜ 乙 ｜ 2026-12-07\n- ai:p2\n")
     a, b = route.status(c, [], MON)["weeks"]
     assert (a["short"], a["goal"]) == ("起步", "会跑")
@@ -278,7 +254,7 @@ def test_short_name_and_goal_in_any_order(world, head):
 
 
 def test_optional_weeks_stay_out_of_core_progress(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- wf:x3 看（30）\n- iv:x4 说（30）\n## 第2周 ｜ 选学：乙 ｜ 2026-12-07\n- wf:x1 看（30）\n- ai:p2\n"
           "## 第3周 ｜ 不是选学 ｜ 2026-12-14\n- iv:x2 说（30）\n")
     checks(c, {"x1": "2026-12-08", "x3": "2026-12-01"})
@@ -289,7 +265,7 @@ def test_optional_weeks_stay_out_of_core_progress(world):
 
 
 def test_core_progress_is_there_even_without_a_route(world):
-    c, _, _, write = world
+    c, _, write = world
     out = route.status(c, [], MON)
     assert (out["core_done"], out["core_total"]) == (0, 0)
     write("没有周头\n")
@@ -317,7 +293,7 @@ DAYS = """## 第1周 ｜ 甲 ｜ 2026-11-30
 
 
 def test_code_steps_are_left_out_of_every_count(world):
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     out = route.status(c, [], MON)
     w1, w2 = out["weeks"]
@@ -325,18 +301,18 @@ def test_code_steps_are_left_out_of_every_count(world):
     assert (w1["done"], w1["total"], w1["min_done"], w1["min_plan"]) == (0, 2, 0, 115)
     assert (out["done"], out["total"], out["core_done"], out["core_total"]) == (0, 3, 0, 3)
     assert w1["by_kind"]["code"] == [0, 0]  # 旧字段留着，页面还在读
-    assert out["code"]["passed"] == 1 and out["feedback"]["passed"] == 1
+    assert out["code"]["passed"] == out["feedback"]["passed"] == 0
 
 
 def test_next_today_and_week_skip_code_steps(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- code:py60\n## 第2周 ｜ 乙 ｜ 2026-12-07\n- code:py01\n- ai:p2\n- code:py60\n- wf:a 甲（30）\n")
     out = route.status(c, [], MON)
     assert (out["next"]["id"], out["week"], ids(out["today"])) == ("p2", 2, ["p2", "a"])
 
 
 def test_week_with_only_code_is_not_a_week(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- code:py60\n## 第2周 ｜ 乙 ｜ 2026-12-07\n- ai:p2\n## 第3周 ｜ 还没排 ｜ 2026-12-14\n")
     out = route.status(c, [], MON)
     assert [w["n"] for w in out["weeks"]] == [2, 3]  # 本来就没排步的周照旧在
@@ -344,7 +320,7 @@ def test_week_with_only_code_is_not_a_week(world):
 
 
 def test_unwritten_code_lessons_do_not_make_the_route_stuck(world):
-    c, _, done, write = world
+    c, done, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p2\n- code:py99\n")
     done["p2"] = True
     out = route.status(c, [], MON)
@@ -352,14 +328,14 @@ def test_unwritten_code_lessons_do_not_make_the_route_stuck(world):
 
 
 def test_route_with_nothing_but_code_says_so(world):
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- code:py60\n")
     out = route.status(c, [], MON)
     assert "编码课" in out["error"] and out["weeks"] == [] and out["today"] == [] and out["today_done"] is False
 
 
 def test_today_stays_put_until_the_day_is_over(world):
-    c, _, done, write = world
+    c, done, write = world
     write(DAYS)
     assert ids(route.open_day(c, [], MON)["today"]) == ["p2", "a", "b"]
     assert saved(c) == {"day": "2026-11-30", "ids": ["p2", "a", "b"]}
@@ -378,7 +354,7 @@ def test_today_stays_put_until_the_day_is_over(world):
 
 
 def test_last_day_of_the_route_can_be_finished_too(world):
-    c, _, done, write = world
+    c, done, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- ai:p2\n")
     route.open_day(c, [], MON)
     done["p2"] = True
@@ -389,7 +365,7 @@ def test_last_day_of_the_route_can_be_finished_too(world):
 
 
 def test_step_added_in_front_today_does_not_pull_next_out_of_the_list(world):
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     route.open_day(c, [], MON)
     write(DAYS.replace("- code:py60\n", "- wf:new 新加的（15）\n"))
@@ -398,7 +374,7 @@ def test_step_added_in_front_today_does_not_pull_next_out_of_the_list(world):
 
 
 def test_note_edits_show_up_in_todays_list(world):
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     route.open_day(c, [], MON)
     write(DAYS.replace("wf:a 甲（15）", "wf:a 改过的（20）"))
@@ -406,7 +382,7 @@ def test_note_edits_show_up_in_todays_list(world):
 
 
 def test_swapped_step_is_replaced_once_and_saved(world):
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     route.open_day(c, [], MON)
     write(DAYS.replace("- wf:a 甲（15）\n", "- wf:x 换的（15）\n"))
@@ -417,7 +393,7 @@ def test_swapped_step_is_replaced_once_and_saved(world):
 
 
 def test_deleting_a_finished_step_adds_no_new_work(world):
-    c, _, done, write = world
+    c, done, write = world
     write(DAYS)
     route.open_day(c, [], MON)
     done["p2"] = True
@@ -428,7 +404,7 @@ def test_deleting_a_finished_step_adds_no_new_work(world):
 
 
 def test_lesson_note_unreadable_for_a_moment_keeps_its_place(world, monkeypatch):
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     route.open_day(c, [], MON)
     real = lessons.get
@@ -444,7 +420,7 @@ def test_lesson_note_unreadable_for_a_moment_keeps_its_place(world, monkeypatch)
 def test_hidden_step_still_counts_as_not_done(world, monkeypatch):
     """清单里的 p2 暂时读不到，别的都做完了：页面和 MCP 都不能说今天学完了"""
     from workbench import mcp_server
-    c, _, done, write = world
+    c, done, write = world
     monkeypatch.setattr(mcp_server, "load_config", lambda: c)
     write(DAYS)
     assert ids(route.open_day(c, [])["today"]) == ["p2", "a", "b"]  # MCP 只认真的今天，这里不钉日期
@@ -466,7 +442,7 @@ def test_hidden_step_still_counts_as_not_done(world, monkeypatch):
 @pytest.mark.parametrize("bad", ["", "{坏", "[]", '{"day": 3, "ids": []}', '{"day": "2026-11-30"}', '{"day": "2026-11-30", "ids": [1]}',
                                  '{"day": "2026-11-30", "ids": "p2"}', b"\xff\xfe\x00", pytest.param(DEEP, id="deep")])
 def test_broken_today_file_is_set_aside_and_the_day_is_fixed_again(world, bad):
-    c, _, done, write = world
+    c, done, write = world
     write(DAYS)
     p = route.today_path(c)
     raw = bad if isinstance(bad, bytes) else bad.encode()
@@ -482,7 +458,7 @@ def test_broken_today_file_is_set_aside_and_the_day_is_fixed_again(world, bad):
 
 @pytest.mark.parametrize("what", ["read", "rename"])
 def test_today_file_in_use_is_left_alone(world, monkeypatch, what):
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     p = route.today_path(c)
     p.write_text("{坏", encoding="utf-8")
@@ -520,7 +496,7 @@ def ticks_lost(c, monkeypatch, how):
 @pytest.mark.parametrize("how", ["bad", "busy"])
 def test_list_made_without_ticks_is_shown_but_not_kept(world, monkeypatch, how):
     # 当天第一次打开时勾读不到，早做完的 a、b 看着没做；存下来就一整天都是错的
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     checks(c, {"a": "2026-11-28", "b": "2026-11-29"})
     with ticks_lost(c, monkeypatch, how):
@@ -533,7 +509,7 @@ def test_list_made_without_ticks_is_shown_but_not_kept(world, monkeypatch, how):
 @pytest.mark.parametrize("how", ["bad", "busy"])
 def test_saved_list_is_not_rewritten_while_ticks_are_lost(world, monkeypatch, how):
     # a 今天做完后从路线里删掉：勾读不到时看着像没做就删了，会去补一步
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     route.open_day(c, [], MON)
     checks(c, {"a": "2026-11-30"})
@@ -547,7 +523,7 @@ def test_saved_list_is_not_rewritten_while_ticks_are_lost(world, monkeypatch, ho
 
 
 def test_today_file_that_cannot_be_written_still_shows_a_list(world, monkeypatch):
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
 
     def full(*a):
@@ -558,7 +534,7 @@ def test_today_file_that_cannot_be_written_still_shows_a_list(world, monkeypatch
 
 
 def test_status_reads_the_saved_list_but_never_writes(world):
-    c, _, done, write = world
+    c, done, write = world
     write(DAYS)
     assert ids(route.status(c, [], MON)["today"]) == ["p2", "a", "b"]
     assert not route.today_path(c).exists()
@@ -573,15 +549,15 @@ def test_status_reads_the_saved_list_but_never_writes(world):
 def test_requests_at_the_same_time_save_one_list(world, monkeypatch):
     """第一个请求算完还没存，做完一步，第二个请求又来：两个拿到的得是同一份"""
     import threading
-    c, _, done, write = world
+    c, done, write = world
     write(DAYS)
     real, writes, inside, go = route._write_atomic, [], threading.Event(), threading.Event()
 
-    def slow(p, text, bom):
-        writes.append(text)
+    def slow(p, data, indent):
+        writes.append(data)
         inside.set()
         go.wait(5)
-        real(p, text, bom)
+        real(p, data, indent)
     monkeypatch.setattr(route, "_write_atomic", slow)
     got = {}
     t1 = threading.Thread(target=lambda: got.update(a=ids(route.open_day(c, [], MON)["today"])))
@@ -600,7 +576,7 @@ def test_requests_at_the_same_time_save_one_list(world, monkeypatch):
 def test_route_api_saves_the_list_and_repairs_a_broken_file(world, monkeypatch):
     from fastapi.testclient import TestClient
     from workbench import api
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     monkeypatch.setattr(api, "load_config", lambda: c)
     t = TestClient(api.app)
@@ -615,7 +591,7 @@ def test_route_api_saves_the_list_and_repairs_a_broken_file(world, monkeypatch):
 
 
 def test_nothing_left_of_todays_list_picks_a_new_one(world):
-    c, _, _, write = world
+    c, _, write = world
     write(DAYS)
     route.open_day(c, [], MON)
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- wf:e 戊（15）\n- wf:f 己（15）\n")
@@ -624,7 +600,7 @@ def test_nothing_left_of_todays_list_picks_a_new_one(world):
 
 def test_all_manual_day_with_a_video_next_still_has_its_link(world):
     """12-27 查过：清单全是手动步、下一步是视频步，片子的链接也在"""
-    c, _, _, write = world
+    c, _, write = world
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n- wf:v1 看《编的》youtu.be/abcdefghijk 片段 1:00–2:00：要点（15）\n- iv:b 乙（15）\n- wf:c 丙（15）\n")
     out = route.open_day(c, [], MON)
     url = "https://youtu.be/abcdefghijk?t=60"
@@ -637,7 +613,7 @@ def test_check_api_explicit_done_idempotent_and_validation(world, monkeypatch):
     from fastapi.testclient import TestClient
     from workbench import api
 
-    c, _, _, write = world
+    c, _, write = world
     write(NOTE)
     monkeypatch.setattr(api, "load_config", lambda: c)
     t = TestClient(api.app)
@@ -683,7 +659,7 @@ def test_check_api_explicit_done_idempotent_and_validation(world, monkeypatch):
 def test_toggle_concurrent_different_steps_all_saved(world):
     import threading
 
-    c, _, _, write = world
+    c, _, write = world
     sids = [f"s{i}" for i in range(10)]
     write("## 第1周 ｜ 甲 ｜ 2026-11-30\n" + "\n".join(f"- wf:{s} 步{s}（15）" for s in sids) + "\n")
     for r in range(5):

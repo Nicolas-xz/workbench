@@ -6,7 +6,6 @@ import json
 import os
 import re
 import sqlite3
-import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -14,6 +13,7 @@ from datetime import date
 from pathlib import Path
 
 from workbench import kept
+from workbench.io_util import atomic_write_text
 from workbench.kept import HM, title_key as _norm
 
 NOTES = "给日程助手的话.md"
@@ -104,23 +104,7 @@ def _label(day: str) -> str:
 
 
 def _write_atomic(p: Path, text: str, bom: bool, *, replace_retries: int = 0) -> None:
-    fd, tmp = tempfile.mkstemp(dir=p.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
-            f.flush()
-            os.fsync(f.fileno())  # 先落盘再换名：不然拔盘断电时可能换上一个空文件
-        for attempt in range(replace_retries + 1):
-            try:
-                os.replace(tmp, p)
-                break
-            except PermissionError:
-                if attempt == replace_retries:
-                    raise
-                time.sleep(0.05)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_text(p, text, bom=bom, sync=True, replace_retries=replace_retries)
 
 
 def _note(schedule_json: Path, line: str, today: date) -> None:

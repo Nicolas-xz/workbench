@@ -14,6 +14,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from workbench.io_util import read_json, write_json
 
 FILE = "school-timetable.json"  # 放在 db_path 同一个 data/ 里（不进 git）
 EXAM = re.compile(r"\b(CC\d*|examen|partiel|contr[ôo]le|soutenance)\b", re.I)
@@ -69,15 +70,13 @@ def save(cfg, ics_text: str, today: date | None = None) -> dict:
         raise ValueError("导出的课表里没有今天往后的课，没覆盖旧的：看看导出的是不是 Emploi du temps、时间范围够不够")
     data = {"exported": datetime.now().isoformat(timespec="minutes"), "classes": classes}
     p = path(cfg)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    write_json(p, data)
     return data
 
 
 def load(cfg) -> dict | None:
     try:
-        return json.loads(path(cfg).read_text(encoding="utf-8"))
+        return read_json(path(cfg), encoding="utf-8")
     except (OSError, ValueError):
         return None
 

@@ -7,18 +7,18 @@
 wf 是项目步（用户 11-29：Wayfinder 先停，项目以本机工作台为主）：id 以 pj 开头的对应练习场里「<id>-名字」那个实验，
 链到 #/project?id=<id>，实验检查绿了就算做完；实验还没出算待补。别的 wf 照旧手动打勾。
 第一个周头之前的步进 stray，不算数。"""
-import json
 import os
 import re
 import threading
 from datetime import date
+from functools import partial
 from pathlib import Path
 
+from workbench import lessons
 from workbench.config import learning_dir
+from workbench.io_util import read_json, write_json
 
-from workbench import code_course, lessons
-from workbench.schedule_edit import _write_atomic
-
+_write_atomic = partial(write_json, sync=True)
 FILE = "学习路线.md"
 WEEK = re.compile(r"^## 第(\d+)周\s*[｜|]\s*(.+?)\s*[｜|]\s*(\d{4}-\d{2}-\d{2})\s*$")
 GOAL = re.compile(r"^目标[：:]\s*(.+)$")
@@ -75,7 +75,7 @@ def checks_path(cfg) -> Path:
 def _json(p: Path):
     """坏了一律抛 ValueError：嵌套太深时 json 抛的是 RecursionError，不转就成了 500"""
     try:
-        return json.loads(p.read_text(encoding="utf-8-sig"))
+        return read_json(p)
     except RecursionError:
         raise ValueError(f"{p.name} 嵌套太深") from None
 
@@ -167,7 +167,7 @@ def toggle(cfg, sid: str, day: date, done: bool | None = None) -> bool:
             d.pop(sid, None)
             if on:
                 d[sid] = day.isoformat()
-            _write_atomic(checks_path(cfg), json.dumps(d, ensure_ascii=False, indent=1), False)
+            _write_atomic(checks_path(cfg), d, 1)
         return on
 
 
@@ -176,20 +176,6 @@ def _empty(error: str) -> dict:
             "stuck": False, "missing": [], "dup": [], "today": [], "today_done": False, "budget": 120,
             "code": {"passed": 0, "total": 0, "labs": 0, "levels": []},
             "feedback": {"ahead": 0, "hard": [], "passed": 0, "peeked": 0}}
-
-
-def _feedback(weeks: list[dict], flat: list[dict], code: dict, exps: list[dict], cfg, today: date) -> dict:
-    """首页路线卡底下的「反馈」（用户 11-28）：只用真记录，不说落后。
-    ahead：第 1 周还没开始就做完的步数；hard：先猜后看第一次猜错 ≥2 题的课（最多 4 个）；
-    passed / peeked：过关的编码课里，有几课看过答案。"""
-    first = min(date.fromisoformat(w["start"]) for w in weeks)
-    st = code_course._state(cfg)
-    hard = sorted(({"id": k, "title": code[k]["title"], "wrong": len(v.get("wrong") or [])}
-                   for k, v in st.items() if k in code and isinstance(v, dict) and len(v.get("wrong") or []) >= 2),
-                  key=lambda x: -x["wrong"])[:4]
-    passed = {k for k, l in code.items() if l.get("status") == "passed"}
-    return {"ahead": sum(s["done"] for s in flat) if today < first else 0, "hard": hard, "passed": len(passed),
-            "peeked": len({e.get("lesson") for e in exps if e.get("peeked") and e.get("lesson") in passed})}
 
 
 def _pick(flat: list[dict], ids: list[str], ticked, budget: int) -> tuple[list[dict], list[str]]:
@@ -213,7 +199,7 @@ def _pick(flat: list[dict], ids: list[str], ticked, budget: int) -> tuple[list[d
 
 
 def status(cfg, exps: list[dict], today: date | None = None) -> dict:
-    """只读：今天的清单存过就用存的，没存过现算，不存。exps：practice.list_all 的结果，编码课列课时要用。"""
+    """只读：今天的清单存过就用存的，没存过现算，不存。exps：practice.exps 的结果，用来统计实验和项目进度。"""
     today = today or date.today()
     try:
         d = saved_today(cfg)
@@ -238,7 +224,7 @@ def open_day(cfg, exps: list[dict], today: date | None = None) -> dict:
         out, ids = _build(cfg, exps, today, d)
         if ids and d != (new := {"day": today.isoformat(), "ids": ids}):
             try:
-                _write_atomic(p, json.dumps(new, ensure_ascii=False), False)
+                _write_atomic(p, new, None)
             except OSError:
                 pass  # 下次打开再存
         return out
@@ -261,7 +247,6 @@ def _build(cfg, exps: list[dict], today: date, saved: dict | None) -> tuple[dict
     weeks = [w for w, h in zip(weeks, had) if w["steps"] or not h]
     if not weeks:
         return _empty("学习路线里只有编码课，没有别的步"), []
-    code = {l["id"]: l for l in code_course.list_all(cfg, exps)}
     done_ai, sure = lessons._done(cfg), True
     try:
         checked = _checks(cfg, strict=True)
@@ -299,8 +284,7 @@ def _build(cfg, exps: list[dict], today: date, saved: dict | None) -> tuple[dict
                       lambda i: done_ai.get(i) or i in checked or any(e["id"].startswith(i + "-") and e.get("done") and not e.get("redo") for e in exps), budget)
     # 先走完今天的清单：当天在前面插进来的新课，不把「下一步」带到清单外面
     nxt, done = next((s for s in plan + flat if s["ready"] and not s["done"]), None), sum(s["done"] for s in flat)
-    # 编码能力（11-30 审查）：和 #/code 路线图同一份——整门编码课的全部课、全部级，不只路线里排到的那些
-    levels = [{"n": v["n"], "passed": v["n_passed"], "total": len(v["lessons"])} for v in code_course.levels(cfg, exps)]
+    first = min(date.fromisoformat(w["start"]) for w in weeks)
     core = [w for w in weeks if not w["optional"]]
     return {"weeks": weeks, "steps": flat, "stray": stray, "done": done, "total": len(flat), "next": nxt,
             "core_done": sum(w["done"] for w in core), "core_total": sum(w["total"] for w in core),
@@ -309,6 +293,6 @@ def _build(cfg, exps: list[dict], today: date, saved: dict | None) -> tuple[dict
             "missing": [s["id"] for s in flat if not s["ready"]], "dup": dup, "today": plan,
             # 清单里暂时读不到、没显示出来的步也得做完才算
             "today_done": bool(plan) and all(s["done"] for s in flat if s["id"] in ids or s in plan), "budget": budget,
-            "code": {"passed": sum(l["status"] == "passed" for l in code.values()), "total": len(code),
-                     "labs": sum(bool(e.get("done")) for e in exps), "levels": levels},
-            "feedback": _feedback(weeks, flat, code, exps, cfg, today)}, ids if sure else []
+            "code": {"passed": 0, "total": 0,
+                     "labs": sum(bool(e.get("done")) for e in exps), "levels": []},
+            "feedback": {"ahead": done if today < first else 0, "hard": [], "passed": 0, "peeked": 0}}, ids if sure else []

@@ -8,7 +8,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from workbench import code_course, french, lessons, map_sync, memory, practice, review, route, schedule
+from workbench import french, lessons, map_sync, memory, practice, review, route, schedule
 from workbench.config import Config, load_config
 
 
@@ -104,20 +104,6 @@ def _ai_lessons(cfg):
             bad.append(f"{p.parent.name}/{p.stem}（{e}）")
     _bad_list("打不开的课", bad)
     return f"{len(lessons.catalog(cfg))} 组 {len(files)} 课"
-
-
-def _code(cfg):
-    _need(code_course.root(cfg))
-    files, bad = code_course._files(cfg), []
-    for p in files:
-        try:
-            code_course.get(p.stem, cfg, [])
-        except Exception as e:
-            bad.append(f"{p.parent.name}/{p.stem}（{e}）")
-    lv = code_course.levels(cfg, [])
-    bad += [f"{l['id']}/_级.md（没有 title）" for l in lv if not l["title"]]
-    _bad_list("读不出来的", bad)
-    return f"{len(lv)} 级 {len(files)} 课"
 
 
 def _french_note(cfg):
@@ -236,7 +222,6 @@ CHECKS = [
     ("训练地图进度", _map),
     ("学习路线", _route),
     ("AI 学习课", _ai_lessons),
-    ("编码课", _code),
     ("法语纠错本", _french_note),
     ("法语规则表", _french_rules),
     ("AI 记忆", _memory),

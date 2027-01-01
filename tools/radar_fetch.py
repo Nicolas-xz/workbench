@@ -1,4 +1,4 @@
-"""AI 前沿雷达抓取脚本：抓 GitHub Trending（今日/本周）与 X 关注名单热帖（默认本机 RSSHub，可切 X 官方 API），写入 <data-dir>/radar.db。
+"""AI 前沿雷达抓取脚本：抓 GitHub Trending（今日/本周）与 X 关注名单热帖（本机 RSSHub），写入 <data-dir>/radar.db。
 
 用法：
     python tools/radar_fetch.py --board github_daily|github_weekly|x_hot|domains|all [--data-dir data]
@@ -10,8 +10,8 @@
 - 解析出 0 条或少于 10 条视为失败（GitHub 改版信号），写进 fetch_runs.error、保留旧数据、退出码 1。
 - 每期快照写完后给条目取封面图和头像存到 <data-dir>/radar_media/（radar_media.attach），取图失败不影响榜单成败；
   抓完再清理不在任何榜最新快照上、30 天没用到的图。
-- X 只从 data/config.json 读 radar_x_source（"rsshub" 默认 / "api"）、radar_x_handles、radar_x_filter_handles、
-  radar_rsshub_dir、radar_x_max_per_handle、radar_x_max_reads_per_run；X token 由 radar.fetch_x 自己读，这里不碰、不打印、不写日志。
+- X 只从 data/config.json 读 radar_x_source（默认 "rsshub"）、radar_x_handles、radar_x_filter_handles、
+  radar_rsshub_dir、radar_x_max_per_handle、radar_x_max_reads_per_run（后两个旧键只用于兼容配置）。
 - domains 是 7 个领域的候选：GitHub 用 `gh api search/repositories`，X 和 x_hot 共用一次 RSSHub 读取（同一账号只读一次）。
   来源配置由 radar.load_domain_sources 读；没配置时 all 跳过它。
 - 时长上限：X 部分 radar.X_BUDGET_SECONDS，领域搜 GitHub DOMAIN_GITHUB_SECONDS，取图 MEDIA_BUDGET_SECONDS，
@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from workbench import radar, radar_media  # noqa: E402
+from workbench import config, radar, radar_media  # noqa: E402
 
 GITHUB_TRENDING_URLS = {
     "github_daily": ("daily", "https://github.com/trending?since=daily"),
@@ -329,6 +329,8 @@ def load_x_config(data_dir: Path | str) -> dict:
     except (OSError, ValueError):
         cfg = {}
     cfg = cfg if isinstance(cfg, dict) else {}
+    if cfg.get("radar_x_source") == "api":
+        raise radar.XFetchError(config.X_API_RETIRED)
     handles = cfg.get("radar_x_handles")
     out = {"handles": handles if isinstance(handles, list) else [],
            "source": cfg.get("radar_x_source", "rsshub"), "rsshub_dir": cfg.get("radar_rsshub_dir")}
@@ -435,7 +437,7 @@ def _attach_media(db, items: list[dict], *, data_dir: Path, day: str, getter, de
 def _fetch_x_board(db, *, day: str, started_at: str, data_dir: Path, now: datetime, media, feeds=None) -> bool:
     """X 失败只记进 fetch_runs.error、保留旧数据，不影响 GitHub 两个榜。
 
-    部分成功（有账号不存在、为了省钱跳过了账号）：读到的照常写入，再记一条失败说明原因，退出码 1。
+    部分成功（部分账号没有抓到）：读到的照常写入，再记一条失败说明原因，退出码 1。
     feeds：和领域共用读取时，返回已读结果的函数（只有 rsshub 这条路用）。
     """
     try:
@@ -444,10 +446,8 @@ def _fetch_x_board(db, *, day: str, started_at: str, data_dir: Path, now: dateti
         if source == "rsshub":
             raw_items = radar.fetch_x_rsshub(handles, rsshub_dir=rsshub_dir, data_dir=data_dir, now=now,
                                              filter_handles=cfg["filter_handles"], feeds=feeds() if feeds else None)
-        elif source == "api":
-            raw_items = radar.fetch_x(handles, data_dir=data_dir, now=now, **cfg)
         else:
-            raise radar.XFetchError('radar_x_source 只能填 "rsshub"（默认）或 "api"')
+            raise radar.XFetchError('radar_x_source 只能填 "rsshub"')
         radar.save_board_snapshot(db, "x_hot", day, raw_items, started_at=started_at)
         media(raw_items)
     except radar.XPartialFetch as e:

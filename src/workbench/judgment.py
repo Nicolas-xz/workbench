@@ -1,7 +1,7 @@
 """越用越懂你：每周日从近 4 周的改动记录（log.db 里的 change，带用户说的原因）找出重复的做法，
 最多提 3 条「以后默认这样？」。用户点「好」才写进规则书 07-个人档案/AI记忆/我的规则.md（没配记忆文件夹时写 日程规则.md），点「不用」就记住、不再提。
 建议存在 data/suggestions.json：{"week", "items": [{"id", "text", "evidence", "status": new|ok|no}], "rejected": [...]}。"""
-import json
+import os
 import threading
 from contextlib import closing
 from datetime import date, timedelta
@@ -11,6 +11,7 @@ import anthropic
 from pydantic import BaseModel
 
 from workbench import chat, log, memory
+from workbench.io_util import atomic_write_text, read_json, write_json
 from workbench.weekly import week_id
 
 RULES = "日程规则.md"
@@ -49,15 +50,13 @@ def _rules(cfg) -> Path:
 def _load(cfg) -> dict:
     p = _store(cfg)
     if p.exists():
-        return json.loads(p.read_text(encoding="utf-8"))
+        return read_json(p, encoding="utf-8")
     return {"week": None, "items": [], "rejected": []}
 
 
 def _save(cfg, data: dict) -> None:
     p = _store(cfg)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    write_json(p, data)
 
 
 def generate(cfg, client=None, today: date | None = None) -> dict:
@@ -119,10 +118,8 @@ def answer(cfg, sid: str, ok: bool, today: date | None = None) -> dict:
             "排程时优先级在学校日历和「给日程助手的话」之后、默认规则之前。\n\n")
         if not text.endswith("\n"):
             text += "\n"
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(text + f"- {(today or date.today()).isoformat()}：{item.get('rule') or item['text']}\n",
-                       encoding="utf-8")
-        tmp.replace(p)
+        text += f"- {(today or date.today()).isoformat()}：{item.get('rule') or item['text']}\n"
+        atomic_write_text(p, text.replace("\n", os.linesep))
     else:
         data["rejected"].append(item["text"])
     item["status"] = "ok" if ok else "no"
