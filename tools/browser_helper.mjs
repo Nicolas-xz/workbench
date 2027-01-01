@@ -26,37 +26,42 @@ export const localExtra = fs.existsSync(new URL("./local_extra.mjs", import.meta
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+const die = msg => { console.error(msg); process.exit(2); };
+
+export function refuse8790(why) {
+  die(`${why}：禁止连接 8790（真库服务），已停下`);
+}
+
+export const cliOpt = (args, name) => {
+  const i = args.indexOf(name);
+  return i < 0 ? null : args[i + 1];
+};
+
+export const positionalArgs = (args, boolFlags = []) =>
+  args.filter((a, i) => !a.startsWith("--") && !(args[i - 1]?.startsWith("--") && !boolFlags.includes(args[i - 1])));
+
+function validateLocalUrl(raw, { badUrl, cred, ascii, proto, host, port8790 }) {
+  let u;
+  try { u = new URL(raw); } catch { die(badUrl); }
+  if (u.username || u.password) die(cred);
+  if (ascii && (/\s/.test(raw) || /[^\x20-\x7e]/.test(raw))) die(ascii);
+  if (!["http:", "https:"].includes(u.protocol)) die(proto(u.protocol));
+  const h = u.hostname.toLowerCase();
+  if (!["127.0.0.1", "localhost"].includes(h)) die(host(u.hostname));
+  if (u.port === "8790") die(port8790);
+  return u;
+}
+
 export function parseTestFontOrigins(raw) {
-  const items = raw.split(",").map(s => s.trim()).filter(Boolean);
-  const origins = [];
-  for (const item of items) {
-    let u;
-    try {
-      u = new URL(item);
-    } catch {
-      console.error("✗ ONE_SCREEN_FONT_ORIGINS 非法：包含无法解析的地址");
-      process.exit(2);
-    }
-    if (u.username || u.password) {
-      console.error("✗ ONE_SCREEN_FONT_ORIGINS 含账号密码，已拒绝");
-      process.exit(2);
-    }
-    if (!["http:", "https:"].includes(u.protocol)) {
-      console.error(`✗ ONE_SCREEN_FONT_ORIGINS 协议非法：${u.protocol}`);
-      process.exit(2);
-    }
-    const host = u.hostname.toLowerCase();
-    if (!["127.0.0.1", "localhost"].includes(host)) {
-      console.error(`✗ ONE_SCREEN_FONT_ORIGINS 仅允许 127.0.0.1 或 localhost，已拒绝：${host}`);
-      process.exit(2);
-    }
-    if (u.port === "8790") {
-      console.error("✗ ONE_SCREEN_FONT_ORIGINS 禁止包含 8790，已拒绝");
-      process.exit(2);
-    }
-    origins.push(u.origin.toLowerCase());
-  }
-  return origins;
+  return raw.split(",").map(s => s.trim()).filter(Boolean).map(item =>
+    validateLocalUrl(item, {
+      badUrl: "✗ ONE_SCREEN_FONT_ORIGINS 非法：包含无法解析的地址",
+      cred: "✗ ONE_SCREEN_FONT_ORIGINS 含账号密码，已拒绝",
+      proto: p => `✗ ONE_SCREEN_FONT_ORIGINS 协议非法：${p}`,
+      host: h => `✗ ONE_SCREEN_FONT_ORIGINS 仅允许 127.0.0.1 或 localhost，已拒绝：${h.toLowerCase()}`,
+      port8790: "✗ ONE_SCREEN_FONT_ORIGINS 禁止包含 8790，已拒绝",
+    }).origin.toLowerCase(),
+  );
 }
 
 export function getAllowedFontOrigins() {
@@ -69,36 +74,16 @@ export function getAllowedFontOrigins() {
 
 export function parseTestUrl(rawInput) {
   const trimmed = String(rawInput ?? "http://127.0.0.1:8791").trim();
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    console.error("测试服地址非法");
-    process.exit(2);
-  }
-  if (parsed.username || parsed.password) {
-    console.error("地址含账号密码，已拒绝");
-    process.exit(2);
-  }
-  if (/\s/.test(trimmed) || /[^\x20-\x7e]/.test(trimmed)) {
-    console.error("测试服地址含空格或非 ASCII 字符，已拒绝");
-    process.exit(2);
-  }
-  if (!["http:", "https:"].includes(parsed.protocol)) {
-    console.error(`测试服协议非法：${parsed.protocol}`);
-    process.exit(2);
-  }
-  if (!["127.0.0.1", "localhost"].includes(parsed.hostname.toLowerCase())) {
-    console.error(`测试服主机必须是 127.0.0.1 或 localhost：${parsed.hostname}`);
-    process.exit(2);
-  }
-  if (parsed.port === "8790") {
-    console.error("禁止连接 8790（真库服务），请改用独立测试服（默认 8791）");
-    process.exit(2);
-  }
+  const parsed = validateLocalUrl(trimmed, {
+    badUrl: "测试服地址非法",
+    cred: "地址含账号密码，已拒绝",
+    ascii: "测试服地址含空格或非 ASCII 字符，已拒绝",
+    proto: p => `测试服协议非法：${p}`,
+    host: h => `测试服主机必须是 127.0.0.1 或 localhost：${h}`,
+    port8790: "禁止连接 8790（真库服务），请改用独立测试服（默认 8791）",
+  });
   const base = `${parsed.protocol}//${parsed.hostname.toLowerCase()}${parsed.port ? ":" + parsed.port : ""}${parsed.pathname.replace(/\/$/, "")}`;
-  const expectedOrigin = parsed.origin.toLowerCase();
-  return { base, expectedOrigin, parsed };
+  return { base, expectedOrigin: parsed.origin.toLowerCase(), parsed };
 }
 
 export async function probeWorkbench(base) {
@@ -106,13 +91,46 @@ export async function probeWorkbench(base) {
     const probe = await fetch(`${base}/`, { redirect: "manual", signal: AbortSignal.timeout(3000) });
     const html = probe.status === 200 ? await probe.text() : "";
     if (probe.status !== 200 || !WORKBENCH_MARKERS.every(m => html.includes(m))) {
-      console.error(`测试服未就绪或不是工作台页面（HTTP ${probe.status}）：${base}/`);
-      process.exit(2);
+      die(`测试服未就绪或不是工作台页面（HTTP ${probe.status}）：${base}/`);
     }
   } catch (e) {
-    console.error(`测试服连不上（${base}/）：${e.message}`);
-    process.exit(2);
+    die(`测试服连不上（${base}/）：${e.message}`);
   }
+}
+
+// 启动浏览器前探测目标地址：支持最多 maxHops 次同源重定向；指向 8790、非测试服或非 2xx 直接退出码 2
+export async function probeSameOriginTarget(startUrl, expectedOrigin, { maxHops = 10, timeout = 5000 } = {}) {
+  let cur = new URL(startUrl);
+  cur.hash = "";
+  for (let hop = 0; hop < maxHops; hop++) {
+    let r;
+    try {
+      r = await fetch(cur.href, { redirect: "manual", signal: AbortSignal.timeout(timeout) });
+    } catch (e) {
+      die(`测试服连不上（${cur.href}）：${e.message}`);
+    }
+    if (r.status >= 300 && r.status < 400) {
+      const to = r.headers.get("location");
+      if (!to) die(`测试服返回重定向（HTTP ${r.status}）但没有 Location：${cur.href}`);
+      let next;
+      try { next = new URL(to, cur); } catch { die(`测试服重定向地址非法：${to}`); }
+      if (next.port === "8790") refuse8790(`${cur.href} 重定向到 ${next.href}`);
+      if (next.origin.toLowerCase() !== expectedOrigin) die(`测试服重定向到非测试服地址（${next.href}），已拒绝`);
+      cur = next;
+      continue;
+    }
+    if (r.status < 200 || r.status >= 300) die(`测试服未就绪（HTTP ${r.status}）：${cur.href}`);
+    return;
+  }
+  die(`测试服重定向次数过多：${startUrl}`);
+}
+
+export async function fetchJson(base, urlPath, { timeout = 5000, statusOnly = false, joinPrefix = false, exact200 = false } = {}) {
+  const url = joinPrefix ? `${base}${urlPath}` : new URL(urlPath, base);
+  const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeout) });
+  const ok = exact200 ? r.status === 200 : r.ok;
+  if (!ok) throw new Error(statusOnly ? `HTTP ${r.status}` : `${urlPath} 返回 HTTP ${r.status}`);
+  return r.json();
 }
 
 export function findBrowser() {
@@ -185,10 +203,13 @@ async function startBannedSink(onHit) {
   return sink;
 }
 
-// 等 promise，最多 ms 毫秒；等到了返回 true
-function within(promise, ms) {
+// 等 promise，最多 ms 毫秒；到点返回 late（默认 false）
+export function within(promise, ms, late = false) {
   let timer;
-  return Promise.race([promise.then(() => true), new Promise(r => { timer = setTimeout(r, Math.max(0, ms), false); })]).finally(() => clearTimeout(timer));
+  return Promise.race([
+    promise,
+    new Promise(r => { timer = setTimeout(r, Math.max(0, ms), late); }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 // Windows 上浏览器子进程退得慢，会锁住文件、还会再写新文件。rmSync 自带的重试不重新列目录，遇到新文件会白等 11 秒也删不掉，所以每次从头删。
@@ -196,7 +217,7 @@ function within(promise, ms) {
 export async function removeProfile(dir, deadline) {
   for (;;) {
     let err;
-    const done = await within(fs.promises.rm(dir, { recursive: true, force: true }).catch(e => { err = e; }), deadline - Date.now());
+    const done = await within(fs.promises.rm(dir, { recursive: true, force: true }).catch(e => { err = e; }).then(() => true), deadline - Date.now(), false);
     if (done && !err) return;
     if (!done || Date.now() > deadline) return console.error(`临时目录没删掉（不影响结果）：${err ? err.code || err.message : "到点还没删完"}`);
     await sleep(200);
@@ -304,7 +325,7 @@ export async function launchHeadlessBrowser(prefix = "wb-check-") {
 
   const close = async () => {
     const deadline = Date.now() + 7000; // 整个关闭过程的总时限，下面每一段都从里面扣
-    const until = (promise, reserve) => within(promise, deadline - reserve - Date.now()); // 最多等到总时限前 reserve 毫秒，留给后面几段
+    const until = (promise, reserve) => within(promise.then(() => true), deadline - reserve - Date.now(), false); // 最多等到总时限前 reserve 毫秒，留给后面几段
     closing.abort();
     process.off("SIGINT", cleanupSignal);
     process.off("SIGTERM", cleanupSignal);
@@ -424,4 +445,176 @@ export function buildSettleExpr(maxMs, intervalMs = 150) {
     }
     return false;
   })()`;
+}
+
+export async function evalJs(cdp, expression, awaitPromise = false) {
+  const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", {
+    expression,
+    awaitPromise,
+    returnByValue: true,
+  });
+  if (exceptionDetails) {
+    const msg = exceptionDetails.exception?.description || exceptionDetails.text || "脚本执行失败";
+    throw new Error(String(msg).split("\n")[0]);
+  }
+  return result?.value;
+}
+
+export async function waitFor(cdp, expr, timeoutMs = 6000, intervalMs = 100) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const val = await within(evalJs(cdp, expr), deadline - Date.now() + 2000, false); // 只防卡死：页面忙、回得慢一点的照样算
+      if (val) return true;
+    } catch {}
+    await sleep(intervalMs);
+  }
+  return false;
+}
+
+export async function setViewport(cdp, width, height, mobile = false, { touch = true } = {}) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+  if (touch) await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: mobile });
+}
+
+export async function navigateFresh(cdp, url, blankWaitMs = 50, beforeGo = null) {
+  await cdp.send("Page.navigate", { url: "about:blank" });
+  await sleep(blankWaitMs);
+  beforeGo?.();
+  return cdp.send("Page.navigate", { url });
+}
+
+export async function navigateAndWait(
+  cdp,
+  base,
+  hash,
+  { readyExpr = null, renderWaitMs = 6000, settleMs = 1200, blankWaitMs = 40, onTimeout = null } = {},
+) {
+  const nav = await navigateFresh(cdp, new URL(hash, `${base}/`).href, blankWaitMs);
+  if (nav?.errorText) throw new Error(`导航失败：${nav.errorText}`);
+  if (!(await waitFor(cdp, APP_READY_EXPR, renderWaitMs))) {
+    throw new Error(`等待 #app 渲染超时（${hash}）${(await onTimeout?.()) ?? ""}`);
+  }
+  if (readyExpr && !(await waitFor(cdp, readyExpr, renderWaitMs))) {
+    throw new Error(`等待页面内容就绪超时（${hash}）${(await onTimeout?.()) ?? ""}`);
+  }
+  if (settleMs > 0) await evalJs(cdp, buildSettleExpr(settleMs), true).catch(() => {});
+}
+
+export async function clickCenter(cdp, selector, { forbidSelector = null } = {}) {
+  const info = await evalJs(
+    cdp,
+    `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return { ok: false, reason: '找不到元素：' + ${JSON.stringify(selector)} };
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return { ok: false, reason: '元素不可见：' + ${JSON.stringify(selector)} };
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) return { ok: false, reason: '元素尺寸为 0：' + ${JSON.stringify(selector)} };
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return { ok: false, reason: '元素不在视口内：' + ${JSON.stringify(selector)} };
+      const hit = document.elementFromPoint(x, y);
+      const forbid = ${JSON.stringify(forbidSelector)};
+      if (forbid && hit && hit.closest(forbid)) return { ok: false, reason: '点击点落入禁止区域：' + forbid };
+      if (!hit || (!el.contains(hit) && !hit.contains(el))) {
+        return { ok: false, reason: '元素被遮挡，命中了：' + (hit ? hit.tagName + '.' + [...hit.classList].join('.') : 'null') };
+      }
+      return { ok: true, x, y };
+    })()`,
+  );
+  if (!info?.ok) throw new Error(info?.reason || `无法点击 ${selector}`);
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    await cdp.send("Input.dispatchMouseEvent", {
+      type,
+      x: info.x,
+      y: info.y,
+      ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }),
+    });
+  }
+}
+
+export function watchPageErrors(
+  cdp,
+  { expectedOrigin, allowedFontOrigins = new Set(), onScriptError, onPageError, onDocStatus = null, onDocError = null, reqMeta = null } = {},
+) {
+  const parseOrigin = url => {
+    try {
+      const u = new URL(url);
+      if (u.port === "8790") return null;
+      const orig = u.origin.toLowerCase();
+      return allowedFontOrigins.has(orig) ? null : orig;
+    } catch {
+      return null;
+    }
+  };
+  if (reqMeta) {
+    cdp.on("Network.requestWillBeSent", p => {
+      if (p.requestId && p.request?.url) reqMeta.set(p.requestId, { url: p.request.url, type: p.type || "" });
+    });
+  }
+  cdp.on("Network.responseReceived", p => {
+    const url = p.response?.url || "", status = p.response?.status;
+    if (parseOrigin(url) !== expectedOrigin) return;
+    if (p.type === "Document") onDocStatus?.(status);
+    else if (p.type === "Script" && (status < 200 || status >= 300)) onScriptError?.(`脚本加载失败 HTTP ${status}：${url}`);
+  });
+  if (onDocError || reqMeta) {
+    cdp.on("Network.loadingFailed", p => {
+      if (p.canceled) return;
+      const meta = reqMeta?.get(p.requestId) || { url: "", type: p.type || "" };
+      if (parseOrigin(meta.url) !== expectedOrigin) return;
+      const is = k => p.type === k || meta.type === k;
+      if (is("Document")) onDocError?.(p.errorText || "主文档加载失败");
+      else if (is("Script")) onScriptError?.(`脚本加载失败（${p.errorText || "unknown"}）：${meta.url}`);
+    });
+  }
+  cdp.on("Runtime.exceptionThrown", p => {
+    const ex = p.exceptionDetails || {};
+    const msg = ex.exception?.description || ex.text || "页面脚本异常";
+    onPageError?.(`pageerror：${String(msg).split("\n")[0]}`);
+  });
+}
+
+export function createResultCollector() {
+  const results = [];
+  const push = status => (name, detail = "") => results.push({ name, status, detail: String(detail || "") });
+  const finish = (exitOptional = 3) => {
+    let failed = 0;
+    let skipped = 0;
+    let untested = 0;
+    for (const r of results) {
+      if (r.status === "fail") {
+        failed++;
+        console.log(`✗ ${r.name}${r.detail ? "\n    " + r.detail : ""}`);
+      } else if (r.status === "skip") {
+        skipped++;
+        console.log(`SKIP ${r.name}：${r.detail}`);
+      } else if (r.status === "untested") {
+        untested++;
+        console.log(`没测 ${r.name}：${r.detail}`);
+      } else {
+        console.log(`✓ ${r.name}`);
+      }
+    }
+    if (failed) {
+      console.log(`\n${failed} 项功能清单检查未通过（共 ${results.length} 项）`);
+      process.exit(1);
+    }
+    if (skipped) {
+      console.log(`\n其余通过，但有可选页没配置，没验证（跳过 ${skipped} 项）`);
+      process.exit(exitOptional);
+    }
+    const passed = results.length - untested;
+    console.log(
+      `\n${untested ? `${passed} 项功能清单检查通过，另有 ${untested} 项没测到（见上面「没测」）` : `全部 ${results.length} 项功能清单检查通过`}`,
+    );
+    process.exit(0);
+  };
+  return {
+    results,
+    record: (name, ok, detail = "") => results.push({ name, status: ok ? "pass" : "fail", detail: String(detail || "") }),
+    recordSkip: push("skip"),
+    recordUntested: push("untested"),
+    finish,
+  };
 }

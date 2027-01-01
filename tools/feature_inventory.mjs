@@ -4,25 +4,32 @@
 // 用本机 Edge（无界面）打开独立测试服（默认 8791），禁止连接 8790；所有非 GET 请求均在网络层拦截，不写数据、不点任何写按钮。
 import os from "node:os";
 import {
-  APP_READY_EXPR,
-  buildSettleExpr,
+  cliOpt,
+  clickCenter,
+  createResultCollector,
+  evalJs,
+  fetchJson as fetchBaseJson,
   getAllowedFontOrigins,
   installReadOnlyFetchGuard,
   launchHeadlessBrowser,
   localExtra,
+  navigateAndWait as navAndWait,
   parseTestUrl,
+  positionalArgs,
   probeWorkbench,
+  setViewport,
   sleep,
+  waitFor as waitForExpr,
+  watchPageErrors,
+  within,
 } from "./browser_helper.mjs";
 import { domainShort, titleOf } from "../web/radar.js";
 
 const ALLOWED_FONT_ORIGINS = getAllowedFontOrigins();
 const args = process.argv.slice(2);
-const opt = name => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
-const positionalUrl = args.find((a, i) => !a.startsWith("--") && !(args[i - 1]?.startsWith("--")));
-const { base, expectedOrigin } = parseTestUrl(positionalUrl ?? "http://127.0.0.1:8791");
+const { base, expectedOrigin } = parseTestUrl(positionalArgs(args)[0] ?? "http://127.0.0.1:8791");
 
-const only = opt("--only");
+const only = cliOpt(args, "--only");
 const allScopes = [...(localExtra.INVENTORY_SCOPES ?? []), "home", "radar"];
 const allowedScopes = new Set(allScopes);
 const scopes = only ? only.split(",").map(s => s.trim()).filter(Boolean) : allScopes;
@@ -37,7 +44,7 @@ const RENDER_WAIT_MS = Math.max(500, Number(process.env.FEATURE_INVENTORY_RENDER
 const SETTLE_MS = Math.max(0, Number(process.env.FEATURE_INVENTORY_SETTLE_MS || process.env.ONE_SCREEN_SETTLE_MS || 1200));
 const EXIT_OPTIONAL_UNCONFIGURED = 3;
 
-const results = [];
+const { record, recordSkip, recordUntested, finish } = createResultCollector();
 const blocked = [];
 const pageErrors = [];
 const loadErrors = [];
@@ -46,55 +53,8 @@ const loadErrors = [];
 const silentBlockPaths = [];
 const muteReadMarks = ids => silentBlockPaths.push(...ids.map(id => new URL(`/api/radar/items/${id}/state`, base).pathname));
 
-function record(name, ok, detail = "") {
-  results.push({ name, status: ok ? "pass" : "fail", detail: String(detail || "") });
-}
-
-function recordSkip(name, reason) {
-  results.push({ name, status: "skip", detail: String(reason || "") });
-}
-
-// 这份数据下测不到的：输出里写明，不算通过，也不改退出码（账户全有数据是常态，不能因此一直红）
-function recordUntested(name, reason) {
-  results.push({ name, status: "untested", detail: reason });
-}
-
-async function fetchJson(urlPath) {
-  const r = await fetch(`${base}${urlPath}`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
-  if (r.status !== 200) throw new Error(`${urlPath} 返回 HTTP ${r.status}`);
-  return r.json();
-}
-
-async function evalJs(cdp, expression, awaitPromise = false) {
-  const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", {
-    expression,
-    awaitPromise,
-    returnByValue: true,
-  });
-  if (exceptionDetails) {
-    const msg = exceptionDetails.exception?.description || exceptionDetails.text || "脚本执行失败";
-    throw new Error(String(msg).split("\n")[0]);
-  }
-  return result?.value;
-}
-
-// 页面卡死时 evalJs 永远不回：最多等 ms 毫秒，到点当作 late
-function within(promise, ms, late) {
-  let timer;
-  return Promise.race([promise, new Promise(ok => { timer = setTimeout(ok, ms, late); })]).finally(() => clearTimeout(timer));
-}
-
-async function waitFor(cdp, expr, timeoutMs = RENDER_WAIT_MS) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const val = await within(evalJs(cdp, expr), deadline - Date.now() + 2000, false); // 只防卡死：页面忙、回得慢一点的照样算
-      if (val) return true;
-    } catch {}
-    await sleep(100);
-  }
-  return false;
-}
+const fetchJson = urlPath => fetchBaseJson(base, urlPath, { joinPrefix: true, exact200: true });
+const waitFor = (cdp, expr, timeoutMs = RENDER_WAIT_MS) => waitForExpr(cdp, expr, timeoutMs);
 
 const cpuTimes = () => os.cpus().reduce(([idle, all], { times: t }) => [idle + t.idle, all + t.user + t.nice + t.sys + t.irq + t.idle], [0, 0]);
 
@@ -109,48 +69,25 @@ async function homeTimeoutInfo(cdp, [idle0, all0]) {
 }
 
 async function navigateAndWait(cdp, hash, readyExpr) {
-  const cpu0 = cpuTimes(), scene = () => (hash === "#/" ? homeTimeoutInfo(cdp, cpu0) : "");
-  await cdp.send("Page.navigate", { url: "about:blank" });
-  await sleep(40);
-  const targetUrl = new URL(hash, `${base}/`).href;
-  const nav = await cdp.send("Page.navigate", { url: targetUrl });
-  if (nav?.errorText) throw new Error(`导航失败：${nav.errorText}`);
-  const appOk = await waitFor(cdp, APP_READY_EXPR);
-  if (!appOk) throw new Error(`等待 #app 渲染超时（${hash}）${await scene()}`);
-  if (readyExpr) {
-    const readyOk = await waitFor(cdp, readyExpr);
-    if (!readyOk) throw new Error(`等待页面内容就绪超时（${hash}）${await scene()}`);
-  }
-  if (SETTLE_MS > 0) {
-    await evalJs(cdp, buildSettleExpr(SETTLE_MS), true).catch(() => {});
-  }
+  const cpu0 = cpuTimes();
+  await navAndWait(cdp, base, hash, {
+    readyExpr,
+    renderWaitMs: RENDER_WAIT_MS,
+    settleMs: SETTLE_MS,
+    onTimeout: hash === "#/" ? () => homeTimeoutInfo(cdp, cpu0) : null,
+  });
 }
 
-async function clickCenter(cdp, selector, { forbidSelector = null } = {}) {
-  const info = await evalJs(
-    cdp,
-    `(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el) return { ok: false, reason: '找不到元素：' + ${JSON.stringify(selector)} };
-      const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') return { ok: false, reason: '元素不可见：' + ${JSON.stringify(selector)} };
-      const r = el.getBoundingClientRect();
-      if (r.width < 1 || r.height < 1) return { ok: false, reason: '元素尺寸为 0：' + ${JSON.stringify(selector)} };
-      const x = r.left + r.width / 2, y = r.top + r.height / 2;
-      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return { ok: false, reason: '元素不在视口内：' + ${JSON.stringify(selector)} };
-      const hit = document.elementFromPoint(x, y);
-      const forbid = ${JSON.stringify(forbidSelector)};
-      if (forbid && hit && hit.closest(forbid)) return { ok: false, reason: '点击点落入禁止区域：' + forbid };
-      if (!hit || (!el.contains(hit) && !hit.contains(el))) {
-        return { ok: false, reason: '元素被遮挡，命中了：' + (hit ? hit.tagName + '.' + [...hit.classList].join('.') : 'null') };
-      }
-      return { ok: true, x, y };
-    })()`,
-  );
-  if (!info?.ok) throw new Error(info?.reason || `无法点击 ${selector}`);
-  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: info.x, y: info.y });
-  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: info.x, y: info.y, button: "left", clickCount: 1 });
-  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: info.x, y: info.y, button: "left", clickCount: 1 });
+async function runSection(name, errLabel, fn, { maxErrs = Infinity, finallyFn = null } = {}) {
+  const errs = [];
+  try {
+    await fn(errs);
+  } catch (e) {
+    errs.push(errLabel ? `${errLabel}：${e.message}` : e.message);
+  } finally {
+    await finallyFn?.();
+  }
+  record(name, errs.length === 0, errs.slice(0, maxErrs).join("；"));
 }
 
 // 各卡先到先露，全到了 aria-busy 才去掉
@@ -214,23 +151,15 @@ async function runHomeChecks(cdp) {
   await checkVisible("首页入口 8b：左侧窄轨「前沿」", '#rail a.rl-radar[href="#/radar"]');
 
   // 入口 9：问 Claude 按钮（点击展开面板再关闭，不发请求）
-  {
-    let ok = false, detail = "";
-    try {
-      await clickCenter(cdp, "#rail button.chat-fab");
-      const opened = await waitFor(cdp, "document.querySelector('section.chat') && !document.querySelector('section.chat').hidden", 1500);
-      if (!opened) {
-        detail = "点击「问 Claude」后对话面板未展开";
-      } else {
-        await clickCenter(cdp, "section.chat header button.ic");
-        await waitFor(cdp, "document.querySelector('section.chat')?.hidden === true", 1500);
-        ok = true;
-      }
-    } catch (e) {
-      detail = e.message;
+  await runSection("首页入口 9：左侧窄轨「问 Claude」对话入口（可开合）", "", async errs => {
+    await clickCenter(cdp, "#rail button.chat-fab");
+    if (!(await waitFor(cdp, "document.querySelector('section.chat') && !document.querySelector('section.chat').hidden", 1500))) {
+      errs.push("点击「问 Claude」后对话面板未展开");
+      return;
     }
-    record("首页入口 9：左侧窄轨「问 Claude」对话入口（可开合）", ok, detail);
-  }
+    await clickCenter(cdp, "section.chat header button.ic");
+    await waitFor(cdp, "document.querySelector('section.chat')?.hidden === true", 1500);
+  });
 
   // C–E. 顶栏和现在这件事、AI 路线、今天安排：该有的都看得见
   const checkAll = async (name, checks) => {
@@ -278,102 +207,92 @@ async function runHomeChecks(cdp) {
   await clickTileNav("首页入口 17：课程复习入口（点击跳 #/review）", '.hm-study .links a[href="#/review"]', "#/review");
 
   // 每张卡的图都在，图上的数和接口对得上
-  {
-    const errs = [];
-    try {
-      const [route, review, weights, french, stats, gym] = await Promise.all(["/api/route", "/api/review", "/api/review/weights", "/api/french/today", "/api/french/stats", "/api/gym/next"].map(fetchJson));
-      const ui = await evalJs(
-        cdp,
-        `(() => {
-          const $$ = sel => [...document.querySelectorAll('.hm ' + sel)], t = sel => (document.querySelector('.hm ' + sel)?.textContent || '').trim();
-          return {
-            weeks: $$('.ai .k-cells i').length, weeksOn: $$('.ai .k-cells i.on').length, head: t('.ai .ro-h small'), next: t('.ai .ro-n'),
-            courses: $$('.cr .k-prog > li').map(x => [x.querySelector('span').textContent, x.querySelector('b').textContent]),
-            bar: !!document.body.querySelector(':scope > .q-bar'), wide: innerWidth >= 1150,
-            parts: $$('.hm-gym .k-body-l li').map(x => ({ name: x.querySelector('span')?.textContent, n: x.querySelector('b')?.textContent })), gymNext: t('.hm-gym h2'),
-            cards: t('.fr .k-num').match(/^\\d+/)?.[0], line: $$('.fr .k-spark path.line').length,
-          };
-        })()`,
-      );
-      if (!route.error) {
-        const core = route.weeks.filter(w => !w.optional), on = core.filter(w => w.total && w.done >= w.total).length;
-        if (ui.weeks !== core.length || ui.weeksOn !== on) errs.push(`AI 路线该有 ${core.length} 格、${on} 格上色，实际 ${ui.weeks} 格、${ui.weeksOn} 格上色`);
-        const total = route.weeks.at(-1).n; // 只有编码课的周不给，数格子会少
-        if (!ui.head.includes(`共 ${total} 周`)) errs.push(`AI 路线该写共 ${total} 周，实际「${ui.head}」`);
-        if (route.next && !ui.next.includes(route.next.title)) errs.push(`AI 路线下一步该是「${route.next.title}」，实际「${ui.next}」`);
-      }
-      const fmtCourse = c => [c.name, `${Math.round((c.done / c.total) * 100)}%`];
-      const wt = Object.fromEntries(weights.map(w => [w.name, w.weight]));
-      const live = review.filter(c => c.total).sort((a, b) => (wt[b.name] || 0) - (wt[a.name] || 0));
-      const top3 = live.slice(0, 3).map(fmtCourse);
-      const rank = c => (c.days_left != null && c.days_left >= 0 ? c.days_left : Infinity);
-      const near2 = ui.bar && ui.wide && live.length > 2 ? [...live].sort((a, b) => rank(a) - rank(b)).slice(0, 2).map(fmtCourse) : null;
-      const shown = JSON.stringify(ui.courses);
-      if (shown !== JSON.stringify(top3) && (!near2 || shown !== JSON.stringify(near2))) {
-        const want = near2 ? `${top3.map(c => c.join(" ")).join("、")}（或有横条放不下时 ${near2.map(c => c.join(" ")).join("、")}）` : top3.map(c => c.join(" ")).join("、");
-        errs.push(`课程该是 ${want}，实际 ${ui.courses.map(c => c.join(" ")).join("、")}`);
-      }
-      if (ui.parts.length !== 6 || ["胸", "背", "腿", "肩", "手臂", "核心"].some(name => !/^\d+(\.5)?$/.test(ui.parts.find(x => x.name === name)?.n))) errs.push(`该有六个部位各带组数，实际 ${JSON.stringify(ui.parts)}`);
-      const train = gym.day && (gym.coach?.mode || "train") === "train", gymName = train ? gym.days?.find(x => x.kind === gym.kind)?.name || gym.title : "";
-      if (gym.day ? !ui.gymNext.includes(gymName) : !ui.gymNext) errs.push(`健身卡的下一次该是「${gym.day ? gymName || gym.coach.mode : "没有"}」，和健身页一样，实际「${ui.gymNext}」`);
-      if (ui.cards !== String(french.cards.length)) errs.push(`法语待练该是 ${french.cards.length} 张，实际「${ui.cards}」`);
-      if ((stats.daily || []).length > 1 && ui.line !== 1) errs.push("法语错误曲线没画出来");
-    } catch (e) {
-      errs.push(`读取首页图形异常：${e.message}`);
+  await runSection("首页样子 20：路线一周一格、课程进度、六部位组数、下一次练什么、法语待练和错误曲线", "读取首页图形异常", async errs => {
+    const [route, review, weights, french, stats, gym] = await Promise.all(["/api/route", "/api/review", "/api/review/weights", "/api/french/today", "/api/french/stats", "/api/gym/next"].map(fetchJson));
+    const ui = await evalJs(
+      cdp,
+      `(() => {
+        const $$ = sel => [...document.querySelectorAll('.hm ' + sel)], t = sel => (document.querySelector('.hm ' + sel)?.textContent || '').trim();
+        return {
+          weeks: $$('.ai .k-cells i').length, weeksOn: $$('.ai .k-cells i.on').length, head: t('.ai .ro-h small'), next: t('.ai .ro-n'),
+          courses: $$('.cr .k-prog > li').map(x => [x.querySelector('span').textContent, x.querySelector('b').textContent]),
+          bar: !!document.body.querySelector(':scope > .q-bar'), wide: innerWidth >= 1150,
+          parts: $$('.hm-gym .k-body-l li').map(x => ({ name: x.querySelector('span')?.textContent, n: x.querySelector('b')?.textContent })), gymNext: t('.hm-gym h2'),
+          cards: t('.fr .k-num').match(/^\\d+/)?.[0], line: $$('.fr .k-spark path.line').length,
+        };
+      })()`,
+    );
+    if (!route.error) {
+      const core = route.weeks.filter(w => !w.optional), on = core.filter(w => w.total && w.done >= w.total).length;
+      if (ui.weeks !== core.length || ui.weeksOn !== on) errs.push(`AI 路线该有 ${core.length} 格、${on} 格上色，实际 ${ui.weeks} 格、${ui.weeksOn} 格上色`);
+      const total = route.weeks.at(-1).n; // 只有编码课的周不给，数格子会少
+      if (!ui.head.includes(`共 ${total} 周`)) errs.push(`AI 路线该写共 ${total} 周，实际「${ui.head}」`);
+      if (route.next && !ui.next.includes(route.next.title)) errs.push(`AI 路线下一步该是「${route.next.title}」，实际「${ui.next}」`);
     }
-    record("首页样子 20：路线一周一格、课程进度、六部位组数、下一次练什么、法语待练和错误曲线", errs.length === 0, errs.join("；"));
-  }
+    const fmtCourse = c => [c.name, `${Math.round((c.done / c.total) * 100)}%`];
+    const wt = Object.fromEntries(weights.map(w => [w.name, w.weight]));
+    const live = review.filter(c => c.total).sort((a, b) => (wt[b.name] || 0) - (wt[a.name] || 0));
+    const top3 = live.slice(0, 3).map(fmtCourse);
+    const rank = c => (c.days_left != null && c.days_left >= 0 ? c.days_left : Infinity);
+    const near2 = ui.bar && ui.wide && live.length > 2 ? [...live].sort((a, b) => rank(a) - rank(b)).slice(0, 2).map(fmtCourse) : null;
+    const shown = JSON.stringify(ui.courses);
+    if (shown !== JSON.stringify(top3) && (!near2 || shown !== JSON.stringify(near2))) {
+      const want = near2 ? `${top3.map(c => c.join(" ")).join("、")}（或有横条放不下时 ${near2.map(c => c.join(" ")).join("、")}）` : top3.map(c => c.join(" ")).join("、");
+      errs.push(`课程该是 ${want}，实际 ${ui.courses.map(c => c.join(" ")).join("、")}`);
+    }
+    if (ui.parts.length !== 6 || ["胸", "背", "腿", "肩", "手臂", "核心"].some(name => !/^\d+(\.5)?$/.test(ui.parts.find(x => x.name === name)?.n))) errs.push(`该有六个部位各带组数，实际 ${JSON.stringify(ui.parts)}`);
+    const train = gym.day && (gym.coach?.mode || "train") === "train", gymName = train ? gym.days?.find(x => x.kind === gym.kind)?.name || gym.title : "";
+    if (gym.day ? !ui.gymNext.includes(gymName) : !ui.gymNext) errs.push(`健身卡的下一次该是「${gym.day ? gymName || gym.coach.mode : "没有"}」，和健身页一样，实际「${ui.gymNext}」`);
+    if (ui.cards !== String(french.cards.length)) errs.push(`法语待练该是 ${french.cards.length} 张，实际「${ui.cards}」`);
+    if ((stats.daily || []).length > 1 && ui.line !== 1) errs.push("法语错误曲线没画出来");
+  });
 
   // 首页前沿卡：头条是接口 top 那一条（对不上时是热度最高的一条），标题旁写今天几条、没看几条
-  {
-    const errs = [];
-    try {
-      const api = await fetchJson("/api/radar/domains");
-      const listed = (api.domains || []).flatMap(dom => dom.items.map(it => ({ dom, it })));
-      const { dom, it: want } = listed.find(x => x.dom.id === api.top?.domain && x.it.id === api.top.id)
-        || [...listed].sort((a, b) => (b.it.score ?? -1) - (a.it.score ?? -1))[0] || {};
-      const read = () => evalJs(
-        cdp,
-        `(() => {
-          const w = document.querySelector('.hm .hm-radar'), lead = w?.querySelector('.k-lead'), t = sel => (lead?.querySelector(sel)?.textContent || '').trim();
-          const out = [...(w?.querySelectorAll('.k-lead, .k-item') || [])].filter(b => b.checkVisibility()).flatMap(b => {
-            const e = b.querySelector('.k-item-t'), r = e.getBoundingClientRect(), box = b.getBoundingClientRect(), card = w.getBoundingClientRect();
-            return r.bottom > box.bottom + 1 || box.bottom > card.bottom + 1 || e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1 ? [e.textContent.slice(0, 16)] : [];
-          });
-          return { text: w?.innerText || '', count: w?.querySelector('.k-card-h > span')?.textContent || '', title: t('.k-item-t'), dom: t('.k-field'), heat: t('.k-heat'), out };
-        })()`,
-      );
-      const card = await read();
-      if (want) {
-        const unseen = listed.filter(x => !x.it.is_read).length;
-        if (card.count !== `今天 ${listed.length} 条，没看 ${unseen} 条`) errs.push(`标题旁该写今天 ${listed.length} 条，没看 ${unseen} 条，实际「${card.count}」`);
-        if (card.title !== radarTitle(want)) errs.push(`头条「${card.title}」，期望「${radarTitle(want)}」`);
-        const short = domainShort(dom);
-        if (card.dom !== short) errs.push(`头条的领域期望「${short}」，实际「${card.dom}」`);
-        const unit = want.metric?.kind === "likes" ? "赞" : "星";
-        if (!card.heat.includes(unit)) errs.push(`头条的热度该按「${unit}」算，实际「${card.heat}」`);
-        if (!!want.metric?.estimated !== card.heat.includes("约")) errs.push(`估的数要带「约」、实数不带，实际「${card.heat}」`);
-      } else if (!/今天没有够好的|今天的还没整理出来/.test(card.text)) {
-        errs.push(`一条都没有时要说明今天没有，实际「${card.text.slice(0, 60)}」`);
-      }
-      if (/null|undefined|NaN/.test(card.text)) errs.push(`前沿卡出现坏字：「${card.text.slice(0, 80)}」`);
-      if (card.out.length) errs.push(`标题被裁：${card.out.join("、")}`);
-      if (want) {
-        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-        await evalJs(cdp, "[...document.querySelectorAll('.hm-views button')].find(b => b.textContent === '资讯').click()");
-        await sleep(400);
-        const m = await read();
-        if (!m.text.includes(radarTitle(want))) errs.push("手机 390×844 点「资讯」看不到头条");
-        if (m.out.length) errs.push(`手机 390×844 标题被裁：${m.out.join("、")}`);
-      }
-    } catch (e) {
-      errs.push(`读取或比对首页前沿卡异常：${e.message}`);
-    } finally {
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-      await sleep(200);
+  await runSection("首页入口 19a：前沿卡头条是接口 top，写今天几条、没看几条", "读取或比对首页前沿卡异常", async errs => {
+    const api = await fetchJson("/api/radar/domains");
+    const listed = (api.domains || []).flatMap(dom => dom.items.map(it => ({ dom, it })));
+    const { dom, it: want } = listed.find(x => x.dom.id === api.top?.domain && x.it.id === api.top.id)
+      || [...listed].sort((a, b) => (b.it.score ?? -1) - (a.it.score ?? -1))[0] || {};
+    const read = () => evalJs(
+      cdp,
+      `(() => {
+        const w = document.querySelector('.hm .hm-radar'), lead = w?.querySelector('.k-lead'), t = sel => (lead?.querySelector(sel)?.textContent || '').trim();
+        const out = [...(w?.querySelectorAll('.k-lead, .k-item') || [])].filter(b => b.checkVisibility()).flatMap(b => {
+          const e = b.querySelector('.k-item-t'), r = e.getBoundingClientRect(), box = b.getBoundingClientRect(), card = w.getBoundingClientRect();
+          return r.bottom > box.bottom + 1 || box.bottom > card.bottom + 1 || e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1 ? [e.textContent.slice(0, 16)] : [];
+        });
+        return { text: w?.innerText || '', count: w?.querySelector('.k-card-h > span')?.textContent || '', title: t('.k-item-t'), dom: t('.k-field'), heat: t('.k-heat'), out };
+      })()`,
+    );
+    const card = await read();
+    if (want) {
+      const unseen = listed.filter(x => !x.it.is_read).length;
+      if (card.count !== `今天 ${listed.length} 条，没看 ${unseen} 条`) errs.push(`标题旁该写今天 ${listed.length} 条，没看 ${unseen} 条，实际「${card.count}」`);
+      if (card.title !== radarTitle(want)) errs.push(`头条「${card.title}」，期望「${radarTitle(want)}」`);
+      const short = domainShort(dom);
+      if (card.dom !== short) errs.push(`头条的领域期望「${short}」，实际「${card.dom}」`);
+      const unit = want.metric?.kind === "likes" ? "赞" : "星";
+      if (!card.heat.includes(unit)) errs.push(`头条的热度该按「${unit}」算，实际「${card.heat}」`);
+      if (!!want.metric?.estimated !== card.heat.includes("约")) errs.push(`估的数要带「约」、实数不带，实际「${card.heat}」`);
+    } else if (!/今天没有够好的|今天的还没整理出来/.test(card.text)) {
+      errs.push(`一条都没有时要说明今天没有，实际「${card.text.slice(0, 60)}」`);
     }
-    record("首页入口 19a：前沿卡头条是接口 top，写今天几条、没看几条", errs.length === 0, errs.join("；"));
-  }
+    if (/null|undefined|NaN/.test(card.text)) errs.push(`前沿卡出现坏字：「${card.text.slice(0, 80)}」`);
+    if (card.out.length) errs.push(`标题被裁：${card.out.join("、")}`);
+    if (want) {
+      await setViewport(cdp, 390, 844, true, { touch: false });
+      await evalJs(cdp, "[...document.querySelectorAll('.hm-views button')].find(b => b.textContent === '资讯').click()");
+      await sleep(400);
+      const m = await read();
+      if (!m.text.includes(radarTitle(want))) errs.push("手机 390×844 点「资讯」看不到头条");
+      if (m.out.length) errs.push(`手机 390×844 标题被裁：${m.out.join("、")}`);
+    }
+  }, {
+    finallyFn: async () => {
+      await setViewport(cdp, 1440, 900, false, { touch: false });
+      await sleep(200);
+    },
+  });
 
   await clickTileNav("首页入口 19：前沿卡入口（点击跳 #/radar）", '.hm-radar a[href="#/radar"]', "#/radar");
   await runHomeFaults(cdp);
@@ -413,8 +332,7 @@ async function runHomeFaults(cdp) {
   };
 
   // 1. 回 200 但内容是 {}：只有那张卡说读不到；进页时、数据变了重画时都一样，好了能画回来
-  {
-    const errs = [];
+  await runSection("首页出错 21：一个接口回 {}，只有那张卡写读不到，其余卡照常", "", async errs => {
     for (const [path, bad, says, kind] of [
       ["/api/french/stats", "法语", "读不到错误率"], ["/api/french/today", "法语", "读不到法语"], ["/api/review", "课程", "读不到课程进度", "review"], ["/api/route", "AI 路线", "读不到学习路线", "map"],
       ["/api/today", "今天安排", "读不到今天的安排"], ["/api/log", "今天安排", "读不到打勾记录"], ["/api/week", "今天安排", "读不到这一周"], ["/api/body", "活动", "读不到身体数据"],
@@ -434,44 +352,30 @@ async function runHomeFaults(cdp) {
         errs.push(`${path}：${e.message}`);
       }
     }
-    record("首页出错 21：一个接口回 {}，只有那张卡写读不到，其余卡照常", errs.length === 0, errs.join("；"));
-  }
+  });
 
   // 2. 训练量读不到就说读不到，真的是 0 才写 0
-  {
-    const errs = [];
-    try {
-      const zero = Object.fromEntries(Object.keys(await fetchJson("/api/gym/volume")).map(k => [k, 0]));
-      for (const [when, body] of [["训练量 503", null], ["训练量回 {}", {}], ["训练量真的是 0", zero]]) {
-        const ui = await withFakes({ "/api/gym/volume": body }, () => evalJs(cdp, `({ n: [...document.querySelectorAll('.hm-gym .k-body-l li')].map(x => x.textContent), text: document.querySelector('.hm-gym').textContent })`));
-        if (body === zero) {
-          if (ui.n.length !== 6 || ui.n.some(x => x.match(/\d+/)?.[0] !== "0")) errs.push(`${when}：六个部位都该写 0，实际 ${ui.n.join("、")}`);
-        } else if (ui.n.length || !ui.text.includes("读不到近四周组数" + RETRY)) errs.push(`${when}：该写读不到近四周组数、不列组数，实际「${ui.text.slice(0, 60)}」`);
-      }
-    } catch (e) {
-      errs.push(e.message);
+  await runSection("首页出错 22：训练量读不到就说读不到，真的是 0 才写 0", "", async errs => {
+    const zero = Object.fromEntries(Object.keys(await fetchJson("/api/gym/volume")).map(k => [k, 0]));
+    for (const [when, body] of [["训练量 503", null], ["训练量回 {}", {}], ["训练量真的是 0", zero]]) {
+      const ui = await withFakes({ "/api/gym/volume": body }, () => evalJs(cdp, `({ n: [...document.querySelectorAll('.hm-gym .k-body-l li')].map(x => x.textContent), text: document.querySelector('.hm-gym').textContent })`));
+      if (body === zero) {
+        if (ui.n.length !== 6 || ui.n.some(x => x.match(/\d+/)?.[0] !== "0")) errs.push(`${when}：六个部位都该写 0，实际 ${ui.n.join("、")}`);
+      } else if (ui.n.length || !ui.text.includes("读不到近四周组数" + RETRY)) errs.push(`${when}：该写读不到近四周组数、不列组数，实际「${ui.text.slice(0, 60)}」`);
     }
-    record("首页出错 22：训练量读不到就说读不到，真的是 0 才写 0", errs.length === 0, errs.join("；"));
-  }
+  });
 
   // 3. 法语：不知道就不说；只有真做完了才写练完了
-  {
-    const errs = [];
-    try {
-      const day = done => ({ cards: [], minutes: 0, done, spoke: 0 });
-      for (const [when, today, want] of [["今天的卡片 503", null, "读不到法语" + RETRY], ["今天没有到期的", day(0), "今天没有要练的"], ["今天的做完了", day(3), "今天练完了"]]) {
-        const got = await withFakes({ "/api/french/today": today }, () => evalJs(cdp, "document.querySelector('.hm-study .fr').textContent"));
-        const says = ["读不到法语" + RETRY, "今天没有要练的", "今天练完了"].filter(x => got.includes(x));
-        if (says.join() !== want) errs.push(`${when}：该写「${want}」，实际「${got.slice(0, 60)}」`);
-      }
-    } catch (e) {
-      errs.push(e.message);
+  await runSection("首页出错 23：法语只在真做完时写练完了，读不到就说读不到", "", async errs => {
+    const day = done => ({ cards: [], minutes: 0, done, spoke: 0 });
+    for (const [when, today, want] of [["今天的卡片 503", null, "读不到法语" + RETRY], ["今天没有到期的", day(0), "今天没有要练的"], ["今天的做完了", day(3), "今天练完了"]]) {
+      const got = await withFakes({ "/api/french/today": today }, () => evalJs(cdp, "document.querySelector('.hm-study .fr').textContent"));
+      const says = ["读不到法语" + RETRY, "今天没有要练的", "今天练完了"].filter(x => got.includes(x));
+      if (says.join() !== want) errs.push(`${when}：该写「${want}」，实际「${got.slice(0, 60)}」`);
     }
-    record("首页出错 23：法语只在真做完时写练完了，读不到就说读不到", errs.length === 0, errs.join("；"));
-  }
+  });
 }
 
-const RADAR_LABEL = { stars_week: "本周涨星", stars_today: "今日涨星", likes: "X 点赞" };
 const radarTitle = it => (it.one_liner || "").trim() || it.title.trim();
 
 // 前沿页上的标题：有中文就是接口那句中文；没有时怎么用原文顶上由 titleOf 定（tests/radar.test.mjs 逐种查过）
@@ -522,6 +426,11 @@ async function runRadarChecks(cdp) {
   const topItem = (api.top && allItems.find(it => it.id === api.top.id)) || [...allItems].sort(byScore)[0] || null;
   const lead = topItem;
   const LEAD = lead ? `#app .pg-radar .lead[data-id="${lead.id}"]` : "#app .pg-radar .lead[data-id]";
+  const READER = "#app .pg-radar dialog.reader";
+  const READER_CLOSE = `${READER} [data-act=close]`;
+  const waitReader = (open, ms = 2000) => waitFor(cdp, open ? `document.querySelector('${READER}')?.open === true` : `!document.querySelector('${READER}[open]')`, ms);
+  const waitWall = (ms = 3000) => waitFor(cdp, "!!document.querySelector('#app .pg-radar .wall[data-state=\"ready\"]')", ms);
+  const waitLead = (ms = 3000) => waitFor(cdp, "!!document.querySelector('#app .pg-radar .lead[data-id]')", ms);
   const idsOf = d => d.items.map(it => it.id);
   muteReadMarks(domains.flatMap(idsOf));
 
@@ -534,7 +443,7 @@ async function runRadarChecks(cdp) {
   };
 
   await navigateAndWait(cdp, "#/radar", null);
-  await waitFor(cdp, "!!document.querySelector('#app .pg-radar .wall[data-state=\"ready\"]')", 3500);
+  await waitWall(3500);
   await sleep(250);
 
   const info = await evalJs(
@@ -626,7 +535,6 @@ async function runRadarChecks(cdp) {
 
   // 4a. 单领域页：从最下面一张领域卡点「全部」进去，后退回到原来的滚动位置
   if (info.cards.length) {
-    const errs = [];
     const targetId = info.cards[info.cards.length - 1].id;
     const d = domains.find(x => x.id === targetId) || full[0];
     const readPage = `(() => {
@@ -641,7 +549,7 @@ async function runRadarChecks(cdp) {
         text: pg?.innerText || '',
       };
     })()`;
-    try {
+    await runSection("雷达页 4a：「全部」进单领域页，页签、条目照接口，后退回原滚动位置，d 写错回总览", "单领域页检查异常", async errs => {
       const sel = `#app .pg-radar .domain[data-domain="${d.id}"] .k-link`;
       await evalJs(cdp, `document.querySelector(${JSON.stringify(sel)})?.scrollIntoView({ block: 'center' })`);
       await sleep(120);
@@ -684,205 +592,178 @@ async function runRadarChecks(cdp) {
         const home = await waitFor(cdp, "location.hash === '#/radar' && !!document.querySelector('#app .pg-radar .wall[data-state=\"ready\"]')", 3000);
         if (!home) errs.push(`d=${bad} 没有回总览（${await evalJs(cdp, "location.hash")}）`);
       }
-    } catch (e) {
-      errs.push(`单领域页检查异常：${e.message}`);
-    }
-    record("雷达页 4a：「全部」进单领域页，页签、条目照接口，后退回原滚动位置，d 写错回总览", errs.length === 0, errs.join("；"));
+    });
     await navigateAndWait(cdp, "#/radar", null);
-    await waitFor(cdp, "!!document.querySelector('#app .pg-radar .wall[data-state=\"ready\"]')", 3000);
+    await waitWall(3000);
   }
 
   // 5. 电脑端居中讲解层：居中展示 + 上一条 / 下一条切换 + 关闭焦点回原卡
   if (lead) {
-    const errs = [];
     const totalCount = allItems.length;
     // 翻的顺序：封面，然后照领域卡从上到下、卡里照热度
     const order = [lead, ...domains.flatMap(d => d.items.filter(it => it.id !== lead.id).sort(byScore))].map(it => it.id);
     const leadShort = domainShort(domains.find(d => d.items.includes(lead)));
-    try {
+    await runSection("雷达页 5：电脑端居中阅读层含上一条 / 下一条，翻条后关闭焦点回当前卡", "电脑居中阅读层检查异常", async errs => {
       await clickCenter(cdp, LEAD);
-      const opened = await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 2000);
-      if (!opened) {
+      if (!(await waitReader(true, 2000))) {
         errs.push("点击封面头条后未打开 dialog.reader");
-      } else {
-        await sleep(150);
-        const rd = await evalJs(
-          cdp,
-          `(() => {
-            const dlg = document.querySelector('#app .pg-radar dialog.reader');
-            const sheet = dlg?.querySelector('.sheet');
-            const sr = sheet?.getBoundingClientRect();
-            const prev = dlg?.querySelector('.turn-b.before');
-            const next = dlg?.querySelector('.turn-b.after');
-            const pos = (dlg?.querySelector('.sheet-h .n')?.textContent || '').trim();
-            const centerDiff = sr ? Math.abs((sr.left + sr.right) / 2 - innerWidth / 2) : 9999;
-            return {
-              hasSheet: !!sheet,
-              sheetW: sr ? Math.round(sr.width) : 0,
-              centerDiff: Math.round(centerDiff),
-              prevDisabled: prev ? prev.disabled : null,
-              nextDisabled: next ? next.disabled : null,
-              pos,
-              domain: (dlg?.querySelector('.sheet-h > span')?.textContent || '').trim(),
-              big: (dlg?.querySelector('.meter .big')?.textContent || '').trim(),
-              facts: Object.fromEntries([...(dlg?.querySelectorAll('.meter dl > div') || [])].map(x => [x.querySelector('dt')?.textContent, x.querySelector('dd')?.textContent])),
-              text: dlg?.innerText || '',
-            };
-          })()`,
-        );
-        if (/undefined|\bnull\b|NaN|质量分/.test(rd.text)) errs.push("阅读层出现坏字或「质量分」");
-        // 旧版并排的三格数（指标、热度、领域）：新样子指标是大字，热度在旁边一列，领域写在层的左上角
-        const m = lead.metric, kind = { stars_week: "本周", stars_today: when === "今天" ? "今天" : "当天", likes: "赞" }[m?.kind];
-        if (m?.value != null && !rd.big.includes(kind)) errs.push(`阅读层的指标是 ${m.kind}，期望含「${kind}」，实际「${rd.big}」`);
-        if (m?.value != null && Boolean(m.estimated) !== rd.big.includes("约")) errs.push(`阅读层的「约」不对（${rd.big}）`);
-        if (lead.score != null && rd.facts.热度 !== String(lead.score)) errs.push(`阅读层热度期望 ${lead.score}，实际 ${rd.facts.热度}`);
-        if (rd.domain !== leadShort) errs.push(`阅读层领域期望「${leadShort}」，实际「${rd.domain}」`);
-        if (!rd.hasSheet) errs.push("阅读层缺少 .sheet");
-        if (rd.centerDiff > 40) errs.push(`阅读层未居中（中心偏移 ${rd.centerDiff}px）`);
-        if (rd.sheetW < 640 || rd.sheetW > 900) errs.push(`阅读层宽度异常（${rd.sheetW}px）`);
-        if (rd.prevDisabled !== true) errs.push("第 1 条时上一条按钮应禁用");
-        if (totalCount > 1 && rd.nextDisabled !== false) errs.push("第 1 条时下一条按钮应可用");
-        if (!rd.pos.includes(`第 1 条，共 ${totalCount} 条`)) errs.push(`位置文案期望含「第 1 条，共 ${totalCount} 条」，实际「${rd.pos}」`);
-
-        let steppedId = null;
-        if (totalCount > 1 && rd.nextDisabled === false) {
-          await clickCenter(cdp, "#app .pg-radar dialog.reader .turn-b.after");
-          await waitFor(cdp, `(document.querySelector('#app .pg-radar dialog.reader .sheet-h .n')?.textContent || '').includes('第 2 条，共 ${totalCount} 条')`, 1500);
-          steppedId = order[1];
-          const now = await evalJs(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.dataset.now || null");
-          if (now !== steppedId) errs.push(`下一条期望 ${steppedId}，实际 ${now}`);
-        }
-
-        await clickCenter(cdp, "#app .pg-radar dialog.reader [data-act=close]");
-        const closed = await waitFor(cdp, "!document.querySelector('#app .pg-radar dialog.reader[open]')", 1500);
-        if (!closed) errs.push("点关闭按钮后阅读层未关闭");
-        else if (steppedId) {
-          const focusedId = await evalJs(cdp, "document.activeElement?.dataset?.id || null");
-          if (focusedId !== steppedId) errs.push(`关闭后焦点未回到当前所看卡片（期望 ${steppedId}，实际 ${focusedId}）`);
-        }
-
-        const isOpen = want => waitFor(cdp, `Boolean(document.querySelector('#app .pg-radar dialog.reader[open]')) === ${want}`, 1500);
-        const press = async (key, code) => {
-          for (const type of ["rawKeyDown", "keyUp"]) await cdp.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code });
-        };
-        const at = n => waitFor(cdp, `(document.querySelector('#app .pg-radar dialog.reader .sheet-h .n')?.textContent || '').includes('第 ${n} 条，共 ${totalCount} 条')`, 1500);
-        for (const [how, close] of [
-          ["Esc", () => press("Escape", 27)],
-          ["点背景", async () => { for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x: 30, y: 450, button: "left", clickCount: 1 }); }],
-          ["后退键", () => evalJs(cdp, "history.back()")],
-        ]) {
-          await clickCenter(cdp, LEAD);
-          if (!(await isOpen(true))) { errs.push(`试「${how}」时阅读层没打开`); continue; }
-          if (how === "Esc" && totalCount > 1) {
-            await press("ArrowRight", 39);
-            if (!(await at(2))) errs.push("按 → 没有翻到第 2 条");
-            await press("ArrowLeft", 37);
-            if (!(await at(1))) errs.push("按 ← 没有翻回第 1 条");
-          }
-          await close();
-          if (!(await isOpen(false))) { errs.push(`「${how}」没有关掉阅读层`); continue; }
-          await sleep(120);
-          const after = await evalJs(cdp, "({ hash: location.hash, focus: document.activeElement?.dataset?.id || null })");
-          if (after.hash !== "#/radar") errs.push(`「${how}」关掉后地址是 ${after.hash}`);
-          if (after.focus !== lead.id) errs.push(`「${how}」关掉后焦点没回原卡（${after.focus}）`);
-        }
+        return;
       }
-    } catch (e) {
-      errs.push(`电脑居中阅读层检查异常：${e.message}`);
-    }
-    record("雷达页 5：电脑端居中阅读层含上一条 / 下一条，翻条后关闭焦点回当前卡", errs.length === 0, errs.join("；"));
+      await sleep(150);
+      const rd = await evalJs(
+        cdp,
+        `(() => {
+          const dlg = document.querySelector('${READER}');
+          const sheet = dlg?.querySelector('.sheet');
+          const sr = sheet?.getBoundingClientRect();
+          const prev = dlg?.querySelector('.turn-b.before');
+          const next = dlg?.querySelector('.turn-b.after');
+          const pos = (dlg?.querySelector('.sheet-h .n')?.textContent || '').trim();
+          const centerDiff = sr ? Math.abs((sr.left + sr.right) / 2 - innerWidth / 2) : 9999;
+          return {
+            hasSheet: !!sheet,
+            sheetW: sr ? Math.round(sr.width) : 0,
+            centerDiff: Math.round(centerDiff),
+            prevDisabled: prev ? prev.disabled : null,
+            nextDisabled: next ? next.disabled : null,
+            pos,
+            domain: (dlg?.querySelector('.sheet-h > span')?.textContent || '').trim(),
+            big: (dlg?.querySelector('.meter .big')?.textContent || '').trim(),
+            facts: Object.fromEntries([...(dlg?.querySelectorAll('.meter dl > div') || [])].map(x => [x.querySelector('dt')?.textContent, x.querySelector('dd')?.textContent])),
+            text: dlg?.innerText || '',
+          };
+        })()`,
+      );
+      if (/undefined|\bnull\b|NaN|质量分/.test(rd.text)) errs.push("阅读层出现坏字或「质量分」");
+      // 旧版并排的三格数（指标、热度、领域）：新样子指标是大字，热度在旁边一列，领域写在层的左上角
+      const m = lead.metric, kind = { stars_week: "本周", stars_today: when === "今天" ? "今天" : "当天", likes: "赞" }[m?.kind];
+      if (m?.value != null && !rd.big.includes(kind)) errs.push(`阅读层的指标是 ${m.kind}，期望含「${kind}」，实际「${rd.big}」`);
+      if (m?.value != null && Boolean(m.estimated) !== rd.big.includes("约")) errs.push(`阅读层的「约」不对（${rd.big}）`);
+      if (lead.score != null && rd.facts.热度 !== String(lead.score)) errs.push(`阅读层热度期望 ${lead.score}，实际 ${rd.facts.热度}`);
+      if (rd.domain !== leadShort) errs.push(`阅读层领域期望「${leadShort}」，实际「${rd.domain}」`);
+      if (!rd.hasSheet) errs.push("阅读层缺少 .sheet");
+      if (rd.centerDiff > 40) errs.push(`阅读层未居中（中心偏移 ${rd.centerDiff}px）`);
+      if (rd.sheetW < 640 || rd.sheetW > 900) errs.push(`阅读层宽度异常（${rd.sheetW}px）`);
+      if (rd.prevDisabled !== true) errs.push("第 1 条时上一条按钮应禁用");
+      if (totalCount > 1 && rd.nextDisabled !== false) errs.push("第 1 条时下一条按钮应可用");
+      if (!rd.pos.includes(`第 1 条，共 ${totalCount} 条`)) errs.push(`位置文案期望含「第 1 条，共 ${totalCount} 条」，实际「${rd.pos}」`);
+
+      let steppedId = null;
+      if (totalCount > 1 && rd.nextDisabled === false) {
+        await clickCenter(cdp, `${READER} .turn-b.after`);
+        await waitFor(cdp, `(document.querySelector('${READER} .sheet-h .n')?.textContent || '').includes('第 2 条，共 ${totalCount} 条')`, 1500);
+        steppedId = order[1];
+        const now = await evalJs(cdp, `document.querySelector('${READER}')?.dataset.now || null`);
+        if (now !== steppedId) errs.push(`下一条期望 ${steppedId}，实际 ${now}`);
+      }
+
+      await clickCenter(cdp, READER_CLOSE);
+      if (!(await waitReader(false, 1500))) errs.push("点关闭按钮后阅读层未关闭");
+      else if (steppedId) {
+        const focusedId = await evalJs(cdp, "document.activeElement?.dataset?.id || null");
+        if (focusedId !== steppedId) errs.push(`关闭后焦点未回到当前所看卡片（期望 ${steppedId}，实际 ${focusedId}）`);
+      }
+
+      const press = async (key, code) => {
+        for (const type of ["rawKeyDown", "keyUp"]) await cdp.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code });
+      };
+      const at = n => waitFor(cdp, `(document.querySelector('${READER} .sheet-h .n')?.textContent || '').includes('第 ${n} 条，共 ${totalCount} 条')`, 1500);
+      for (const [how, close] of [
+        ["Esc", () => press("Escape", 27)],
+        ["点背景", async () => { for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x: 30, y: 450, button: "left", clickCount: 1 }); }],
+        ["后退键", () => evalJs(cdp, "history.back()")],
+      ]) {
+        await clickCenter(cdp, LEAD);
+        if (!(await waitReader(true, 1500))) { errs.push(`试「${how}」时阅读层没打开`); continue; }
+        if (how === "Esc" && totalCount > 1) {
+          await press("ArrowRight", 39);
+          if (!(await at(2))) errs.push("按 → 没有翻到第 2 条");
+          await press("ArrowLeft", 37);
+          if (!(await at(1))) errs.push("按 ← 没有翻回第 1 条");
+        }
+        await close();
+        if (!(await waitReader(false, 1500))) { errs.push(`「${how}」没有关掉阅读层`); continue; }
+        await sleep(120);
+        const after = await evalJs(cdp, "({ hash: location.hash, focus: document.activeElement?.dataset?.id || null })");
+        if (after.hash !== "#/radar") errs.push(`「${how}」关掉后地址是 ${after.hash}`);
+        if (after.focus !== lead.id) errs.push(`「${how}」关掉后焦点没回原卡（${after.focus}）`);
+      }
+    });
   }
 
   // 6. 手机端（390×844）：单列排布 + 全屏阅读页
-  {
-    const errs = [];
-    try {
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-      await sleep(250);
-      const mob = await evalJs(
-        cdp,
-        `(() => {
-          const cards = [...document.querySelectorAll('#app .pg-radar .domain')].map(c => c.getBoundingClientRect());
-          return { n: cards.length, oneCol: cards.every((r, i) => !i || r.top >= cards[i - 1].bottom - 1), over: document.documentElement.scrollWidth - 390 };
-        })()`,
-      );
-      if (mob.n !== expectedCardDomains.length) errs.push(`手机端领域卡期望 ${expectedCardDomains.length} 张，实际 ${mob.n} 张`);
-      if (!mob.oneCol) errs.push("手机端领域卡没有排成一列");
-      if (mob.over > 1) errs.push(`手机端横向撑出 ${mob.over}px`);
-      if (lead) {
-        await clickCenter(cdp, LEAD);
-        const opened = await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 2000);
-        if (!opened) {
-          errs.push("手机端点击封面头条未打开全屏阅读页");
-        } else {
-          await sleep(150);
-          const mrd = await evalJs(
-            cdp,
-            `(() => {
-              const dlg = document.querySelector('#app .pg-radar dialog.reader');
-              const r = dlg?.getBoundingClientRect();
-              const close = dlg?.querySelector('[data-act=close]');
-              const prev = dlg?.querySelector('.turn-b.before');
-              const next = dlg?.querySelector('.turn-b.after');
-              const vis = el => { if (!el) return false; const b = el.getBoundingClientRect(); return el.checkVisibility() && b.width > 0 && b.height > 0; };
-              return { fullW: r ? Math.round(r.width) : 0, fullH: r ? Math.round(r.height) : 0, closeVis: vis(close), prevVis: vis(prev), nextVis: vis(next) };
-            })()`,
-          );
-          if (mrd.fullW < 380 || mrd.fullH < 800) errs.push(`手机阅读页未全屏（${mrd.fullW}×${mrd.fullH}）`);
-          if (!mrd.closeVis) errs.push("手机阅读页缺少关闭按钮");
-          if (!mrd.prevVis || !mrd.nextVis) errs.push("手机阅读页底部缺少上一条/下一条按钮");
-          await clickCenter(cdp, "#app .pg-radar dialog.reader [data-act=close]");
-          const closedMob = await waitFor(cdp, "!document.querySelector('#app .pg-radar dialog.reader[open]')", 1500);
-          if (!closedMob) errs.push("手机端点击关闭后阅读层未关闭");
-        }
+  await runSection("雷达页 6：手机端领域卡排成一列，阅读页全屏带关闭与底部翻条", "手机端检查异常", async errs => {
+    await setViewport(cdp, 390, 844, true);
+    await sleep(250);
+    const mob = await evalJs(
+      cdp,
+      `(() => {
+        const cards = [...document.querySelectorAll('#app .pg-radar .domain')].map(c => c.getBoundingClientRect());
+        return { n: cards.length, oneCol: cards.every((r, i) => !i || r.top >= cards[i - 1].bottom - 1), over: document.documentElement.scrollWidth - 390 };
+      })()`,
+    );
+    if (mob.n !== expectedCardDomains.length) errs.push(`手机端领域卡期望 ${expectedCardDomains.length} 张，实际 ${mob.n} 张`);
+    if (!mob.oneCol) errs.push("手机端领域卡没有排成一列");
+    if (mob.over > 1) errs.push(`手机端横向撑出 ${mob.over}px`);
+    if (lead) {
+      await clickCenter(cdp, LEAD);
+      if (!(await waitReader(true, 2000))) {
+        errs.push("手机端点击封面头条未打开全屏阅读页");
+      } else {
+        await sleep(150);
+        const mrd = await evalJs(
+          cdp,
+          `(() => {
+            const dlg = document.querySelector('${READER}');
+            const r = dlg?.getBoundingClientRect();
+            const vis = sel => { const el = dlg?.querySelector(sel); if (!el) return false; const b = el.getBoundingClientRect(); return el.checkVisibility() && b.width > 0 && b.height > 0; };
+            return { fullW: r ? Math.round(r.width) : 0, fullH: r ? Math.round(r.height) : 0, closeVis: vis('[data-act=close]'), prevVis: vis('.turn-b.before'), nextVis: vis('.turn-b.after') };
+          })()`,
+        );
+        if (mrd.fullW < 380 || mrd.fullH < 800) errs.push(`手机阅读页未全屏（${mrd.fullW}×${mrd.fullH}）`);
+        if (!mrd.closeVis) errs.push("手机阅读页缺少关闭按钮");
+        if (!mrd.prevVis || !mrd.nextVis) errs.push("手机阅读页底部缺少上一条/下一条按钮");
+        await clickCenter(cdp, READER_CLOSE);
+        if (!(await waitReader(false, 1500))) errs.push("手机端点击关闭后阅读层未关闭");
       }
-    } catch (e) {
-      errs.push(`手机端检查异常：${e.message}`);
-    } finally {
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-      await sleep(120);
     }
-    record("雷达页 6：手机端领域卡排成一列，阅读页全屏带关闭与底部翻条", errs.length === 0, errs.join("；"));
-  }
+  }, {
+    finallyFn: async () => {
+      await setViewport(cdp, 1440, 900, false);
+      await sleep(120);
+    },
+  });
 
   // 7. 关闭竞态：关闭后同一帧触发 resize，阅读层不得自己重新打开
   if (lead) {
-    const errs = [];
-    try {
+    await runSection("雷达页 7：关闭阅读层后立即 resize 不会重新打开（无关闭竞态）", "关闭竞态检查异常", async errs => {
       await navigateAndWait(cdp, "#/radar", null);
-      await waitFor(cdp, "!!document.querySelector('#app .pg-radar .lead[data-id]')", 3000);
+      await waitLead(3000);
       await clickCenter(cdp, LEAD);
-      const opened = await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 2000);
-      if (!opened) errs.push("前置打开阅读层失败");
+      if (!(await waitReader(true, 2000))) errs.push("前置打开阅读层失败");
       else {
-        await evalJs(cdp, `document.querySelector('#app .pg-radar dialog.reader [data-act=close]')?.click(); window.dispatchEvent(new Event('resize'));`);
+        await evalJs(cdp, `document.querySelector('${READER_CLOSE}')?.click(); window.dispatchEvent(new Event('resize'));`);
         await sleep(200);
-        if (await evalJs(cdp, "Boolean(document.querySelector('#app .pg-radar dialog.reader[open]'))")) errs.push("关闭后立即触发 resize，阅读层重新打开了");
+        if (await evalJs(cdp, `Boolean(document.querySelector('${READER}[open]'))`)) errs.push("关闭后立即触发 resize，阅读层重新打开了");
       }
-    } catch (e) {
-      errs.push(`关闭竞态检查异常：${e.message}`);
-    }
-    record("雷达页 7：关闭阅读层后立即 resize 不会重新打开（无关闭竞态）", errs.length === 0, errs.join("；"));
+    });
   }
 
   // 7a. 关掉后马上点开另一条：新的留着，只占一层历史；关掉后按前进，原来那条重新打开
   if (allItems.length > 1) {
-    const errs = [];
-    try {
-      const at = "({ open: Boolean(document.querySelector('#app .pg-radar dialog.reader[open]')), id: history.state?.radar?.open || null, hash: location.hash })";
+    await runSection("雷达页 7a：关掉马上点开另一条能留住，前进重新打开，都是后退一次就关", "连续开关检查异常", async errs => {
+      const at = `({ open: Boolean(document.querySelector('${READER}[open]')), id: history.state?.radar?.open || null, hash: location.hash })`;
       const [a, b] = [lead.id, allItems.find(x => x.id !== lead.id).id];
       const open = id => `document.querySelector('#app .pg-radar [data-id="${id}"]').click();`;
       await navigateAndWait(cdp, "#/radar", null);
-      await waitFor(cdp, "!!document.querySelector('#app .pg-radar .lead[data-id]')", 3000);
+      await waitLead(3000);
       await evalJs(cdp, `${open(a)} void 0`);
       await sleep(200);
-      await evalJs(cdp, `document.querySelector('#app .pg-radar dialog.reader [data-act=close]').click(); ${open(b)} void 0`);
+      await evalJs(cdp, `document.querySelector('${READER_CLOSE}').click(); ${open(b)} void 0`);
       await sleep(300);
       const s1 = await evalJs(cdp, at);
       if (!s1.open || s1.id !== b) errs.push(`关掉马上点开另一条，没留住（${JSON.stringify(s1)}）`);
-      await evalJs(cdp, "document.querySelector('#app .pg-radar dialog.reader [data-act=close]')?.click()");
+      await evalJs(cdp, `document.querySelector('${READER_CLOSE}')?.click()`);
       await sleep(250);
       const s2 = await evalJs(cdp, at);
       if (s2.open || s2.id || s2.hash !== "#/radar") errs.push(`再关一次后不对（${JSON.stringify(s2)}）`);
@@ -894,53 +775,44 @@ async function runRadarChecks(cdp) {
       await sleep(250);
       const s4 = await evalJs(cdp, at);
       if (s4.open || s4.hash !== "#/radar") errs.push(`前进后再后退一次没关掉（${JSON.stringify(s4)}）`);
-    } catch (e) {
-      errs.push(`连续开关检查异常：${e.message}`);
-    }
-    record("雷达页 7a：关掉马上点开另一条能留住，前进重新打开，都是后退一次就关", errs.length === 0, errs.join("；"));
+    });
   }
 
   // 8. 深链关闭后从列表再点开，浏览器后退只关阅读层、留在雷达页
   if (lead) {
-    const errs = [];
-    try {
+    await runSection("雷达页 8：深链关闭后再从列表打开，后退只关阅读层并留在 #/radar", "深链后退检查异常", async errs => {
       const firstId = lead.id;
       await navigateAndWait(cdp, "#/", null);
       await sleep(150);
       await evalJs(cdp, `location.hash = ${JSON.stringify(`#/radar/${firstId}`)}`);
-      const openedDeep = await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 3000);
-      if (!openedDeep) errs.push(`深链 #/radar/${firstId} 未打开阅读层`);
+      if (!(await waitReader(true, 3000))) errs.push(`深链 #/radar/${firstId} 未打开阅读层`);
       else {
-        await clickCenter(cdp, "#app .pg-radar dialog.reader [data-act=close]");
-        if (!(await waitFor(cdp, "!document.querySelector('#app .pg-radar dialog.reader[open]')", 1500))) errs.push("深链阅读层点关闭未关闭");
+        await clickCenter(cdp, READER_CLOSE);
+        if (!(await waitReader(false, 1500))) errs.push("深链阅读层点关闭未关闭");
         await sleep(150);
         await clickCenter(cdp, LEAD);
-        if (!(await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 2000))) errs.push("关闭深链后从列表再点开失败");
+        if (!(await waitReader(true, 2000))) errs.push("关闭深链后从列表再点开失败");
         else {
           await evalJs(cdp, "history.back()");
           await sleep(250);
-          const afterBack = await evalJs(cdp, "({ hash: location.hash, open: Boolean(document.querySelector('#app .pg-radar dialog.reader[open]')) })");
+          const afterBack = await evalJs(cdp, `({ hash: location.hash, open: Boolean(document.querySelector('${READER}[open]')) })`);
           if (afterBack.open) errs.push("深链后再打开，按后退阅读层未关闭");
           if (afterBack.hash !== "#/radar") errs.push(`深链后再打开，按后退离开了雷达页（hash=${afterBack.hash}）`);
         }
       }
-    } catch (e) {
-      errs.push(`深链后退检查异常：${e.message}`);
-    }
-    record("雷达页 8：深链关闭后再从列表打开，后退只关阅读层并留在 #/radar", errs.length === 0, errs.join("；"));
+    });
   }
 
   // 9. 讲解开着时从左栏切去别页：后退先回到那条讲解，再回列表，再离开前沿
   if (lead) {
-    const errs = [];
-    try {
+    await runSection("雷达页 9：讲解开着时从左栏跳走，后退先回到那条讲解，再回列表，再离开", "离页历史检查异常", async errs => {
       await navigateAndWait(cdp, "#/", null);
       await sleep(120);
       await evalJs(cdp, "location.hash = '#/radar'");
-      await waitFor(cdp, "!!document.querySelector('#app .pg-radar .lead[data-id]')", 3000);
+      await waitLead(3000);
       await clickCenter(cdp, LEAD);
-      const readerOpen = "document.querySelector('#app .pg-radar dialog.reader')?.open === true";
-      const readerTitle = "(document.querySelector('#app .pg-radar dialog.reader .text h2')?.textContent || '').trim()";
+      const readerOpen = `document.querySelector('${READER}')?.open === true`;
+      const readerTitle = `(document.querySelector('${READER} .text h2')?.textContent || '').trim()`;
       const state = async () => `hash=${await evalJs(cdp, "location.hash")}，讲解${(await evalJs(cdp, readerOpen)) ? "开着" : "没开"}`;
       if (!(await waitFor(cdp, readerOpen, 3000))) errs.push("前置打开讲解失败");
       else {
@@ -955,7 +827,7 @@ async function runRadarChecks(cdp) {
           else {
             await sleep(200);
             await evalJs(cdp, "history.back()");
-            if (!(await waitFor(cdp, `location.hash === '#/radar' && !document.querySelector('#app .pg-radar dialog.reader[open]') && !!document.querySelector('#app .pg-radar .wall[data-state="ready"]')`, 3000))) errs.push(`再后退一次没回到前沿列表（应为 #/radar、讲解关了；实际 ${await state()}）`);
+            if (!(await waitFor(cdp, `location.hash === '#/radar' && !document.querySelector('${READER}[open]') && !!document.querySelector('#app .pg-radar .wall[data-state="ready"]')`, 3000))) errs.push(`再后退一次没回到前沿列表（应为 #/radar、讲解关了；实际 ${await state()}）`);
             else {
               await sleep(200);
               await evalJs(cdp, "history.back()");
@@ -964,10 +836,7 @@ async function runRadarChecks(cdp) {
           }
         }
       }
-    } catch (e) {
-      errs.push(`离页历史检查异常：${e.message}`);
-    }
-    record("雷达页 9：讲解开着时从左栏跳走，后退先回到那条讲解，再回列表，再离开", errs.length === 0, errs.join("；"));
+    });
   }
 
   // 10. 深链的条目不在今天的领域列表里，照样能打开
@@ -982,20 +851,19 @@ async function runRadarChecks(cdp) {
       muteReadMarks([old.id]);
       await navigateAndWait(cdp, "#/", null);
       await evalJs(cdp, `location.hash = ${JSON.stringify(`#/radar/${old.id}`)}`);
-      const ok = await waitFor(cdp, `document.querySelector('#app .pg-radar dialog.reader')?.open === true && (document.querySelector('#app .pg-radar dialog.reader .text h2')?.textContent || '').trim() === ${JSON.stringify(radarHead(old).trim())}`, 3000);
+      const ok = await waitFor(cdp, `document.querySelector('${READER}')?.open === true && (document.querySelector('${READER} .text h2')?.textContent || '').trim() === ${JSON.stringify(radarHead(old).trim())}`, 3000);
       record("雷达页 10：深链条目不在今天列表里也能打开", ok, ok ? "" : `#/radar/${old.id} 没打开，或标题不对`);
     }
   }
 
   // 11. 带 <img onerror> 标题、没有中文的数据：标题不执行，阅读层写「还没有中文说明」
   if (full.length > 0 && lead) {
-    const errs = [];
-    try {
+    await runSection("雷达页 11：带标签的标题只当文字，没中文的阅读层写「还没有中文说明」", "坏标题检查异常", async errs => {
       const evil = '<img src=x onerror="window.__radarXss=1">';
       const fake = structuredClone(api);
       for (const d of fake.domains) for (const it of d.items) Object.assign(it, { one_liner: null, title: evil, desc: evil, author_name: evil, handle: evil, pick_reason: evil });
       await navigateAndWait(cdp, "#/radar", null);
-      await waitFor(cdp, "!!document.querySelector('#app .pg-radar .lead[data-id]')", 3000);
+      await waitLead(3000);
       await evalJs(
         cdp,
         `(() => {
@@ -1009,22 +877,19 @@ async function runRadarChecks(cdp) {
       const allMarked = await evalJs(cdp, "[...document.querySelectorAll('#app .pg-radar [data-id]')].filter(e => e.checkVisibility()).every(e => e.innerText.includes('中文待补'))");
       if (!allMarked) errs.push("没中文的条目在总览里不是每条都写了「中文待补」");
       await evalJs(cdp, `document.querySelector('#app .pg-radar .lead[data-id]').click()`);
-      await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 2000);
+      await waitReader(true, 2000);
       const r = await evalJs(
         cdp,
         `({
           xss: window.__radarXss === 1,
           img: document.querySelectorAll('#app img[onerror]').length,
-          missBadge: (document.querySelector('#app .pg-radar dialog.reader')?.innerText || '').includes('中文待补'),
-          missRd: (document.querySelector('#app .pg-radar dialog.reader')?.innerText || '').includes('还没有中文说明'),
+          missBadge: (document.querySelector('${READER}')?.innerText || '').includes('中文待补'),
+          missRd: (document.querySelector('${READER}')?.innerText || '').includes('还没有中文说明'),
         })`,
       );
       if (r.xss || r.img) errs.push("标题里的 <img onerror> 被当成标签了");
       if (!r.missBadge || !r.missRd) errs.push("没中文的条目在阅读层缺少「中文待补」或「还没有中文说明」");
-    } catch (e) {
-      errs.push(`坏标题检查异常：${e.message}`);
-    }
-    record("雷达页 11：带标签的标题只当文字，没中文的阅读层写「还没有中文说明」", errs.length === 0, errs.join("；"));
+    });
   }
 }
 
@@ -1034,12 +899,7 @@ await local?.load();
 const { cdp, close } = await launchHeadlessBrowser("feature-inventory-");
 try {
   await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-  await cdp.send("Emulation.setDeviceMetricsOverride", {
-    width: 1440,
-    height: 900,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  await setViewport(cdp, 1440, 900, false, { touch: false });
 
   await installReadOnlyFetchGuard(cdp, {
     expectedOrigin,
@@ -1048,24 +908,13 @@ try {
     silentBlockPaths,
   });
 
-  cdp.on("Network.responseReceived", p => {
-    const url = p.response?.url || "";
-    const status = p.response?.status;
-    let u = null;
-    try { u = new URL(url); } catch {}
-    if (!u || u.origin.toLowerCase() !== expectedOrigin) return;
-    if (p.type === "Script" && (status < 200 || status >= 300)) {
-      loadErrors.push(`脚本加载失败 HTTP ${status}：${url}`);
-    }
+  watchPageErrors(cdp, {
+    expectedOrigin,
+    onScriptError: msg => loadErrors.push(msg),
+    onPageError: msg => pageErrors.push(msg),
   });
 
   local?.watch(cdp);
-
-  cdp.on("Runtime.exceptionThrown", p => {
-    const ex = p.exceptionDetails || {};
-    const msg = ex.exception?.description || ex.text || "页面脚本异常";
-    pageErrors.push(`pageerror：${String(msg).split("\n")[0]}`);
-  });
 
   for (const s of localExtra.INVENTORY_SCOPES ?? []) if (scopes.includes(s)) await local.run(s, cdp);
   if (scopes.includes("home")) {
@@ -1085,30 +934,4 @@ for (const msg of new Set(blocked)) record("只读与隔离护栏", false, msg);
 for (const msg of new Set(loadErrors)) record("脚本加载无错", false, msg);
 for (const msg of new Set(pageErrors)) record("页面运行无未捕获异常", false, msg);
 
-let failed = 0;
-let skipped = 0;
-let untested = 0;
-for (const r of results) {
-  if (r.status === "fail") {
-    failed++;
-    console.log(`✗ ${r.name}${r.detail ? "\n    " + r.detail : ""}`);
-  } else if (r.status === "skip") {
-    skipped++;
-    console.log(`SKIP ${r.name}：${r.detail}`);
-  } else if (r.status === "untested") {
-    untested++;
-    console.log(`没测 ${r.name}：${r.detail}`);
-  } else {
-    console.log(`✓ ${r.name}`);
-  }
-}
-if (failed) {
-  console.log(`\n${failed} 项功能清单检查未通过（共 ${results.length} 项）`);
-  process.exit(1);
-}
-if (skipped) {
-  console.log(`\n其余通过，但有可选页没配置，没验证（跳过 ${skipped} 项）`);
-  process.exit(EXIT_OPTIONAL_UNCONFIGURED);
-}
-console.log(`\n${untested ? `${results.length - untested} 项功能清单检查通过，另有 ${untested} 项没测到（见上面「没测」）` : `全部 ${results.length} 项功能清单检查通过`}`);
-process.exit(0);
+finish(EXIT_OPTIONAL_UNCONFIGURED);

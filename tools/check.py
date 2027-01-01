@@ -44,6 +44,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_TEST_URL = "http://127.0.0.1:8791"
 ONE_SCREEN_TIMEOUT = 120
 WORKBENCH_MARKERS = ("<title>工作台</title>", 'id="side"', '<main id="app"></main>')
+BROWSER_MARK_RE = re.compile(r"^(?:@|pytestmark\s*=.*)pytest\.mark\.browser\b", re.M)
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -128,8 +129,7 @@ def normalize_test_url(raw: str | None) -> tuple[str | None, str]:
     if port == 8790:
         return None, "禁止连接 8790（运行中真库服务），请使用独立测试服（默认 8791）"
     netloc = f"{host}:{port}" if port is not None else host
-    path = p.path.rstrip("/")
-    return urllib.parse.urlunsplit((scheme, netloc, path, "", "")), ""
+    return urllib.parse.urlunsplit((scheme, netloc, p.path.rstrip("/"), "", "")), ""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -157,48 +157,38 @@ def _has_upstream_config(root: str, branch: str) -> bool:
 
 def _git_base_ref(root: str) -> tuple[str | None, str, str]:
     """只用一个确定的基线：优先 @{upstream}，没有上游才用 french-rules。
-    返回 (base, diff_mode, reason)：
-      - diff_mode 为 "triple"（base...HEAD）、"endpoints"（base HEAD）、"worktree_only"（仅看未提交改动）
-      - 无法可靠比较时返回 (None, "", reason)，上层一律按「改了 web/」处理。
+    返回 (base, diff_mode, reason)：triple / endpoints / worktree_only；无法可靠比较时返回 (None, "", reason)。
     """
-    head_proc = _git(root, "rev-parse", "--verify", "--quiet", "HEAD")
-    if head_proc.returncode != 0 or not head_proc.stdout.strip():
-        return None, "", "无法解析 HEAD 提交"
-    head_sha = head_proc.stdout.strip()
+    def _ok(*args: str) -> str:
+        p = _git(root, *args)
+        return p.stdout.strip() if p.returncode == 0 else ""
 
-    branch_proc = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
-    cur_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else None
+    head_sha = _ok("rev-parse", "--verify", "--quiet", "HEAD")
+    if not head_sha:
+        return None, "", "无法解析 HEAD 提交"
+    cur_branch = _ok("symbolic-ref", "--quiet", "--short", "HEAD") or None
 
     if cur_branch is not None and _has_upstream_config(root, cur_branch):
-        up = _git(root, "rev-parse", "--verify", "--quiet", "@{upstream}")
-        if up.returncode != 0 or not up.stdout.strip():
+        base, base_sha = "@{upstream}", _ok("rev-parse", "--verify", "--quiet", "@{upstream}")
+        if not base_sha:
             return None, "", f"当前分支 {cur_branch} 已配置上游，但 @{{upstream}} 引用解析失败"
-        base = "@{upstream}"
-        base_sha = up.stdout.strip()
+    elif cur_branch == "french-rules":
+        return "french-rules", "worktree_only", ""
     else:
-        # 没配上游：当前就在 french-rules 上时，把它当作本地基线，只看未提交的 web/ 改动
-        if cur_branch == "french-rules":
-            return "french-rules", "worktree_only", ""
-        fr = _git(root, "rev-parse", "--verify", "--quiet", "french-rules")
-        if fr.returncode != 0 or not fr.stdout.strip():
+        base, base_sha = "french-rules", _ok("rev-parse", "--verify", "--quiet", "french-rules")
+        if not base_sha:
             if cur_branch is None:
                 return None, "", "当前为 detached HEAD，无上游且找不到基线 french-rules"
             return None, "", f"当前分支 {cur_branch} 无上游且找不到基线 french-rules"
-        base = "french-rules"
-        base_sha = fr.stdout.strip()
 
-    mb_proc = _git(root, "merge-base", base, "HEAD")
-    if mb_proc.returncode != 0 or not mb_proc.stdout.strip():
+    mb_sha = _ok("merge-base", base, "HEAD")
+    if not mb_sha:
         return None, "", f"基线 {base} 与 HEAD 无法计算 merge-base"
-    mb_sha = mb_proc.stdout.strip()
-
     if mb_sha == head_sha:
         if cur_branch is None:
             return None, "", f"当前为 detached HEAD，且与基线 {base} 的 merge-base 等于 HEAD"
         if base_sha != head_sha:
-            # HEAD 落后于基线：只比较 HEAD 和基线两端在 web/ 下的差异，不无条件判改了 web/
             return base, "endpoints", ""
-
     return base, "triple", ""
 
 
@@ -206,58 +196,33 @@ def detect_web_change(root: str = ROOT) -> WebChangeInfo:
     """检查改动是否涉及 web/（未提交改动含 -uall 未跟踪文件 + 相对唯一基线的已提交改动）。
     任何无法判断的情况一律按「改了 web/」处理并给出原因。
     """
+    def _uncertain(why: str, git_error: str = "") -> WebChangeInfo:
+        return WebChangeInfo(changed=True, reason=f"无法判断 web/ 改动（{why}），按改动 web/ 处理", git_error=git_error)
+
+    def _err_line(proc: subprocess.CompletedProcess[str]) -> str:
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        return lines[0] if lines else f"exit {proc.returncode}"
+
     try:
         st = _git(root, "status", "-uall", "--porcelain", "--", "web/")
-    except OSError as e:
-        return WebChangeInfo(
-            changed=True,
-            reason=f"无法判断 web/ 改动（git 不可用：{e}），按改动 web/ 处理",
-            git_error=f"找不到或无法启动 git：{e}",
-        )
+        if st.returncode != 0:
+            return _uncertain(f"git status 失败：{_err_line(st)}")
+        if st.stdout.strip():
+            return WebChangeInfo(changed=True)
 
-    if st.returncode != 0:
-        err = (st.stderr or st.stdout).strip().splitlines()[:1]
-        detail = err[0] if err else f"exit {st.returncode}"
-        return WebChangeInfo(changed=True, reason=f"无法判断 web/ 改动（git status 失败：{detail}），按改动 web/ 处理")
-    if st.stdout.strip():
-        return WebChangeInfo(changed=True)
-
-    try:
         base, diff_mode, base_reason = _git_base_ref(root)
+        if not base:
+            return _uncertain(base_reason)
+        if diff_mode == "worktree_only":
+            return WebChangeInfo(changed=False)
+
+        diff_spec = (base, "HEAD") if diff_mode == "endpoints" else (f"{base}...HEAD",)
+        diff = _git(root, "diff", "--name-only", *diff_spec, "--", "web/")
+        if diff.returncode != 0:
+            return _uncertain(f"git diff 失败：{_err_line(diff)}")
+        return WebChangeInfo(changed=bool(diff.stdout.strip()))
     except OSError as e:
-        return WebChangeInfo(
-            changed=True,
-            reason=f"无法判断 web/ 改动（git 不可用：{e}），按改动 web/ 处理",
-            git_error=f"找不到或无法启动 git：{e}",
-        )
-
-    if not base:
-        return WebChangeInfo(changed=True, reason=f"无法判断 web/ 改动（{base_reason}），按改动 web/ 处理")
-
-    if diff_mode == "worktree_only":
-        return WebChangeInfo(changed=False)
-
-    diff_args = (
-        ("diff", "--name-only", base, "HEAD", "--", "web/")
-        if diff_mode == "endpoints"
-        else ("diff", "--name-only", f"{base}...HEAD", "--", "web/")
-    )
-    try:
-        diff = _git(root, *diff_args)
-    except OSError as e:
-        return WebChangeInfo(
-            changed=True,
-            reason=f"无法判断 web/ 改动（git 不可用：{e}），按改动 web/ 处理",
-            git_error=f"找不到或无法启动 git：{e}",
-        )
-
-    if diff.returncode != 0:
-        err = (diff.stderr or diff.stdout).strip().splitlines()[:1]
-        detail = err[0] if err else f"exit {diff.returncode}"
-        return WebChangeInfo(changed=True, reason=f"无法判断 web/ 改动（git diff 失败：{detail}），按改动 web/ 处理")
-    if diff.stdout.strip():
-        return WebChangeInfo(changed=True)
-    return WebChangeInfo(changed=False)
+        return _uncertain(f"git 不可用：{e}", git_error=f"找不到或无法启动 git：{e}")
 
 
 def web_changed(root: str = ROOT) -> bool:
@@ -267,9 +232,8 @@ def web_changed(root: str = ROOT) -> bool:
 def server_reachable(url: str, timeout: float = 2.0) -> bool:
     """严格探测独立测试服：不跟随重定向、绕过系统代理，仅 HTTP 200 且页面包含工作台特有标记才算开启。"""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-    probe_url = url.rstrip("/") + "/"
     try:
-        with opener.open(probe_url, timeout=timeout) as resp:
+        with opener.open(url.rstrip("/") + "/", timeout=timeout) as resp:
             if resp.status != 200:
                 return False
             body = resp.read(65536).decode("utf-8", errors="replace")
@@ -315,31 +279,18 @@ def _failure_tail(output: str, limit: int = 30, min_tail_with_cross: int = 20) -
         return "\n".join([*red, "……（末尾几行）……", *lines[-10:]])
     if len(lines) <= limit:
         return "\n".join(lines)
-
-    bad_indices: list[int] = []
-    in_bad = False
+    bad_indices, in_bad = [], False
     for idx, line in enumerate(lines):
-        if line.startswith("✗"):
-            in_bad = True
+        in_bad = line.startswith("✗") or (in_bad and line.startswith((" ", "\t")))
+        if in_bad:
             bad_indices.append(idx)
-        elif in_bad and (line.startswith(" ") or line.startswith("\t")):
-            bad_indices.append(idx)
-        else:
-            in_bad = False
-
-    # 不含 ✗ 的普通日志（如 pytest / node）恢复保留末 30 行
     if not bad_indices:
         return "\n".join(lines[-limit:])
-
-    # 含 ✗ 的日志：保留开头的 ✗ 段，同时尾部至少留 20 行诊断
-    tail_n = min(len(lines), min_tail_with_cross)
-    tail_start = len(lines) - tail_n
+    tail_start = len(lines) - min(len(lines), min_tail_with_cross)
     head_idxs = [i for i in bad_indices if i < tail_start][:limit]
     if not head_idxs:
-        return "\n".join(lines[-max(limit, tail_n):])
-    head_lines = [lines[i] for i in head_idxs]
-    tail_lines = lines[tail_start:]
-    return "\n".join([*head_lines, "……（中间省略）……", *tail_lines])
+        return "\n".join(lines[-max(limit, min_tail_with_cross):])
+    return "\n".join([*(lines[i] for i in head_idxs), "……（中间省略）……", *lines[tail_start:]])
 
 
 def _kill_process_tree(pid: int) -> None:
@@ -439,19 +390,13 @@ def evaluate(results: list[CheckResult]) -> tuple[int, str]:
     failed = [r.name for r in results if r.status == "fail"]
     req_skipped = [r.name for r in results if r.status == "skip" and r.required]
     opt_skipped = [r.name for r in results if r.status == "skip" and not r.required]
-
     if failed:
-        parts = [f"失败：{'、'.join(failed)}"]
-        if req_skipped:
-            parts.append(f"必查项被跳过：{'、'.join(req_skipped)}")
+        parts = [f"失败：{'、'.join(failed)}", *([f"必查项被跳过：{'、'.join(req_skipped)}"] if req_skipped else [])]
         return EXIT_FAIL, f"结论：未通过（{'；'.join(parts)}）"
-
     if req_skipped:
         return EXIT_REQUIRED_SKIP, f"结论：未通过（必查项被跳过：{'、'.join(req_skipped)}）"
-
     if opt_skipped:
         return EXIT_OK, f"结论：通过（跳过非必查项：{'、'.join(opt_skipped)}）"
-
     return EXIT_OK, "结论：通过"
 
 
@@ -658,7 +603,7 @@ def _code_only(f: str, text: str) -> str:
 
 def _has_browser_mark(root: str, f: str) -> bool:
     with open(os.path.join(root, f), encoding="utf-8-sig") as fh:
-        return bool(re.search(r"^(?:@|pytestmark\s*=.*)pytest\.mark\.browser\b", fh.read(), re.M))
+        return bool(BROWSER_MARK_RE.search(fh.read()))
 
 
 class Uses:
@@ -964,19 +909,18 @@ def run_checks(
 
     # 只在需要跑前端页面检查时才校验测试服地址
     if web_info.changed:
+        web_pair = (ONE_SCREEN_NAME, INVENTORY_NAME)
         raw_url = test_url if test_url is not None else os.environ.get("WORKBENCH_TEST_URL")
         normalized_url, url_error = normalize_test_url(raw_url)
         if url_error:
-            results.append(CheckResult(ONE_SCREEN_NAME, "fail", required=True, detail=url_error))
-            results.append(CheckResult(INVENTORY_NAME, "fail", required=True, detail=url_error))
+            results.extend(CheckResult(n, "fail", required=True, detail=url_error) for n in web_pair)
         else:
             assert normalized_url is not None
             try:
                 server_ok = is_server_up(normalized_url)
             except (http.client.InvalidURL, UnicodeEncodeError, ValueError) as e:
                 err_detail = f"测试服地址异常：{type(e).__name__}: {e}"
-                results.append(CheckResult(ONE_SCREEN_NAME, "fail", required=True, detail=err_detail))
-                results.append(CheckResult(INVENTORY_NAME, "fail", required=True, detail=err_detail))
+                results.extend(CheckResult(n, "fail", required=True, detail=err_detail) for n in web_pair)
             else:
                 if server_ok:
                     # ONE_SCREEN_FONT_ORIGINS 仅供测试使用，check.py 不透传，运行时只用默认 Google Fonts 白名单
@@ -990,8 +934,7 @@ def run_checks(
                         inv.status, inv.reason = "skip", "有可选页没配置，没验证"
                     results.append(inv)
                 else:
-                    results.append(CheckResult(ONE_SCREEN_NAME, "skip", required=steps is None, reason="测试服没开"))
-                    results.append(CheckResult(INVENTORY_NAME, "skip", required=steps is None, reason="测试服没开"))
+                    results.extend(CheckResult(n, "skip", required=steps is None, reason="测试服没开") for n in web_pair)
 
     code, summary = evaluate(results)
     return results, code, summary, notes

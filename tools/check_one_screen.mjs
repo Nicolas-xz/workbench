@@ -14,21 +14,26 @@
 import {
   APP_READY_EXPR,
   buildSettleExpr,
+  cliOpt,
+  evalJs,
+  fetchJson,
   getAllowedFontOrigins,
   installReadOnlyFetchGuard,
   launchHeadlessBrowser,
   localExtra,
+  navigateFresh,
   parseTestUrl,
+  positionalArgs,
   probeWorkbench,
+  setViewport,
   sleep,
+  watchPageErrors,
 } from "./browser_helper.mjs";
 
 const ALLOWED_FONT_ORIGINS = getAllowedFontOrigins();
 
 const args = process.argv.slice(2);
-const opt = name => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
-const positionalUrl = args.find((a, i) => !a.startsWith("--") && !(args[i - 1]?.startsWith("--")));
-const { base, expectedOrigin } = parseTestUrl(positionalUrl ?? "http://127.0.0.1:8791");
+const { base, expectedOrigin } = parseTestUrl(positionalArgs(args)[0] ?? "http://127.0.0.1:8791");
 
 const ROUTES = ["", "week", "review", "gym", "gym/train", "learn", "french", "radar", ...(localExtra.ROUTES ?? [])];
 // 训练页「做到哪了」在窄矮电脑窗口只保证 10 行（含 3 行折两行的长名）或 12 行短名不用滚，再多在框内滚是定好的（卡就这么高）；这里照样报，不放宽。编数据的那条在 tests/gym_narrow.test.mjs
@@ -40,8 +45,8 @@ const RADAR = /^#\/radar(\?|$)/;
 const ALLOW_PAGE_SCROLL = new RegExp(`^#/(${["radar", ...(localExtra.SCROLL_PAGES ?? [])].join("|")})(\\?|$)`);
 // 健身页和训练页（同一张页）：1000 宽及以下一列往下排，允许整页往下滑（2026-12-28 定，和 web/gym.css 同一个数）；再宽照旧一屏。只免第 1 条，第 2–6 条照查
 const GYM_NARROW = /^#\/gym(\/train)?(\?|$)/, GYM_NARROW_MAX = 1000;
-const only = opt("--only");
-const routes = [...(only !== null ? only.split(",") : ROUTES).map(r => "#/" + r), ...(opt("--extra") ? [opt("--extra")] : [])];
+const only = cliOpt(args, "--only");
+const routes = [...(only !== null ? only.split(",") : ROUTES).map(r => "#/" + r), ...(cliOpt(args, "--extra") ? [cliOpt(args, "--extra")] : [])];
 if (routes.some(r => /^#\/map/.test(r))) { console.error("不检查 #/map"); process.exit(2); }
 
 // 严格探测：不跟随重定向，必须 HTTP 200 且包含工作台特有标记才允许启动浏览器检查
@@ -61,7 +66,7 @@ const RADAR_READY_EXPR = `(() => {
 
 // 量雷达总览时问接口今天有几个领域；顺带多量一个单领域页（第一个有内容的）
 const radarApi = routes.includes("#/radar")
-  ? await fetch(new URL("/api/radar/domains", base), { redirect: "manual", signal: AbortSignal.timeout(RENDER_WAIT_MS) }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+  ? await fetchJson(base, "/api/radar/domains", { timeout: RENDER_WAIT_MS }).catch(() => null)
   : null;
 const radarDomains = radarApi?.domains ?? null;
 if (radarDomains?.length) routes.push(`#/radar?d=${(radarDomains.find(d => d.items.length) ?? radarDomains[0]).id}`);
@@ -341,72 +346,32 @@ async function measureSizes(sizes) {
       onBlocked: msg => (routeState ? routeState.blocked : globalBlocked).push(msg),
     });
 
-    cdp.on("Network.requestWillBeSent", p => {
-      if (p.requestId && p.request?.url) {
-        reqMeta.set(p.requestId, { url: p.request.url, type: p.type || "" });
-      }
-    });
-
-    cdp.on("Network.responseReceived", p => {
-      if (!routeState) return;
-      const url = p.response?.url || "";
-      const status = p.response?.status;
-      let parsedResp = null;
-      try { parsedResp = new URL(url); } catch {}
-      if (parsedResp && parsedResp.port === "8790") return;
-      const orig = parsedResp ? parsedResp.origin.toLowerCase() : "";
-      if (ALLOWED_FONT_ORIGINS.has(orig)) return;
-      if (p.type === "Document" && orig === expectedOrigin) {
-        routeState.docStatus = status;
-      } else if (p.type === "Script" && orig === expectedOrigin && (status < 200 || status >= 300)) {
-        routeState.loadErrors.push(`脚本加载失败 HTTP ${status}：${url}`);
-      }
-    });
-
-    cdp.on("Network.loadingFailed", p => {
-      if (!routeState) return;
-      const meta = reqMeta.get(p.requestId) || { url: "", type: p.type || "" };
-      let parsedMeta = null;
-      try { parsedMeta = new URL(meta.url); } catch {}
-      if (parsedMeta && parsedMeta.port === "8790") return;
-      const orig = parsedMeta ? parsedMeta.origin.toLowerCase() : "";
-      if (ALLOWED_FONT_ORIGINS.has(orig)) return; // 字体外链断网/加载失败不记 ✗
-      if (p.canceled) return;
-      if ((p.type === "Document" || meta.type === "Document") && orig === expectedOrigin) {
-        routeState.docError = p.errorText || "主文档加载失败";
-      } else if ((p.type === "Script" || meta.type === "Script") && orig === expectedOrigin) {
-        routeState.loadErrors.push(`脚本加载失败（${p.errorText || "unknown"}）：${meta.url}`);
-      }
-    });
-
-    cdp.on("Runtime.exceptionThrown", p => {
-      if (!routeState) return;
-      const ex = p.exceptionDetails || {};
-      const msg = ex.exception?.description || ex.text || "页面脚本异常";
-      routeState.pageErrors.push(`pageerror：${String(msg).split("\n")[0]}`);
+    watchPageErrors(cdp, {
+      expectedOrigin,
+      allowedFontOrigins: ALLOWED_FONT_ORIGINS,
+      reqMeta,
+      onDocStatus: status => { if (routeState) routeState.docStatus = status; },
+      onDocError: err => { if (routeState) routeState.docError = err; },
+      onScriptError: err => { routeState?.loadErrors.push(err); },
+      onPageError: err => { routeState?.pageErrors.push(err); },
     });
 
     for (const s of sizes) {
       const activeRoutes = routes.filter(r => (!s.radarOnly || RADAR.test(r)) && (!s.quantOnly || /^#\/quant\b/.test(r)));
       if (!activeRoutes.length) continue;
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: s.width, height: s.height, deviceScaleFactor: 1, mobile: s.mobile });
-      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: s.mobile });
+      await setViewport(cdp, s.width, s.height, s.mobile);
       for (const r of activeRoutes) {
         if (s.mobile && DESKTOP_ONLY.test(r)) { records.push({ s, r, skipped: true }); continue; }
         routeState = null;
         reqMeta.clear();
-        await cdp.send("Page.navigate", { url: "about:blank" });
-        await sleep(50);
-
         const state = { blocked: [], docStatus: null, docError: null, loadErrors: [], pageErrors: [] };
-        routeState = state;
         const navUrl = new URL(r, `${base}/`);
-        const targetUrl = navUrl.href;
         const expectedHash = navUrl.hash;
         try {
-          const nav = await cdp.send("Page.navigate", { url: targetUrl });
+          const nav = await navigateFresh(cdp, navUrl.href, 50, () => { routeState = state; });
           if (nav?.errorText) state.docError = nav.errorText;
         } catch (e) {
+          routeState = state;
           state.docError = e.message || String(e);
         }
 
@@ -415,32 +380,19 @@ async function measureSizes(sizes) {
         const readyExpr = RADAR.test(expectedHash) ? RADAR_READY_EXPR : APP_READY_EXPR;
         const deadline = Date.now() + RENDER_WAIT_MS;
         while (Date.now() < deadline) {
-          if (state.docError) break;
-          if (state.docStatus !== null && (state.docStatus < 200 || state.docStatus >= 300)) break;
-          try {
-            const { result } = await cdp.send("Runtime.evaluate", { expression: readyExpr, returnByValue: true });
-            if (result?.value === true) { rendered = true; break; }
-          } catch {}
+          if (state.docError || (state.docStatus !== null && (state.docStatus < 200 || state.docStatus >= 300))) break;
+          if (await evalJs(cdp, readyExpr).catch(() => false) === true) { rendered = true; break; }
           await sleep(150);
         }
         let settled = true;
         if (rendered && SETTLE_MS > 0) {
-          try {
-            const { result } = await cdp.send("Runtime.evaluate", {
-              expression: buildSettleExpr(SETTLE_MS),
-              awaitPromise: true,
-              returnByValue: true,
-            });
-            settled = result?.value === true;
-          } catch {
-            settled = false;
-          }
+          settled = (await evalJs(cdp, buildSettleExpr(SETTLE_MS), true).catch(() => false)) === true;
         }
 
         // 无头浏览器偶尔不出帧，页面里的 ResizeObserver 还没跑就量会误红：截一张小图逼它画，再等它稳下来
         if (rendered) {
           await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 1 }).catch(() => {});
-          await cdp.send("Runtime.evaluate", { expression: buildSettleExpr(600, 60), awaitPromise: true }).catch(() => {});
+          await evalJs(cdp, buildSettleExpr(600, 60), true).catch(() => {});
         }
 
         let measured = null;

@@ -7,7 +7,19 @@
 // axe-core 的位置见 tool_home.mjs，也可用 AXE_JS 指定。
 import fs from "node:fs";
 import { axePath, toolHome } from "./tool_home.mjs";
-import { WORKBENCH_MARKERS, installReadOnlyFetchGuard, launchHeadlessBrowser, localExtra, parseTestUrl, sleep } from "./browser_helper.mjs";
+import {
+  WORKBENCH_MARKERS,
+  evalJs,
+  fetchJson,
+  installReadOnlyFetchGuard,
+  launchHeadlessBrowser,
+  localExtra,
+  navigateFresh,
+  parseTestUrl,
+  refuse8790,
+  setViewport,
+  sleep,
+} from "./browser_helper.mjs";
 
 process.on("uncaughtException", e => { console.error(e); process.exit(2); }); // 浏览器起不来之类：别落到 1（有违规）
 const args = process.argv.slice(2);
@@ -49,7 +61,6 @@ function finish() {
   console.log(failed || missed ? `\n${failed} 页有无障碍问题，${missed} 页没查到` : "\n全部通过");
   process.exit(missed ? 3 : failed ? 1 : 0);
 }
-function refuse8790(why) { console.error(`${why}：禁止连接 8790（真库服务），已停下`); process.exit(2); }
 
 // 先敲一次门：不是能用的测试服就不开浏览器，全部记成没查到
 async function whyDown() {
@@ -67,9 +78,7 @@ if (down) { missAll(down); finish(); }
 let noDomain = "";
 if (routes.includes(DOMAIN)) {
   try {
-    const r = await fetch(new URL("/api/radar/domains", base), { redirect: "manual", signal: AbortSignal.timeout(5000) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const d = (await r.json()).domains.find(d => d.items.length);
+    const d = (await fetchJson(base, "/api/radar/domains", { statusOnly: true })).domains.find(d => d.items.length);
     if (d) routes[routes.indexOf(DOMAIN)] = `#/radar?d=${d.id}`; else noDomain = "没有一个领域有内容";
   } catch (e) { noDomain = `领域接口拿不到（${e.message}）`; }
 }
@@ -111,11 +120,7 @@ try {
   // 外站的 GET（字体、封面图）照旧放行，只拦写请求和 8790
   await installReadOnlyFetchGuard(cdp, { expectedOrigin, allowedFontOrigins: { has: () => true }, onBlocked: (m, banned) => { if (banned) hit8790 ||= m; } });
   await cdp.send("Emulation.setEmulatedMedia", { features: [] }); // 助手默认关动效；这里按平常的样子查
-  const js = async expression => {
-    const { result, exceptionDetails: e } = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (e) throw new Error(e.exception?.description?.split("\n")[0] || e.text);
-    return result.value;
-  };
+  const js = expression => evalJs(cdp, expression, true);
   const until = async (expr, ms) => { // 等到原因变空；到点还没空就返回最后那个原因
     const end = Date.now() + ms;
     for (;;) { const why = await js(expr); if (!why || Date.now() > end || hit8790) return why; await sleep(200); }
@@ -133,16 +138,13 @@ try {
     if (!hit8790) report(s, what, bad, miss);
   };
   sizes: for (const s of SIZES) {
-    await cdp.send("Emulation.setDeviceMetricsOverride", { width: s.width, height: s.height, deviceScaleFactor: 1, mobile: s.mobile });
-    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: s.mobile });
+    await setViewport(cdp, s.width, s.height, s.mobile);
     // 开了手机模拟后无界面 Edge 会把页面当成 hidden，过渡动画停住（导航的深色胶囊停在上一项上，被误报对比度）
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     await cdp.send("Page.bringToFront");
     for (const r of routes) {
       if (r === DOMAIN) { report(s, r, [], noDomain); continue; }
-      await cdp.send("Page.navigate", { url: "about:blank" }); // 只换 # 不会重新加载，先清空才不会查到上一页
-      await sleep(50);
-      await cdp.send("Page.navigate", { url: `${base}/${r}` });
+      await navigateFresh(cdp, `${base}/${r}`, 50); // 只换 # 不会重新加载，先清空才不会查到上一页
       await sleep(3000); // 等数据回来、入场动画放完（动画中途的半透明会被当成对比度不够）
       await check(s, r, "document", pageState(r), 7000);
       if (hasReader(r) && !hit8790) {
