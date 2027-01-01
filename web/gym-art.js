@@ -1,7 +1,7 @@
-import { h, icon, cells, toast as kitToast } from './kit.js';
+import { h, icon, cells, clock, toast as kitToast } from './kit.js';
 import { figure } from './figure.js';
 import { today } from './gym-store.js';
-import { shown } from './ui.js';
+import { DAY_ZH, mdZh, wdZh, dayDiff, shown, svgEl } from './ui.js';
 
 // 健身页的图形件和写法（小人、水瓶、睡眠柱、计划线、日期和重量怎么写）。只有健身页和训练页用
 // 手机上提示条在顶上；页面往下滚过、主卡按钮正好在那儿时，改放底下
@@ -13,11 +13,9 @@ export function toast(...a) {
   t.classList.toggle('low', [...document.querySelectorAll('.pg-gym .gy-hero .gp-acts button')].some(b => { const q = b.getBoundingClientRect(); return q.top < r.bottom && q.bottom > r.top; }));
 }
 
-const NS = 'http://www.w3.org/2000/svg';
-export const DAY_ZH = '日一二三四五六', art = id => `/img/ex/${id}.svg`;
-export const parts = day => day.split('-').map(Number), md = day => `${parts(day)[1]} 月 ${parts(day)[2]} 日`, weekday = day => DAY_ZH[new Date(day + 'T12:00').getDay()];
-export const days = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 864e5);
-export const hm = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+export { DAY_ZH, mdZh as md, wdZh as weekday, dayDiff as days, clock as hm, clock as mmss };
+export const art = id => `/img/ex/${id}.svg`;
+export const parts = day => day.split('-').map(Number);
 export const isBody = x => x.equipment === 'bodyweight', unit = x => (x.equipment === 'dumbbell' ? 'kg 一只' : 'kg'), kg = (x, w) => (w === 0 && isBody(x) ? '自重' : `${w} kg`);
 export const range = (a, b) => (a === b ? `${a}` : `${a} 到 ${b}`), reps = x => (x.target ? `每组${x.target}` : x.rep_low == null && x.rep_high == null ? '每组几次没读到' : `每组 ${range(x.rep_low ?? x.rep_high, x.rep_high ?? x.rep_low)} 次`);
 // 上次每组一样重才合着写；不一样就一组一组写
@@ -36,7 +34,7 @@ export const DOWN = { no_key: '教练还没接上，照原计划练', bad_key: '
 // 盖在图上的透明按钮：点图看明细，首屏不加字
 export const hit = (name, onClick) => h('button', { type: 'button', class: 'gy-hit', 'aria-label': name, onclick: onClick });
 export const daily = rows => h('ul', { class: 'gy-daily' }, rows.map(([day, value, note]) => h('li', null, h('span', null, day), h('small', null, note || ''), h('b', null, value))));
-export const facts = rows => h('dl', { class: 'gy-facts' }, rows.map(([k, v, unit]) => h('div', null, h('dt', null, k), h('dd', null, v, unit && h('small', null, ' ' + unit)))));
+export const facts = rows => h('dl', { class: 'gy-facts' }, rows.map(([k, v, u]) => h('div', null, h('dt', null, k), h('dd', null, v, u && h('small', null, ' ' + u)))));
 export const plain = (label, onClick, o = {}) => h('button', { type: 'button', class: 'gy-plain' + (o.class ? ' ' + o.class : ''), onclick: onClick, 'data-f': o.f, 'aria-label': o.name }, o.icon && icon(o.icon), h('span', null, label), o.go && icon('go'));
 
 // 疼的地方在小人上的位置：[x, y]，正面 x 从 40 起，背面从 764 起
@@ -45,11 +43,9 @@ const SPOTS = { knee: [[276, 985], [452, 985]], elbow: [[178, 508], [550, 508]],
 export function markHurt(svg, regions) {
   const x0 = svg.viewBox.baseVal.x || +svg.getAttribute('viewBox').split(' ')[0];
   for (const at of new Set(regions)) for (const [x, y] of SPOTS[at] || []) if (x > x0 && x < x0 + 648) {
-    const g = document.createElementNS(NS, 'g');
-    g.setAttribute('class', 'gy-hurt');
-    g.setAttribute('data-at', at);
-    g.innerHTML = `<circle cx="${x}" cy="${y}" r="46"/><path d="M${x - 17} ${y - 17}l34 34m0-34l-34 34"/>`;
-    svg.append(g);
+    svg.append(svgEl('g', { class: 'gy-hurt', 'data-at': at },
+      svgEl('circle', { cx: x, cy: y, r: 46 }),
+      svgEl('path', { d: `M${x - 17} ${y - 17}l34 34m0-34l-34 34` })));
   }
   return svg;
 }
@@ -58,46 +54,38 @@ export function dayFigure(side, muscles, done) {
   const f = figure(side, Object.fromEntries(muscles.map(m => [m, 1])));
   f.setAttribute('class', 'gy-fig' + (done === 'stop' ? ' stop' : done ? ' done' : ''));
   f.querySelectorAll('.m').forEach(p => p.style.removeProperty('fill'));
-  if (done === 'stop') {
-    const p = document.createElementNS(NS, 'path'), x = +f.getAttribute('viewBox').split(' ')[0] + 324;
-    p.setAttribute('class', 'gy-pause');
-    p.setAttribute('d', `M${x - 52} 480v250m104 0v-250`);
-    f.append(p);
-  }
+  if (done === 'stop') f.append(svgEl('path', { class: 'gy-pause', d: `M${+f.getAttribute('viewBox').split(' ')[0] + 272} 480v250m104 0v-250` }));
   return f;
 }
 // 斜纹在 svg 里要一个图案，整页共用一个
-export function hatchDef() {
-  const s = document.createElementNS(NS, 'svg');
-  s.setAttribute('class', 'gy-defs');
-  s.setAttribute('aria-hidden', 'true');
-  s.innerHTML = '<defs><pattern id="gy-hatch" width="46" height="46" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="a" width="46" height="46"/><rect class="b" width="15" height="46"/></pattern><pattern id="gy-hatch-s" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="a" width="4" height="4"/><rect class="b" width="1.300" height="4"/></pattern></defs>';
-  return s;
-}
+const pat = (id, w, b) => svgEl('pattern', { id, width: w, height: w, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, svgEl('rect', { class: 'a', width: w, height: w }), svgEl('rect', { class: 'b', width: b, height: w }));
+export const hatchDef = () => svgEl('svg', { class: 'gy-defs', 'aria-hidden': 'true' }, svgEl('defs', null, pat('gy-hatch', 46, 15), pat('gy-hatch-s', 4, '1.300')));
 // 可进公共：bottles（一瓶一个：实心是喝了，斜纹是还没喝；放不下 24px 高时由 CSS 切成分段条）
 export function bottles(done, total) {
-  const n = Math.min(12, Math.max(total, done));
-  const one = on => { const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 22 56'); s.setAttribute('class', on ? 'on' : ''); s.innerHTML = '<path d="M7.500 2h7v7c0 3 6 4.500 6 11v29a5 5 0 0 1-5 5h-9a5 5 0 0 1-5-5V20c0-6.500 6-8 6-11z"/><path class="cap" d="M7 5.500h8"/>'; return s; };
-  const svgs = h('div', { class: 'gy-b-svgs' }, Array.from({ length: n }, (_, i) => one(i < done)));
-  const bar = cells({ done, total: Math.max(total, done), label: `喝了 ${done} 瓶${total ? `，目标 ${total} 瓶` : ''}` });
+  const n = Math.min(12, Math.max(total, done)), label = `喝了 ${done} 瓶${total ? `，目标 ${total} 瓶` : ''}`;
+  const one = on => svgEl('svg', { viewBox: '0 0 22 56', class: on ? 'on' : '' },
+    svgEl('path', { d: 'M7.500 2h7v7c0 3 6 4.500 6 11v29a5 5 0 0 1-5 5h-9a5 5 0 0 1-5-5V20c0-6.500 6-8 6-11z' }),
+    svgEl('path', { class: 'cap', d: 'M7 5.500h8' }));
+  const bar = cells({ done, total: Math.max(total, done), label });
   bar.classList.add('gy-b-bar');
   bar.setAttribute('aria-hidden', 'true');
-  return h('div', { class: 'gy-bottles', role: 'img', 'aria-label': `喝了 ${done} 瓶${total ? `，目标 ${total} 瓶` : ''}` }, svgs, bar);
+  return h('div', { class: 'gy-bottles', role: 'img', 'aria-label': label }, h('div', { class: 'gy-b-svgs' }, Array.from({ length: n }, (_, i) => one(i < done))), bar);
 }
 // 可进公共：nights（一晚一根：实心是睡了多久，斜纹补到目标；没戴表那晚是空的）
-export const nights = (week, target) => h('ol', { class: 'gy-nights' }, week.map((d, i) => h('li', { class: d.day === today() ? 'on' : null, 'aria-label': `${md(d.day)}，${d.sleep_min == null ? '没戴手表' : `睡了 ${hm(d.sleep_min)}`}` },
-  d.sleep_min == null ? h('em', null, '没戴') : h('i', { vars: { v: Math.min(1, d.sleep_min / 540), g: target / 540 } }, h('i')), h('span', null, weekday(d.day)))));
+export const nights = (week, target) => h('ol', { class: 'gy-nights' }, week.map(d => h('li', { class: d.day === today() ? 'on' : null, 'aria-label': `${mdZh(d.day)}，${d.sleep_min == null ? '没戴手表' : `睡了 ${clock(d.sleep_min)}`}` },
+  d.sleep_min == null ? h('em', null, '没戴') : h('i', { vars: { v: Math.min(1, d.sleep_min / 540), g: target / 540 } }, h('i')), h('span', null, wdZh(d.day)))));
 // 可进公共：planLine（称过的点连成线，虚线是计划，一直画到目标那天）
 export const unweighed = b => (b.last_weight_date ? '定目标后还没称' : '还没称过'); // weights 只有定目标以后的
 export function planLine(b) {
-  const { goal: g, plan: p, weights } = b;
-  const mid = p.mid, all = days(g.start_day, g.end_day), hi = Math.max(g.start_kg, g.target_hi, mid, ...weights.map(w => w.kg)) + .6, lo = Math.min(g.start_kg, g.target_lo, mid, ...weights.map(w => w.kg)) - .4;
-  const X = d => Math.max(0, Math.min(100, days(g.start_day, d) / all * 100)), Y = v => (hi - v) / (hi - lo) * 100, s = document.createElementNS(NS, 'svg');
-  s.setAttribute('viewBox', '0 0 100 100');
-  s.setAttribute('preserveAspectRatio', 'none');
-  const y0 = Y(g.start_kg), y1 = Y(mid), tx = X(today());
-  const pts = weights.map(w => `${X(w.day)} ${Y(w.kg)}`);
-  s.innerHTML = `<rect class="band" x="0" width="100" y="${Y(g.target_hi)}" height="${Y(g.target_lo) - Y(g.target_hi)}"/><path class="plan" d="M0 ${y0}L100 ${y1}"/>${pts.length ? `<path class="real" d="M${pts.join('L')}"/>` : ''}${pts.map(p => `<path class="dot" d="M${p}h0"/>`).join('')}`;
+  const { goal: g, plan: p, weights } = b, mid = p.mid, all = dayDiff(g.start_day, g.end_day);
+  const hi = Math.max(g.start_kg, g.target_hi, mid, ...weights.map(w => w.kg)) + .6, lo = Math.min(g.start_kg, g.target_lo, mid, ...weights.map(w => w.kg)) - .4;
+  const X = d => Math.max(0, Math.min(100, dayDiff(g.start_day, d) / all * 100)), Y = v => (hi - v) / (hi - lo) * 100;
+  const y0 = Y(g.start_kg), y1 = Y(mid), tx = X(today()), pts = weights.map(w => `${X(w.day)} ${Y(w.kg)}`);
+  const s = svgEl('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none' },
+    svgEl('rect', { class: 'band', x: 0, width: 100, y: Y(g.target_hi), height: Y(g.target_lo) - Y(g.target_hi) }),
+    svgEl('path', { class: 'plan', d: `M0 ${y0}L100 ${y1}` }),
+    pts.length && svgEl('path', { class: 'real', d: `M${pts.join('L')}` }),
+    pts.map(pt => svgEl('path', { class: 'dot', d: `M${pt}h0` })));
   // 「今天」挪到虚线碰不到且不出框的一侧
   const yAt = x => y0 + (y1 - y0) * (x / 100);
   const cands = [
@@ -108,20 +96,25 @@ export function planLine(b) {
   ];
   const dist = c => {
     const a = yAt(Math.max(0, c.x0)), e = yAt(Math.min(100, c.x1));
-    const minY = Math.min(a, e), maxY = Math.max(a, e);
-    return maxY < c.y0 ? c.y0 - maxY : minY > c.y1 ? minY - c.y1 : 0;
+    const loY = Math.min(a, e), hiY = Math.max(a, e);
+    return hiY < c.y0 ? c.y0 - hiY : loY > c.y1 ? loY - c.y1 : 0;
   };
-  const best = cands.filter(c => c.ok).sort((a, c) => dist(c) - dist(a))[0] || cands[0];
-  const at = weights.at(-1);
-  return h('div', { class: 'gy-plan', role: 'img', 'aria-label': `${at ? `从 ${g.start_kg} kg 到现在 ${at.kg} kg` : `${unweighed(b)}，起点 ${g.start_kg} kg`}，目标 ${range(g.target_lo, g.target_hi)} kg` }, h('div', null, s, h('b', { vars: { x: tx + '%' } }, h('span', { class: best.cls }, '今天')), h('em', { vars: { x: '62%', y: Y(g.start_kg + (mid - g.start_kg) * .62) + '%' } }, '计划')), h('p', null, h('span', null, `${md(g.start_day)} ${g.start_kg} kg`), h('span', null, `${md(g.end_day)} `, h('b', null, `目标 ${range(g.target_lo, g.target_hi)}`))));
+  const best = cands.filter(c => c.ok).sort((a, c) => dist(c) - dist(a))[0] || cands[0], at = weights.at(-1);
+  return h('div', { class: 'gy-plan', role: 'img', 'aria-label': `${at ? `从 ${g.start_kg} kg 到现在 ${at.kg} kg` : `${unweighed(b)}，起点 ${g.start_kg} kg`}，目标 ${range(g.target_lo, g.target_hi)} kg` },
+    h('div', null, s, h('b', { vars: { x: tx + '%' } }, h('span', { class: best.cls }, '今天')), h('em', { vars: { x: '62%', y: Y(g.start_kg + (mid - g.start_kg) * .62) + '%' } }, '计划')),
+    h('p', null, h('span', null, `${mdZh(g.start_day)} ${g.start_kg} kg`), h('span', null, `${mdZh(g.end_day)} `, h('b', null, `目标 ${range(g.target_lo, g.target_hi)}`))));
 }
 // 弹层里那张：指到哪个点、或者聚焦后按左右键，下面就写那一次是哪天、多少
 export function weightChart(b, say) {
   const all = b.weights, box = planLine(b), out = h('p', { class: 'gy-read', role: 'status' });
   if (!all.length) return box;
-  const { goal: g } = b, span = days(g.start_day, g.end_day), at = w => Math.max(0, Math.min(1, days(g.start_day, w.day) / span)), dots = box.querySelectorAll('.dot'), area = box.firstChild;
+  const { goal: g } = b, span = dayDiff(g.start_day, g.end_day), at = w => Math.max(0, Math.min(1, dayDiff(g.start_day, w.day) / span)), dots = box.querySelectorAll('.dot'), area = box.firstChild;
   let i = all.length - 1;
-  const show = n => { i = Math.max(0, Math.min(all.length - 1, n)); dots.forEach((d, j) => d.classList.toggle('on', j === i)); out.textContent = `${md(all[i].day)}，${all[i].kg} kg，${say(all[i])}`; };
+  const show = n => {
+    i = Math.max(0, Math.min(all.length - 1, n));
+    dots.forEach((d, j) => d.classList.toggle('on', j === i));
+    out.textContent = `${mdZh(all[i].day)}，${all[i].kg} kg，${say(all[i])}`;
+  };
   area.addEventListener('pointermove', e => { const r = area.getBoundingClientRect(), x = (e.clientX - r.left) / r.width; show(all.reduce((m, w, j) => (Math.abs(at(w) - x) < Math.abs(at(all[m]) - x) ? j : m), 0)); });
   const root = h('div', { class: 'gy-chart', role: 'group', tabindex: 0, 'aria-label': '体重曲线，左右键看每一次', onkeydown: e => { const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (by) { e.preventDefault(); show(i + by); } } }, box, out);
   show(i);

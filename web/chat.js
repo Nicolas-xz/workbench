@@ -1,26 +1,29 @@
 // 右下角「问 Claude」：每页都在。打字或点话筒说话，交给 /api/chat；Claude 记了什么、改了什么列在回复下面。
 // 对话只存在这个标签页（sessionStorage），关掉就清空
-import { el, postJson } from './ui.js';
+import { el, fetchTo, postJson, lsGet, lsSet, svgEl } from './ui.js';
 import { createFrenchRecognizer } from './french-voice.js';
 
 const KEY = 'wb-chat';
-const MIC = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
-const BUBBLE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>';
-const DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
-const UP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+const ico = d => svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svgEl('path', { d }));
+const IC = {
+  mic: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
+  bubble: 'M4 5h16v11H9l-5 4z',
+  down: 'M6 9l6 6 6-6',
+  up: 'M12 19V5M6 11l6-6 6 6',
+};
 // 空对话时的几句示范：点一下填进输入框，看过再发（手机上打字慢）
 const EXAMPLES = ['TP1 做完了', '我晚了半小时，帮我重排今天', '把健身挪到明天'];
-let msgs = [];
-try { msgs = JSON.parse(sessionStorage.getItem(KEY)) || []; } catch { /* 隐私模式读不了就从空开始 */ }
-const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(msgs)); } catch { /* 存不了也不影响这次对话 */ } };
+const rawMsgs = lsGet(KEY, [], 'session');
+let msgs = Array.isArray(rawMsgs) ? rawMsgs : [];
+const save = () => lsSet(KEY, msgs, 'session');
 
 const fab = el('button', null, { type: 'button', className: 'chat-fab', ariaLabel: '问 Claude' });
-fab.innerHTML = BUBBLE + '<span class="rl-l">问 Claude</span>';
+fab.append(ico(IC.bubble), el('span', '问 Claude', { className: 'rl-l' }));
 const panel = el('section', null, { className: 'chat', ariaLabel: '问 Claude', hidden: true });
 const head = el('header');
 const clear = el('button', '清空', { type: 'button', className: 'btn ghost' });
 const close = el('button', null, { type: 'button', className: 'btn ghost ic', ariaLabel: '关闭' });
-close.innerHTML = DOWN;
+close.append(ico(IC.down));
 head.append(close, el('b', '问 Claude'), clear);
 const list = el('div', null, { className: 'chat-list', role: 'log', ariaLive: 'polite' });
 const form = el('form', null, { className: 'chat-in' });
@@ -31,9 +34,9 @@ input.oninput = grow;
 // 回车发送，Shift+回车换行；中文输入法选字时的回车不算
 input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask(input.value); } };
 const mic = el('button', null, { type: 'button', className: 'btn mic', ariaLabel: '语音输入' });
-mic.innerHTML = MIC;
+mic.append(ico(IC.mic));
 const send = el('button', null, { type: 'submit', className: 'btn primary send', ariaLabel: '发送' });
-send.innerHTML = UP;
+send.append(ico(IC.up));
 form.append(input, mic, send);
 panel.append(head, list, form);
 // 按钮放进左栏最下面一组（同步点旁边）；手机上不露，从底栏「更多」里打开
@@ -54,6 +57,8 @@ const ACT = {
   ].filter(Boolean).join('\n'),
   undo_replan: a => a.result.error ? '没撤销成：' + a.result.error : ['撤销了刚才的重排', a.result.calendar?.error || ''].filter(Boolean).join('\n'),
 };
+const pushErr = content => msgs.push({ role: 'assistant', error: true, content });
+
 // 只有最近一次、还没撤销过的重排下面放「撤销」（服务器也只记一步）
 function lastReplan() {
   let at = -1;
@@ -68,15 +73,14 @@ async function undo(m, btn) {
   btn.disabled = true;
   const r = await postJson('/api/replan/undo', {}).catch(() => null);
   const j = r ? await r.json().catch(() => ({})) : { error: '连不上工作台，稍后再试' };
-  if (j.error || !r?.ok) msgs.push({ role: 'assistant', error: true, content: '没撤销成：' + (j.error || j.detail || '稍后再试') });
+  if (j.error || !r?.ok) pushErr('没撤销成：' + (j.error || j.detail || '稍后再试'));
   else { m.undone = true; msgs.push({ role: 'assistant', content: '撤销好了。', actions: [{ tool: 'undo_replan', input: {}, result: j }] }); }
   save();
   draw();
 }
 function bubble(m, i, undoAt) {
   const b = el('div', null, { className: 'msg ' + m.role + (m.error ? ' err' : '') });
-  const p = el('p', m.content);
-  b.append(p);
+  b.append(el('p', m.content));
   for (const a of m.actions || []) b.append(el('small', '✓ ' + (ACT[a.tool]?.(a) ?? a.tool), { className: a.result?.error ? 'bad' : '' }));
   if (i === undoAt) {
     const btn = el('button', '撤销', { type: 'button', className: 'btn ghost undo' });
@@ -85,47 +89,51 @@ function bubble(m, i, undoAt) {
   }
   return b;
 }
+
+let sugg = [], mem = [];
+const loadList = async url => {
+  try {
+    return (await (await fetchTo(url)).json()).items || [];
+  } catch {
+    return [];
+  }
+};
+const suggRow = (body, ...btns) => {
+  const row = el('div', null, { className: 'sugg-i' }), wrap = el('span');
+  wrap.append(...btns);
+  row.append(body, wrap);
+  return row;
+};
+const suggBox = (title, rows) => {
+  const c = el('section', null, { className: 'sugg', ariaLabel: title });
+  c.append(el('b', title), ...rows);
+  return c;
+};
 // 每周日从改动记录里提的建议：点「好」写进日程规则，点「不用」以后不再提
-let sugg = [];
-async function loadSugg() {
-  try { sugg = (await (await fetch('/api/suggestions')).json()).items || []; } catch { sugg = []; }
-  draw();
-}
 function suggCard() {
-  const c = el('section', null, { className: 'sugg', ariaLabel: '这周我注意到' });
-  c.append(el('b', '这周我注意到'));
-  for (const s of sugg) {
-    const row = el('div', null, { className: 'sugg-i' });
+  return suggBox('这周我注意到', sugg.map(s => {
     const yes = el('button', '好', { type: 'button', className: 'btn primary' });
     const no = el('button', '不用', { type: 'button', className: 'btn ghost' });
     const reply = ok => async () => {
       yes.disabled = no.disabled = true;
       const r = await postJson('/api/suggestions/' + encodeURIComponent(s.id), { ok }).catch(() => null);
       if (r?.ok) sugg = sugg.filter(x => x !== s);
-      else { yes.disabled = no.disabled = false; msgs.push({ role: 'assistant', error: true, content: '没记上，稍后再试' }); }
+      else {
+        yes.disabled = no.disabled = false;
+        pushErr('没记上，稍后再试');
+      }
       draw();
     };
     yes.onclick = reply(true);
     no.onclick = reply(false);
-    const btns = el('span');
-    btns.append(yes, no);
-    row.append(el('p', s.text), btns);
-    c.append(row);
-  }
-  return c;
+    return suggRow(el('p', s.text), yes, no);
+  }));
 }
 // 记忆里新记住的（每天整理的、对话里当场记的）：点「不对」删掉并恢复它替换掉的旧说法，「知道了」全部收起
-let mem = [];
-async function loadMem() {
-  try { mem = (await (await fetch('/api/memory/changes')).json()).items || []; } catch { mem = []; }
-  draw();
-}
 function memCard() {
-  const c = el('section', null, { className: 'sugg', ariaLabel: '我记住了' });
-  c.append(el('b', '我记住了'));
-  const send = async (m, ok) => {
+  const act = async (m, ok) => {
     const r = await postJson('/api/memory/changes/' + m.id, { ok }).catch(() => null);
-    if (r?.status === 404) {  // 已经撤销掉的改动
+    if (r?.status === 404) {
       mem = mem.filter(x => x !== m);
       msgs.push({ role: 'assistant', content: '这条已经不在了' });
       return true;
@@ -133,37 +141,42 @@ function memCard() {
     if (r?.ok) mem = mem.filter(x => x !== m);
     return !!r?.ok;
   };
-  for (const m of mem) {
-    const row = el('div', null, { className: 'sugg-i' });
-    const no = el('button', '不对', { type: 'button', className: 'btn ghost' });
-    no.onclick = async () => {
-      no.disabled = true;
-      if (!await send(m, false)) { no.disabled = false; msgs.push({ role: 'assistant', error: true, content: '没删掉，稍后再试' }); }
-      draw();
-    };
-    const p = el('p', m.new);
-    if (m.old) p.append(el('small', '原来：' + m.old, { className: 'mem-old' }));
-    const btns = el('span');
-    btns.append(no);
-    row.append(p, btns);
-    c.append(row);
-  }
   const done = el('button', '知道了', { type: 'button', className: 'btn primary' });
-  done.onclick = async () => { done.disabled = true; for (const m of [...mem]) await send(m, true); draw(); };
-  const foot = el('div', null, { className: 'sugg-i' });
-  foot.append(el('span'));
-  foot.lastChild.append(done);
-  c.append(foot);
-  return c;
+  done.onclick = async () => {
+    done.disabled = true;
+    for (const m of [...mem]) await act(m, true);
+    draw();
+  };
+  return suggBox('我记住了', [
+    ...mem.map(m => {
+      const no = el('button', '不对', { type: 'button', className: 'btn ghost' });
+      no.onclick = async () => {
+        no.disabled = true;
+        if (!await act(m, false)) {
+          no.disabled = false;
+          pushErr('没删掉，稍后再试');
+        }
+        draw();
+      };
+      const p = el('p', m.new);
+      if (m.old) p.append(el('small', '原来：' + m.old, { className: 'mem-old' }));
+      return suggRow(p, no);
+    }),
+    suggRow(el('span'), done),
+  ]);
 }
 function empty() {
   const box = el('div', null, { className: 'chat-empty' });
-  box.append(el('p', '说说今天做了什么、哪里没懂，或者要挪哪件事。', { className: 'note' }));
-  for (const t of EXAMPLES) {
-    const b = el('button', t, { type: 'button', className: 'chat-ex' });
-    b.onclick = () => { input.value = b.textContent; grow(); input.focus(); };
-    box.append(b);
-  }
+  box.append(el('p', '说说今天做了什么、哪里没懂，或者要挪哪件事。', { className: 'note' }),
+    ...EXAMPLES.map(t => {
+      const b = el('button', t, { type: 'button', className: 'chat-ex' });
+      b.onclick = () => {
+        input.value = t;
+        grow();
+        input.focus();
+      };
+      return b;
+    }));
   return box;
 }
 function draw(waiting) {
@@ -177,8 +190,7 @@ function draw(waiting) {
 async function ask(text) {
   text = text.trim();
   if (!text || send.disabled) return;
-  msgs.push({ role: 'user', content: text });
-  msgs = msgs.slice(-200);
+  msgs = [...msgs, { role: 'user', content: text }].slice(-200);
   input.value = '';
   grow();
   send.disabled = true;
@@ -186,12 +198,12 @@ async function ask(text) {
   try {
     // 只把文字发回去（不带出错的那几条）；Claude 要查要改会自己调工具，可能要十几秒
     const history = msgs.filter(m => !m.error).map(m => ({ role: m.role, content: m.content })).slice(-40);
-    const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: history }), signal: AbortSignal.timeout(120000) });
+    const r = await postJson('/api/chat', { messages: history }, 'POST', 120000);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.detail || '没回上，稍后再试');
     msgs.push({ role: 'assistant', content: j.reply, actions: j.actions });
   } catch (e) {
-    msgs.push({ role: 'assistant', content: e.name === 'TimeoutError' ? '等太久了，稍后再试' : e.message, error: true });
+    pushErr(e.name === 'TimeoutError' ? '等太久了，稍后再试' : e.message);
   }
   send.disabled = false;
   save();
@@ -214,7 +226,18 @@ const toggle = on => {
   panel.hidden = !on; fab.hidden = on;
   document.documentElement.classList.toggle('chat-open', on);
   fit();
-  if (on) { draw(); if (matchMedia('(pointer:fine)').matches) input.focus(); loadMem(); loadSugg(); }
+  if (on) {
+    draw();
+    if (matchMedia('(pointer:fine)').matches) input.focus();
+    loadList('/api/memory/changes').then(xs => {
+      mem = xs;
+      draw();
+    });
+    loadList('/api/suggestions').then(xs => {
+      sugg = xs;
+      draw();
+    });
+  }
 };
 fab.onclick = () => toggle(true);
 // 手机上按钮不露，焦点回到打开它的「更多」
@@ -238,14 +261,14 @@ else {
   mic.onclick = () => {
     if (rec) return rec.stop();
     const before = input.value; // 再点一次话筒，接着框里已有的字往后写
-    // 共享识别器：浏览器每段识别自己结束后自动续上，说长了不会断、字不丢
     rec = createFrenchRecognizer({
       lang: 'zh-CN',
       onUpdate({ full }) { input.value = before + full; },
       onStatus(msg, kind, err) {
-        if (kind !== 'error') return;
-        msgs.push({ role: 'assistant', error: true, content: MIC_ERR[err] || msg });
-        draw();
+        if (kind === 'error') {
+          pushErr(MIC_ERR[err] || msg);
+          draw();
+        }
       },
       onStop() { rec = null; mic.classList.remove('on'); input.focus(); },
     });

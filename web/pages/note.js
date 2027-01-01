@@ -9,6 +9,17 @@ const short = name => {
   const ps = name.split('｜');
   return (ps.length > 1 ? ps.slice(1) : ps).join(' · ').replace(/从零复习 /, '');
 };
+const scrollToSec = node => node.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+
+async function postTrain(body, fallback) {
+  const r = await fetch('/api/note/train', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({ ok: false, why: fallback }));
+  return { ok: r.ok && j.ok, j };
+}
 
 export async function render(root, alive, q) {
   if (!document.querySelector('link[href="/note.css"]')) { // 等样式到了再画，不然目录先闪一下没排版的样子
@@ -44,23 +55,24 @@ export async function render(root, alive, q) {
     else { if (!secs.length) secs.push({ title: '这一章讲什么', kids: [] }); secs.at(-1).kids.push(b); }
   }
 
-  const box = el('div', null, { className: 'nt' });
-  const art = el('article', null, { className: 'nt-body' });
-  const toc = el('nav', null, { className: 'nt-toc', ariaLabel: '这篇的几节' });
+  const box = el('div', null, { className: 'nt' }), art = el('article', null, { className: 'nt-body' }), toc = el('nav', null, { className: 'nt-toc', ariaLabel: '这篇的几节' });
+  const addToc = (title, target, cls) => {
+    const b = el('button', title, { type: 'button', ...(cls && { className: cls }) });
+    b.onclick = () => scrollToSec(target);
+    toc.append(b);
+  };
   secs.forEach((s, i) => {
     const sec = el('section', null, { id: 'nt-s' + i });
     sec.append(...s.kids);
     art.append(sec);
-    const b = el('button', s.title, { type: 'button' });
-    b.onclick = () => sec.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-    toc.append(b);
+    addToc(s.title, sec);
   });
 
-  const head = el('header', null, { className: 'nt-head' });
+  const head = el('header', null, { className: 'nt-head' }), act = el('div', null, { className: 'nt-act' }), st = el('p', '', { className: 'nt-st', role: 'status' });
   head.append(el('h1', short(note.name)));
-  const act = el('div', null, { className: 'nt-act' }), st = el('p', '', { className: 'nt-st', role: 'status' });
   // 勾完成的按钮放两处：边栏顶上一个，文末一个（12-01 审核：读完 15 屏还得滚回顶上才能勾）
   const dones = [];
+  const show = () => dones.forEach(d => { d.textContent = x.it.done ? '已复习 · 撤销' : '复习完了，勾掉这一章'; d.classList.toggle('on', x.it.done); });
   const doneBtn = () => {
     const done = el('button', null, { type: 'button', className: 'nt-done' });
     dones.push(done);
@@ -70,15 +82,16 @@ export async function render(root, alive, q) {
       const r = await postJson('/api/review/toggle', { path: x.path, line_no: x.it.line_no, text: x.it.text, done: want }).catch(() => null);
       if (!alive()) return;
       dones.forEach(d => { d.disabled = false; });
-      if (r && r.ok) { x.it.done = want; st.textContent = want ? '已写入笔记 ✓' : '已撤销'; }
-      else st.textContent = r && r.status === 409 ? '复习清单刚被改过，刷新一下再勾' : '没保存成功，再点一次';
+      if (r?.ok) {
+        x.it.done = want;
+        st.textContent = want ? '已写入笔记 ✓' : '已撤销';
+      }
+      else st.textContent = r?.status === 409 ? '复习清单刚被改过，刷新一下再勾' : '没保存成功，再点一次';
       show();
     };
     return done;
   };
-  const show = () => dones.forEach(d => { d.textContent = x.it.done ? '已复习 · 撤销' : '复习完了，勾掉这一章'; d.classList.toggle('on', x.it.done); });
-  if (x) act.append(doneBtn());
-  else act.append(el('small', '这篇不在复习清单里'));
+  act.append(x ? doneBtn() : el('small', '这篇不在复习清单里'));
 
   // 一键渐隐遮罩：遮住「手算一遍」答案列与「考试会怎么问」法语标准答，点哪块揭晓哪块（Sweller 渐隐例题 + 闭卷提取）
   const maskBtn = el('button', '🧠 渐隐遮罩：关', { type: 'button', className: 'nt-mask-btn', ariaPressed: 'false' });
@@ -91,8 +104,7 @@ export async function render(root, alive, q) {
   };
   art.addEventListener('click', e => {
     if (!art.classList.contains('masked')) return;
-    const hit = e.target.closest('.nt-table td:not(:first-child), .nt-co.example p');
-    if (hit) hit.classList.toggle('peek');
+    e.target.closest('.nt-table td:not(:first-child), .nt-co.example p')?.classList.toggle('peek');
   });
   act.append(maskBtn, st);
 
@@ -100,9 +112,7 @@ export async function render(root, alive, q) {
   const trainSec = buildTrainer(note);
   trainSec.id = 'nt-s' + secs.length;
   art.append(trainSec);
-  const tb = el('button', '⚡ S-F-R-I-D 实训台', { type: 'button', className: 'nt-toc-train' });
-  tb.onclick = () => trainSec.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-  toc.append(tb);
+  addToc('⚡ S-F-R-I-D 实训台', trainSec, 'nt-toc-train');
 
   const rail = el('aside', null, { className: 'nt-rail' });
   rail.append(head, toc, act);
@@ -119,93 +129,72 @@ export async function render(root, alive, q) {
   toc.firstChild?.classList.add('on');
 }
 
-function buildTrainer(note) {
-  const sec = el('section', null, { className: 'nt-train' });
-  sec.append(
-    el('h3', '⚡ S-F-R-I-D 深度实训台'),
-    el('p', '看完别直接划走：选一种模式闭卷动手推演一遍，再让 AI 考官逐条批改并润色考卷法语。', { className: 'nt-tr-sub' }),
-  );
-  const modes = [
-    { id: 'faded', label: '📐 渐隐手推题', desc: '给第 1 步示范，你补全核心推导' },
-    { id: 'exam', label: '🇫🇷 考官闭卷抽查', desc: '法国大学笔试原味简答与推导' },
-    { id: 'interleave', label: '🔀 跨章混考变式', desc: '混入同课其他章，先判别方法再解' },
-  ];
-  const bar = el('div', null, { className: 'nt-tr-modes' });
-  const stage = el('div', null, { className: 'nt-tr-stage' });
-  const modeBtns = [];
+const MODES = [
+  ['faded', '📐 渐隐手推题', '给第 1 步示范，你补全核心推导'],
+  ['exam', '🇫🇷 考官闭卷抽查', '法国大学笔试原味简答与推导'],
+  ['interleave', '🔀 跨章混考变式', '混入同课其他章，先判别方法再解'],
+];
 
+function buildTrainer(note) {
+  const sec = el('section', null, { className: 'nt-train' }), bar = el('div', null, { className: 'nt-tr-modes' }), stage = el('div', null, { className: 'nt-tr-stage' });
+  const modeBtns = MODES.map(([id, label, desc]) => {
+    const b = el('button', null, { type: 'button', className: 'nt-tr-mbtn' });
+    b.dataset.mode = id;
+    b.append(el('b', label), el('small', desc));
+    b.onclick = () => runMode(id);
+    return b;
+  });
   const runMode = async mode => {
     modeBtns.forEach(b => { b.disabled = true; b.classList.toggle('on', b.dataset.mode === mode); });
     stage.replaceChildren(el('p', '考官正在根据这篇笔记出题…', { className: 'nt-tr-busy' }));
     try {
-      const r = await fetch('/api/note/train', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: note.name, action: 'generate', mode }),
-      });
-      const j = await r.json().catch(() => ({ ok: false, why: '出题失败，请重试' }));
-      if (!r.ok || !j.ok) {
-        stage.replaceChildren(el('p', j.why || j.detail || '出题失败，请稍后重试', { className: 'nt-tr-err' }));
-        return;
-      }
-      renderProblem(stage, note.name, mode, j);
+      const { ok, j } = await postTrain({ name: note.name, action: 'generate', mode }, '出题失败，请重试');
+      if (!ok) stage.replaceChildren(el('p', j.why || j.detail || '出题失败，请稍后重试', { className: 'nt-tr-err' }));
+      else renderProblem(stage, note.name, mode, j);
     } catch {
       stage.replaceChildren(el('p', '网络异常，请重试', { className: 'nt-tr-err' }));
     } finally {
       modeBtns.forEach(b => { b.disabled = false; });
     }
   };
-
-  modes.forEach(m => {
-    const b = el('button', null, { type: 'button', className: 'nt-tr-mbtn' });
-    b.dataset.mode = m.id;
-    b.append(el('b', m.label), el('small', m.desc));
-    b.onclick = () => runMode(m.id);
-    modeBtns.push(b);
-    bar.append(b);
-  });
-  sec.append(bar, stage);
+  bar.append(...modeBtns);
+  sec.append(el('h3', '⚡ S-F-R-I-D 深度实训台'), el('p', '看完别直接划走：选一种模式闭卷动手推演一遍，再让 AI 考官逐条批改并润色考卷法语。', { className: 'nt-tr-sub' }), bar, stage);
   return sec;
 }
 
 function renderProblem(stage, noteName, mode, prob) {
   const card = el('div', null, { className: 'nt-tr-card' });
+  const box = (cls, head, text, attrs) => {
+    const d = el('div', null, { className: cls });
+    d.append(el('small', head), el('p', text, attrs));
+    return d;
+  };
+  const det = (cls, sum, text) => {
+    const d = el('details', null, { className: cls });
+    d.append(el('summary', sum), el('p', text));
+    return d;
+  };
   if (prob.title) card.append(el('h4', prob.title));
   if (prob.question_fr) card.append(el('p', prob.question_fr, { className: 'nt-tr-fr', lang: 'fr' }));
-  if (prob.setup) {
-    const s = el('div', null, { className: 'nt-tr-box' });
-    s.append(el('small', '已给条件 / 第 1 步示范'), el('p', prob.setup));
-    card.append(s);
-  }
+  if (prob.setup) card.append(box('nt-tr-box', '已给条件 / 第 1 步示范', prob.setup));
   if (prob.task) card.append(el('p', '你的任务：' + prob.task, { className: 'nt-tr-task' }));
-  if (prob.hint) {
-    const h = el('details', null, { className: 'nt-tr-det' });
-    h.append(el('summary', '💡 卡住看一步提示'), el('p', prob.hint));
-    card.append(h);
-  }
+  if (prob.hint) card.append(det('nt-tr-det', '💡 卡住看一步提示', prob.hint));
 
-  const ta = el('textarea', '', {
-    className: 'nt-tr-ta', rows: 5,
-    placeholder: '写下你的完整推导步骤、判断依据，尽量附上 1–3 句可写上考卷的法语回答（Ctrl+Enter 提交）…',
-  });
+  const ta = el('textarea', '', { className: 'nt-tr-ta', rows: 5, placeholder: '写下你的完整推导步骤、判断依据，尽量附上 1–3 句可写上考卷的法语回答（Ctrl+Enter 提交）…' });
   const submitBtn = el('button', '交给 AI 考官批改', { type: 'button', className: 'nt-tr-go' });
   const fb = el('div', null, { className: 'nt-tr-fb' });
-  const refDet = el('details', null, { className: 'nt-tr-det ref' });
-  refDet.append(el('summary', '查看完整参考解答（建议先自己写一轮）'), el('p', prob.model_answer || ''));
+  const refDet = det('nt-tr-det ref', '查看完整参考解答（建议先自己写一轮）', prob.model_answer || '');
   const history = [];
 
   const doGrade = async () => {
     const answer = ta.value.trim();
-    if (!answer) { ta.focus(); return; }
+    if (!answer) return ta.focus();
     submitBtn.disabled = true;
     submitBtn.textContent = '考官批改中…';
     try {
-      const r = await fetch('/api/note/train', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: noteName, action: 'grade', mode, problem: prob, answer, history }),
-      });
-      const j = await r.json().catch(() => ({ ok: false, why: '批改失败' }));
+      const { ok, j } = await postTrain({ name: noteName, action: 'grade', mode, problem: prob, answer, history }, '批改失败');
       fb.replaceChildren();
-      if (!r.ok || !j.ok) {
+      if (!ok) {
         fb.append(el('p', j.why || j.detail || '考官连不上，已展开参考解答供自查。', { className: 'nt-tr-err' }));
         refDet.open = true;
         return;
@@ -218,11 +207,7 @@ function renderProblem(stage, noteName, mode, prob) {
       if (ul.children.length) fb.append(ul);
       if (j.critique) fb.append(el('p', j.critique, { className: 'nt-tr-crit' }));
       if (j.followup) fb.append(el('p', (j.passed ? '延伸变式：' : '考官追问：') + j.followup, { className: 'nt-tr-follow' }));
-      if (j.french_polish) {
-        const fp = el('div', null, { className: 'nt-tr-polish' });
-        fp.append(el('small', '🇫🇷 可直接写上考卷的标准法语'), el('p', j.french_polish, { lang: 'fr' }));
-        fb.append(fp);
-      }
+      if (j.french_polish) fb.append(box('nt-tr-polish', '🇫🇷 可直接写上考卷的标准法语', j.french_polish, { lang: 'fr' }));
       if (j.passed) refDet.open = true;
     } catch {
       fb.replaceChildren(el('p', '网络异常，已展开参考解答供自查。', { className: 'nt-tr-err' }));

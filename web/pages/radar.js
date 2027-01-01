@@ -4,6 +4,7 @@ import { afterSheet, closeSheet, pushSheet, registerDialog, replaceSheet, watchS
 // 主页也借讲解层用：reader(root, alive, { data, changed })，用法见 web/pages/today.js
 import { radarUnset, radarNever } from '../empty-copy.js';
 import { every, foldButton, live, onLeave } from '../app.js';
+import { fetchTo, lsGet, lsSet, svgEl } from '../ui.js';
 import {
   h, num, signed, icon, button, iconButton, tag, topBar, toggle,
   cells, sparkline, emptyState, errorState, loadingState, toast, hideTip,
@@ -26,9 +27,17 @@ const SECTIONS = {
   value: '对你有什么用',
 };
 const cls = (...a) => a.filter(Boolean).join(' ');
+const div = (c, ...kids) => h('div', { class: c }, ...kids);
+const sp = (c, ...kids) => h('span', { class: c }, ...kids);
 const noZh = o => !(typeof o?.one_liner === 'string' && o.one_liner.trim());
-const zhBadge = () => h('span', { class: 'zh-miss' }, '中文待补');
+const zhBadge = () => sp('zh-miss', '中文待补');
 const plainClick = e => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+const domainOfList = (domains, o) => domains?.find(d => d.items.includes(o));
+const hasPrevIn = (domains, o) => {
+  const d = domainOfList(domains, o);
+  return !d || d.items.filter(x => x.source === o.source).some(x => x.rank_prev != null);
+};
+const dupDesc = (desc, headline) => !!(desc && (desc === headline || desc.startsWith(headline) || headline.startsWith(desc)));
 
 // 复用真站唯一一份 web/notemd.js：抓来的字一律按纯文本，禁用 wikilink，只放行 http(s) 链接。
 // 适配讲解层排版：正文内 h1–h3 降级为 h4，保留 .nt-math / .nt-math.blk 公式样式，代码块和块公式支持键盘滚。
@@ -42,22 +51,15 @@ function adaptMdNode(node) {
   if (node.tagName === 'PRE' || node.matches?.('.nt-math.blk')) node.setAttribute('tabindex', '0');
   for (const pre of node.querySelectorAll('pre, .nt-math.blk')) pre.setAttribute('tabindex', '0');
   for (const a of node.querySelectorAll('a')) {
-    if (!safeUrl(a.getAttribute('href'))) {
-      a.replaceWith(document.createTextNode(a.textContent || ''));
-    } else {
-      a.target = '_blank';
-      a.rel = 'noreferrer';
-    }
+    if (!safeUrl(a.getAttribute('href'))) a.replaceWith(document.createTextNode(a.textContent || ''));
+    else { a.target = '_blank'; a.rel = 'noreferrer'; }
   }
   return node;
 }
-function mdBlocks(text) {
-  return renderMd(String(text || ''), { wiki: false }).map(adaptMdNode);
-}
+const mdBlocks = text => renderMd(String(text || ''), { wiki: false }).map(adaptMdNode);
 function mdInline(text) {
   const nodes = mdBlocks(text);
-  if (nodes.length === 1 && nodes[0].tagName === 'P') return [...nodes[0].childNodes];
-  return nodes;
+  return nodes.length === 1 && nodes[0].tagName === 'P' ? [...nodes[0].childNodes] : nodes;
 }
 
 // 中文标题只在词和词之间换行，不把双字词拆成两行
@@ -77,11 +79,7 @@ const phrase = t => {
 async function readJson(url, opts, fallback) {
   let res, body = null;
   const broke = e => new Error(`${fallback}：${e?.name === 'TimeoutError' ? '等太久没回话' : '网络连接失败'}`);
-  try {
-    res = await fetch(url, { cache: 'no-store', ...opts });
-  } catch (e) {
-    throw broke(e);
-  }
+  try { res = await fetchTo(url, { cache: 'no-store', ms: 30000, ...opts }); } catch (e) { throw broke(e); }
   try { body = await res.json(); } catch (e) { if (e?.name === 'TimeoutError') throw broke(e); }
   if (!res.ok) {
     const detail = typeof body?.detail === 'string' && hasZh(body.detail) ? body.detail.trim() : '';
@@ -91,11 +89,9 @@ async function readJson(url, opts, fallback) {
 }
 
 const WAIT = 15000; // 单条的读和写最多等这么久，不然讲解层会一直停在「正在读」
-
 const realApi = {
   async domains(day, fallback = '前沿没读到') {
-    const url = day ? `/api/radar/domains?day=${encodeURIComponent(day)}` : '/api/radar/domains';
-    const d = await readJson(url, {}, fallback);
+    const d = await readJson(day ? `/api/radar/domains?day=${encodeURIComponent(day)}` : '/api/radar/domains', {}, fallback);
     if (!domainsOk(d)) throw new Error(fallback);
     return d;
   },
@@ -105,24 +101,16 @@ const realApi = {
     return d;
   },
   async item(id) {
-    let x;
     try {
-      x = await readJson(itemUrl(id), { signal: AbortSignal.timeout(WAIT) }, '这条没读到');
+      const x = await readJson(itemUrl(id), { ms: WAIT }, '这条没读到');
+      if (!x?.id) throw new Error('这条没读到');
+      return x;
     } catch (e) {
       if (e.status === 404) return null;
       throw e;
     }
-    if (!x?.id) throw new Error('这条没读到');
-    return x;
   },
-  async patch(id, change) {
-    return readJson(itemStateUrl(id), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(change),
-      signal: AbortSignal.timeout(WAIT),
-    }, '没存上');
-  },
+  patch: (id, change) => readJson(itemStateUrl(id), { method: 'POST', body: change, ms: WAIT }, '没存上'),
 };
 
 // 图四边的颜色、左边沿的颜色、左边和底下空着多少：封面拿左边沿当底色，渐变只盖空着的那一段
@@ -130,20 +118,17 @@ const edges = new Map();
 function edgeOf(img) {
   if (!img.naturalWidth || !img.naturalHeight) return null;
   if (edges.has(img.src)) return edges.get(img.src);
-  const W = 640;
-  const H = Math.max(1, Math.round((W * img.naturalHeight) / img.naturalWidth));
+  const W = 640, H = Math.max(1, Math.round((W * img.naturalHeight) / img.naturalWidth));
   const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   c.canvas.width = W;
   c.canvas.height = H;
   c.drawImage(img, 0, 0, W, H);
-  const px = c.getImageData(0, 0, W, H).data;
-  const at = (x, y) => (y * W + x) * 4;
+  const px = c.getImageData(0, 0, W, H).data, at = (x, y) => (y * W + x) * 4;
   const all = [], left = [];
   for (let y = 0; y < H; y += 8) { left.push(at(0, y)); all.push(at(0, y), at(W - 1, y)); }
   for (let x = 0; x < W; x += 8) all.push(at(x, 0), at(x, H - 1));
   const mean = ps => [0, 1, 2, 3].map(k => ps.reduce((n, p) => n + px[p + k], 0) / ps.length);
-  const m = mean(all), l = mean(left);
-  const css = p => `rgb(${p.slice(0, 3).map(Math.round).join(' ')})`;
+  const m = mean(all), l = mean(left), css = p => `rgb(${p.slice(0, 3).map(Math.round).join(' ')})`;
   const busy = (n, spot) => {
     let k = 0;
     for (let i = 0; i < n; i++) {
@@ -169,9 +154,7 @@ function edgeOf(img) {
 }
 
 function dress(box) {
-  const pic = box.querySelector('img');
-  const m = pic && edges.get(pic.src);
-  const lead = box.closest('.lead');
+  const pic = box.querySelector('img'), m = pic && edges.get(pic.src), lead = box.closest('.lead');
   if (!m) return;
   for (const el of [box, lead]) el?.style.setProperty('--ar', m.ar);
   if (!m.clear) (lead || box).style.setProperty('--edge', lead ? m.left : m.color);
@@ -184,29 +167,18 @@ function dress(box) {
 
 // 一周涨势画成大图：没有封面时它就是封面
 function growth(values, today) {
-  const NS = 'http://www.w3.org/2000/svg';
-  const el = (n, a) => {
-    const e = document.createElementNS(NS, n);
-    for (const [k, v] of Object.entries(a)) e.setAttribute(k, v);
-    return e;
-  };
-  const most = Math.max(...values);
-  const hi = Math.max(1, most);
-  const lo = Math.min(0, ...values);
+  const most = Math.max(...values), hi = Math.max(1, most), lo = Math.min(0, ...values);
   const pt = values.map((v, i) => [(i / (values.length - 1)) * 100, 96 - ((v - lo) / (hi - lo)) * 88]);
   const d = pt.map(([x, y], i) => {
     if (!i) return `M${x} ${y}`;
     const [px, py] = pt[i - 1], m = (px + x) / 2;
     return `C${m} ${py} ${m} ${y} ${x} ${y}`;
   }).join('');
-  const svg = el('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
-  svg.append(
-    ...pt.slice(1, -1).map(([x, y]) => el('path', { class: 'rule', d: `M${x} ${y}V100` })),
-    el('path', { class: 'area', d: `${d}V100H0Z` }),
-    el('path', { class: 'line', d }),
-  );
-  return h('span', { class: 'plot' },
-    svg,
+  const svg = svgEl('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+    pt.slice(1, -1).map(([x, y]) => svgEl('path', { class: 'rule', d: `M${x} ${y}V100` })),
+    svgEl('path', { class: 'area', d: `${d}V100H0Z` }),
+    svgEl('path', { class: 'line', d }));
+  return sp('plot', svg,
     h('small', null, most > 0 ? `每天涨的星，最多一天 +${num(most)}` : '这几天没有涨星'),
     h('small', null, values.length === 7 ? '6 天前' : '最早'),
     h('small', null, today ? '今天' : '当天'));
@@ -217,27 +189,23 @@ const face = o => {
   const av = usableAvatar(o);
   return av ? h('img', { src: av, alt: '', onerror: e => e.target.replaceWith(letter(o)) }) : letter(o);
 };
-const from = o => h('span', { class: `from ${o.source}` }, h('i', { 'aria-hidden': 'true' }, icon(o.source)), o.source === 'x' && face(o), h('span', null, nameOf(o)));
-
+const from = o => sp(`from ${o.source}`, h('i', { 'aria-hidden': 'true' }, icon(o.source)), o.source === 'x' && face(o), h('span', null, nameOf(o)));
 // 图坏了退一格：大图封面 → 头像 → 都没有
-function withoutMedia(o) {
-  if (coverOf(o)) return { ...o, cover_url: null, cover_kind: 'none' };
-  return { ...o, cover_url: null, cover_kind: 'none', avatar_url: null };
-}
+const withoutMedia = o => (coverOf(o) ? { ...o, cover_url: null, cover_kind: 'none' } : { ...o, cover_url: null, cover_kind: 'none', avatar_url: null });
 
 const mini = o => {
   const cov = coverOf(o), av = usableAvatar(o), src = cov || av;
-  const box = h('span', { class: cls('mini', !cov && 'face', o.source) },
+  const box = sp(cls('mini', !cov && 'face', o.source),
     src ? h('img', { src, alt: '', loading: 'lazy', decoding: 'async', onerror: () => box.replaceWith(mini(withoutMedia(o))) }) : letter(o),
-    h('span', { class: `from ${o.source}` }, h('i', null, icon(o.source))));
+    sp(`from ${o.source}`, h('i', null, icon(o.source))));
   return box;
 };
 
 const heat = (o, full, today = true) => {
   const m = o.metric;
   if (m?.value == null) return null;
-  if (m.kind === 'likes') return h('span', { class: 'heat' }, h('span', null, `${num(m.value)} 赞`));
-  return h('span', { class: 'heat' },
+  if (m.kind === 'likes') return sp('heat', h('span', null, `${num(m.value)} 赞`));
+  return sp('heat',
     h('span', null, `${full ? (m.kind === 'stars_today' ? (today ? '今天 ' : '当天 ') : '本周 ') : ''}${m.estimated ? '约 ' : ''}${signed(m.value)} 星`),
     o.spark?.length > 1 && sparkline(o.spark),
     full && m.total != null && h('span', null, `共 ${num(m.total)} 星`));
@@ -251,13 +219,13 @@ const marks = o => [
 
 function art(o, today = true, fail) {
   const cov = coverOf(o), av = usableAvatar(o), src = cov || av;
-  const box = h('span', { class: cls('art', !cov && 'face') });
   if (!src) {
-    return h('span', { class: 'art none' }, o.spark?.length > 1 ? growth(o.spark, today) : [
+    return sp('art none', o.spark?.length > 1 ? growth(o.spark, today) : [
       icon(o.source),
       o.source === 'github' && h('small', null, o.spark?.length ? '涨势才记了一天，还画不成曲线' : '还没有涨势记录'),
     ]);
   }
+  const box = sp(cls('art', !cov && 'face'));
   box.append(h('img', {
     src, alt: '', decoding: 'async',
     onload: e => { edgeOf(e.target); dress(box); },
@@ -271,11 +239,14 @@ function art(o, today = true, fail) {
 
 // 手动改回没看的：这次浏览里自动标看过时跳过它们，手动再标看过就清掉
 const KEPT = 'radarKeptUnread';
-const kept = () => { try { return new Set(JSON.parse(sessionStorage.getItem(KEPT)) || []); } catch { return new Set(); } };
+const kept = () => {
+  const v = lsGet(KEPT, [], 'session');
+  return new Set(Array.isArray(v) ? v : []);
+};
 const keep = (id, on) => {
   const ids = kept();
   ids[on ? 'add' : 'delete'](id);
-  try { sessionStorage.setItem(KEPT, JSON.stringify([...ids])); } catch { /* 存不了就只管这一次打开 */ }
+  lsSet(KEPT, [...ids], 'session');
 };
 
 // 保留 app.js 在 history.state 里记的序号 i，避免被 route() 当成新记录覆盖掉 radar 字段
@@ -294,17 +265,14 @@ function backing() {
 
 // 跨同页 hashchange（如进领域 / 切日期）保留只看没看开关与后退队列；离开 #/radar 时清掉
 const pageNav = backing();
-let savedOnly = false;
-let savedWeekBack = 0;
+let savedOnly = false, savedWeekBack = 0;
 
 // ===== 讲解层：屏幕正中。前沿页和主页共用 =====
 function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true, only = () => false, today = () => true, under = () => '', turn, leave, changed }) {
   // 写什么只看三样：列表里那条、手里读到的（full：ok / gone / bad）、这会儿在不在读（asking）
   const full = new Map(), busy = new Set(), asking = new Set();
-  let dialog = null, now = null, say, shut, timer, deepBox, linkBox, deepKey, barKey, bodyKey, seen = null, saves = 0;
-  // 读的时候从列表里撤了：先留着屏幕上那份，读完再定
+  let dialog = null, now = null, say, shut, timer, deepBox, linkBox, deepKey, barKey, bodyKey, seen = null, saves = 0, was = null;
   const item = id => find(id) || full.get(id)?.item || (asking.has(id) && seen?.id === id ? seen : undefined);
-  // 没在读又没结论也算没读到，总给一个「再试一次」；none：读的时候还没说有深拆，现在说有了，那次的结论不作数
   const state = id => {
     const got = full.get(id);
     return asking.has(id) && (!got?.state || (got.none && item(id))) ? 'wait' : got?.state || 'bad';
@@ -313,7 +281,6 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
   const refocus = act => ((act && q(`[data-act="${act}"]:not(:disabled)`)) || q('.read')).focus({ preventScroll: true });
   const named = (b, act) => { b.dataset.act = act; return b; };
 
-  let was = null;
   const here = () => (dialog ? 'open' : under());
   const onClick = e => {
     if (!alive()) return document.removeEventListener('click', onClick, true);
@@ -348,7 +315,7 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
       if (key === 'is_read') keep(o.id, wasKept);
       busy.delete(lock); saves++;
       if (alive()) {
-        changed(); // 让首页/前沿页的没看条数回到真实值
+        changed();
         const reason = hasZh(e?.message) ? e.message.replace(/^没存上[：:]?/, '').trim() : '网络连接失败';
         tell(`${now && now !== o.id ? '刚才那条没存上' : '没存上'}${reason ? `：${brief(reason, 40)}` : ''}`, () => save(o, change, said));
       }
@@ -362,12 +329,8 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
   }
 
   async function load(id) {
-    try {
-      const x = await api.item(id);
-      return x ? { state: 'ok', item: x } : { state: 'gone' };
-    } catch (e) {
-      return { state: 'bad', msg: hasZh(e?.message) ? e.message : '这条没读到：网络连接失败' };
-    }
+    try { const x = await api.item(id); return x ? { state: 'ok', item: x } : { state: 'gone' }; }
+    catch (e) { return { state: 'bad', msg: hasZh(e?.message) ? e.message : '这条没读到：网络连接失败' }; }
   }
 
   // 打开、点「再试一次」、后台刷新都走这里，同一条同时只有一份在读。fresh：人等着看，上次的结论先收掉
@@ -377,7 +340,6 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     asking.add(id);
     const before = saves;
     let got, had;
-    // 发出去时列表还没说有深拆，没带正文回来时却说有了：那份是旧的，补读一次，只补一次
     for (let left = 2; left--;) {
       had = !!item(id)?.has_deep_dive;
       got = await load(id);
@@ -385,13 +347,12 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     }
     const mine = item(id), old = full.get(id);
     asking.delete(id);
-    if (got.item && mine && saves !== before) for (const k of ['is_read', 'saved_to_topic', 'queued_for_deep_dive']) got.item[k] = mine[k]; // 读的时候存过：以存的为准
+    if (got.item && mine && saves !== before) for (const k of ['is_read', 'saved_to_topic', 'queued_for_deep_dive']) got.item[k] = mine[k];
     got.none = !had && !got.item?.has_deep_dive;
-    // 没读到，但手里那份照样能看：当没发生
     if (got.state === 'ok' || !old?.item || (item(id).has_deep_dive && !old.item.deep_dive)) full.set(id, { item: old?.item, ...got });
     if (!dialog || now !== id || !alive()) return;
     redraw();
-    if (!old || old.state === 'ok') return; // 打开时已经标过看过的，后台读到了不再标
+    if (!old || old.state === 'ok') return;
     if (got.state === 'ok') read(item(id));
     else if (!old.state) changed();
   }
@@ -402,13 +363,10 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     }
   };
 
-  // 没读到：说原因，给一个「再试一次」
   const missed = what => {
     const why = (full.get(now)?.msg || '').replace(/^这条没读到[：:]?/, '').trim();
-    return [h('p', { class: 'k-note' }, `${what}没读到${why && `：${why}`}`), button({
-      label: '再试一次', icon: 'sync', small: true,
-      onClick: () => { ask(now, true); redraw(); refocus(); },
-    })];
+    return [h('p', { class: 'k-note' }, `${what}没读到${why && `：${why}`}`),
+      button({ label: '再试一次', icon: 'sync', small: true, onClick: () => { ask(now, true); redraw(); refocus(); } })];
   };
   const prose = t => (t || '').split(/\n\n+/).filter(p => p.trim()).map(p => (p.startsWith('- ')
     ? h('ul', null, p.split('\n').map(l => h('li', null, l.replace(/^- /, ''))))
@@ -439,17 +397,17 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     const note = t => h('p', { class: 'k-note' }, t);
     const extra = {
       basics: dd?.terms?.length && h('dl', { class: 'terms' }, dd.terms.map(t => h('div', null, h('dt', null, t.word), h('dd', null, mdInline(t.plain))))),
-      how: dd?.how_steps?.length && h('ol', { class: 'steps' }, dd.how_steps.map(x => h('li', null, h('b', null, mdInline(cleanStepTitle(x.title))), h('span', null, mdInline(x.text))))),
+      how: dd?.how_steps?.length && h('ol', { class: 'steps' },
+        dd.how_steps.map(x => h('li', null, h('b', null, mdInline(cleanStepTitle(x.title))), h('span', null, mdInline(x.text))))),
     };
-    const stdKeys = Object.keys(SECTIONS);
     const restSecs = dd?.sections?.filter(x => !Object.hasOwn(SECTIONS, x.key) && x.md?.trim()) || [];
     const parts = dd ? [
       dd.tldr && h('section', null, h('h3', null, '一句话'), mdBlocks(dd.tldr)),
-      ...stdKeys.map(k => {
+      ...Object.keys(SECTIONS).map(k => {
         const s = dd.sections?.find(x => x.key === k && x.md?.trim());
-        return (s || extra[k]) && h('section', null, h('h3', null, SECTIONS[k]), s && h('div', { class: 'md' }, mdBlocks(s.md)), extra[k]);
+        return (s || extra[k]) && h('section', null, h('h3', null, SECTIONS[k]), s && div('md', mdBlocks(s.md)), extra[k]);
       }),
-      ...restSecs.map(s => h('section', null, h('h3', null, s.title || s.key), h('div', { class: 'md' }, mdBlocks(s.md)))),
+      ...restSecs.map(s => h('section', null, h('h3', null, s.title || s.key), div('md', mdBlocks(s.md)))),
     ] : o.has_deep_dive
       ? { wait: () => [note('正在读深拆'), loadingState(4)], ok: () => [note('深拆还没做好')], gone: () => [note('没有这一条，可能已经清掉了')], bad: () => missed('深拆') }[state(now)]()
       : [note(o.queued_for_deep_dive ? '已经排进深拆，做好了会出现在这里' : '这条还没有深拆，想细看就排个队')];
@@ -457,7 +415,7 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     const held = deepBox.contains(document.activeElement);
     deepBox.replaceChildren(...parts.filter(Boolean));
     if (held) q('.read').focus({ preventScroll: true });
-    if (deepBox.querySelector('.nt-math')) drawMath(deepBox); // 公式库在外网：有公式才取，取不到就留原文
+    if (deepBox.querySelector('.nt-math')) drawMath(deepBox);
     linkBox.replaceChildren(...(links.length ? [h('section', { class: 'links' }, h('h3', null, '相关链接'),
       links.map(l => h('a', { class: 'k-link', href: safeUrl(l.url), target: '_blank', rel: 'noreferrer' }, h('span', null, l.label || l.url), icon('up'))))] : []));
   }
@@ -477,55 +435,54 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     const act = dialog.contains(document.activeElement) && document.activeElement.dataset.act;
     const b = (name, label, ic, kind, change, said) => {
       const e = named(button({ label, icon: ic, kind, onClick: () => save(o, change, said) }), name);
-      e.dataset.of = now; // 翻到别的条，字一样也要换：上面记着存哪条
+      e.dataset.of = now;
       return e;
     };
-    const out = url && named(button({ label: o.source === 'x' ? '看原帖' : '打开原仓库', icon: 'up', href: url }), 'out');
-    if (out) { out.target = '_blank'; out.rel = 'noreferrer'; out.setAttribute('aria-label', o.source === 'x' ? '看原帖' : '打开原仓库'); }
-    fill(q('.sheet-h'),
-      h('span', null, loc),
-      h('span', { class: 'n' }, at < 0 ? '' : `${only() ? '没看的' : ''}第 ${at + 1} 条，共 ${xs.length} 条`),
+    const outLabel = o.source === 'x' ? '看原帖' : '打开原仓库';
+    const out = url && named(button({ label: outLabel, icon: 'up', href: url }), 'out');
+    if (out) { out.target = '_blank'; out.rel = 'noreferrer'; out.setAttribute('aria-label', outLabel); }
+    fill(q('.sheet-h'), h('span', null, loc), sp('n', at < 0 ? '' : `${only() ? '没看的' : ''}第 ${at + 1} 条，共 ${xs.length} 条`),
       o.is_read ? b('read', '改回没看', 'sync', 'secondary quiet', { is_read: false }, '改回没看了') : b('read', '标成看过', 'check', 'secondary quiet', { is_read: true }, '标成看过了'),
       shut);
     fill(q('.acts'),
-      o.saved_to_topic ? b('save', '已收进选题库', 'check', 'secondary', { saved_to_topic: false }, '从选题库拿出来了') : b('save', '收进选题库', 'inbox', 'primary', { saved_to_topic: true }, '收进选题库了'),
-      !o.has_deep_dive && (o.queued_for_deep_dive ? b('queue', '已排队', 'check', 'secondary', { queued_for_deep_dive: false }, '不排队了') : b('queue', '排队深拆', 'learn', 'secondary', { queued_for_deep_dive: true }, '排进深拆了')),
+      o.saved_to_topic
+        ? b('save', '已收进选题库', 'check', 'secondary', { saved_to_topic: false }, '从选题库拿出来了')
+        : b('save', '收进选题库', 'inbox', 'primary', { saved_to_topic: true }, '收进选题库了'),
+      !o.has_deep_dive && (o.queued_for_deep_dive
+        ? b('queue', '已排队', 'check', 'secondary', { queued_for_deep_dive: false }, '不排队了')
+        : b('queue', '排队深拆', 'learn', 'secondary', { queued_for_deep_dive: true }, '排进深拆了')),
       out);
     if (act && !dialog.contains(document.activeElement)) refocus(act);
   }
 
   function body(o) {
     const meta = [o.source === 'x' && o.author_name, postedAt(o), ...extras(o)].filter(Boolean);
-    const showNew = o.is_new && hasPrev(o);
     const facts = [
       o.score != null && ['热度', String(o.score)],
       rankText(o) && ['名次', rankText(o)],
-      showNew ? ['上榜', '新来的'] : o.streak_days > 1 && ['还在涨', `第 ${o.streak_days} 天`],
+      o.is_new && hasPrev(o) ? ['上榜', '新来的'] : o.streak_days > 1 && ['还在涨', `第 ${o.streak_days} 天`],
     ].filter(Boolean);
-    const hot = heat(o, true, today());
-    const cov = coverOf(o);
-    const knownAr = o.cover_w && o.cover_h ? o.cover_w / o.cover_h : null;
+    const hot = heat(o, true, today()), cov = coverOf(o), knownAr = o.cover_w && o.cover_h ? o.cover_w / o.cover_h : null;
     const covArt = cov && art(o, today(), () => band.remove());
     if (covArt && knownAr) covArt.style.setProperty('--ar', knownAr);
-    const band = cov && h('div', { class: cls('band', knownAr && knownAr < 1.3 && 'compact') }, covArt);
-    const missingZh = noZh(o);
+    const band = cov && div(cls('band', knownAr && knownAr < 1.3 && 'compact'), covArt), missingZh = noZh(o);
     return [
       band,
-      h('div', { class: 'line1' }, from(o), missingZh && zhBadge(), meta.map(t => h('span', null, t))),
+      div('line1', from(o), missingZh && zhBadge(), meta.map(t => h('span', null, t))),
       h('h2', { class: 't' }, phrase(titleOf(o))),
       missingZh && h('p', { class: 'k-note' }, '还没有中文说明'),
-      o.pick_reason && h('div', { class: 'why' }, h('h3', null, '和我有什么关系'), h('p', null, o.pick_reason)),
-      (hot || facts.length > 0) && h('div', { class: 'meter' }, h('div', { class: 'big' }, hot), h('dl', null, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))))),
+      o.pick_reason && div('why', h('h3', null, '和我有什么关系'), h('p', null, o.pick_reason)),
+      (hot || facts.length > 0) && div('meter', div('big', hot), h('dl', null, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))))),
       deepBox,
       original(o),
       linkBox,
     ];
   }
 
-  // 正文上写着的（看过、收藏、排队、深拆另有 bar 和 deep 管）
-  const written = o => (o ? JSON.stringify([{ ...o, is_read: 0, saved_to_topic: 0, queued_for_deep_dive: 0, deep_dive: 0 }, hasPrev(o), today()]) : `${state(now)}${full.get(now)?.msg}`);
+  const written = o => (o
+    ? JSON.stringify([{ ...o, is_read: 0, saved_to_topic: 0, queued_for_deep_dive: 0, deep_dive: 0 }, hasPrev(o), today()])
+    : `${state(now)}${full.get(now)?.msg}`);
 
-  // 后台刷新后：写着的没变就不动正文，变了才整页重画，滚动和焦点留在原处
   function redraw() {
     const o = item(now);
     if (written(o) === bodyKey) { if (o) { bar(); deep(); } return; }
@@ -537,10 +494,8 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
 
   function paint() {
     const o = item(now), xs = list(), at = xs.indexOf(now);
-    deepBox = h('div', { class: 'deep' });
-    linkBox = h('div');
-    deepKey = null;
-    barKey = null;
+    deepBox = div('deep'); linkBox = h('div');
+    deepKey = barKey = null;
     bodyKey = written(o);
     seen = o;
     const lost = () => ({
@@ -552,14 +507,21 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     dialog.setAttribute('aria-label', o ? titleOf(o) : '前沿的一条');
     q('.turn-b.before').disabled = at <= 0;
     q('.turn-b.after').disabled = at < 0 || at >= xs.length - 1;
-    q('.read').replaceWith(h('div', { class: 'read', tabindex: '-1' }, h('div', { class: 'text' }, o ? body(o) : h('div', { class: 'deep' }, lost()))));
-    if (o) { bar(); deep(); dialog.querySelectorAll('.art').forEach(dress); } else { fill(q('.sheet-h'), h('span', { class: 'n' }), shut); fill(q('.acts')); }
+    q('.read').replaceWith(h('div', { class: 'read', tabindex: '-1' }, div('text', o ? body(o) : div('deep', lost()))));
+    if (o) {
+      bar();
+      deep();
+      dialog.querySelectorAll('.art').forEach(dress);
+    } else {
+      fill(q('.sheet-h'), sp('n'), shut);
+      fill(q('.acts'));
+    }
   }
 
-  function step(n) {
+  const step = n => {
     const xs = list(), at = xs.indexOf(now), to = at >= 0 && xs[at + n];
     if (to) turn(to);
-  }
+  };
 
   function show(id) {
     if (dialog && now === id) return;
@@ -568,7 +530,7 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     if (!dialog) {
       say = h('p', { class: 'say', role: 'status' });
       shut = named(iconButton({ icon: 'close', label: '关上', plain: true, onClick: () => { hideTip(); leave(); } }), 'close');
-      const flip = (label, act, n) => named(h('button', { class: `turn-b ${act}`, type: 'button', 'aria-label': label, onclick: () => step(n) }, icon('go')), act);
+      const flip = (label, name, n) => named(h('button', { class: `turn-b ${name}`, type: 'button', 'aria-label': label, onclick: () => step(n) }, icon('go')), name);
       dialog = h('dialog', {
         class: 'reader',
         onclick: e => { if (e.target === dialog) leave(); },
@@ -576,7 +538,7 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
         oncancel: e => { e.preventDefault(); leave(); },
         onkeydown: e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); },
       }, flip('上一条', 'before', -1),
-      h('article', { class: 'sheet' }, h('header', { class: 'sheet-h' }), h('div', { class: 'read' }), say, h('footer', { class: 'acts' })),
+      h('article', { class: 'sheet' }, h('header', { class: 'sheet-h' }), div('read'), say, h('footer', { class: 'acts' })),
       flip('下一条', 'after', 1));
       registerDialog(dialog);
       host.append(dialog);
@@ -592,41 +554,42 @@ function readerLayer(host, { api, alive, find, list, where, hasPrev = () => true
     }
   }
 
-  function refresh() {
-    if (!dialog || !now) return;
-    ask(now);
-    redraw();
-  }
-  function hide() { clearTimeout(timer); dialog?.remove(); dialog = null; now = null; }
-  function destroy() {
-    hide();
-    document.removeEventListener('click', onClick, true);
-    document.removeEventListener('keydown', onKey, true);
-  }
-  return { show, hide, destroy, refresh, get id() { return now; }, get saves() { return saves; } };
+  const hide = () => {
+    clearTimeout(timer);
+    dialog?.remove();
+    dialog = null;
+    now = null;
+  };
+  return {
+    show, hide,
+    refresh() { if (dialog && now) { ask(now); redraw(); } },
+    destroy() { hide(); document.removeEventListener('click', onClick, true); document.removeEventListener('keydown', onKey, true); },
+    get id() { return now; }, get saves() { return saves; },
+  };
 }
 
 // 给主页用：点开居中讲解层、翻条、标已读、后退键关掉、刷新后接着开
 export async function reader(root, alive, { data, changed = () => {}, api = realApi }) {
-  const host = h('div', { class: 'pg-radar k-app' });
-  const all = () => data?.domains?.flatMap(d => d.items) || [];
+  const host = div('pg-radar k-app'), all = () => data?.domains?.flatMap(d => d.items) || [];
   let last = null, lastId = null, lastField = '';
   const mark = (id, replace) => {
     const url = `#/?open=${encodeURIComponent(id)}`;
     if (replace) replaceSheet(url);
     else pushSheet('homeReader', url);
   };
-  const hasPrevFor = o => {
-    const d = data?.domains?.find(x => x.items.includes(o));
-    if (!d) return true;
-    const peers = d.items.filter(x => x.source === o.source);
-    return peers.some(x => x.rank_prev != null);
+  const fieldOf = b => b?.querySelector('.k-field')?.textContent;
+  const restoreFocus = () => {
+    if (last?.isConnected) return last.focus({ preventScroll: true });
+    const card = root.querySelector('.hm-radar');
+    if (!card) return;
+    const same = [...card.querySelectorAll('[data-id]')].filter(b => b.dataset.id === lastId && b.checkVisibility());
+    (same.find(b => fieldOf(b) === lastField) || same[0] || card.querySelector('.k-lead, .k-item, a[href="#/radar"]'))?.focus({ preventScroll: true });
   };
   const layer = readerLayer(host, {
     api, alive, changed,
     find: id => all().find(o => o.id === id),
-    where: o => { const d = data?.domains?.find(x => x.items.includes(o)); return d ? domainShort(d) : ''; },
-    hasPrev: hasPrevFor,
+    where: o => { const d = domainOfList(data?.domains, o); return d ? domainShort(d) : ''; },
+    hasPrev: o => hasPrevIn(data?.domains, o),
     today: () => !!data?.as_of,
     list: () => {
       const top = data?.top?.id, xs = all().sort(byScore).map(o => o.id);
@@ -639,14 +602,6 @@ export async function reader(root, alive, { data, changed = () => {}, api = real
     },
   });
   root.append(host);
-  const fieldOf = b => b?.querySelector('.k-field')?.textContent;
-  const restoreFocus = () => {
-    if (last?.isConnected) return last.focus({ preventScroll: true });
-    const card = root.querySelector('.hm-radar');
-    if (!card) return;
-    const same = [...card.querySelectorAll('[data-id]')].filter(b => b.dataset.id === lastId && b.checkVisibility());
-    (same.find(b => fieldOf(b) === lastField) || same[0] || card.querySelector('.k-lead, .k-item, a[href="#/radar"]'))?.focus({ preventScroll: true });
-  };
   const restore = () => {
     const id = new URLSearchParams(location.hash.split('?')[1]).get('open') || (history.state?.radarModal && history.state.radarOpen);
     if (id) { lastId = id; layer.show(id); }
@@ -675,8 +630,7 @@ export async function reader(root, alive, { data, changed = () => {}, api = real
 }
 
 export async function render(root, alive) {
-  const host = h('div', { class: 'pg-radar page scroll k-app' });
-  const body = h('div', { class: 'main broken' }), head = h('div', { class: 'head' });
+  const host = div('pg-radar page scroll k-app'), body = div('main broken'), head = div('head');
   host.append(head, body);
   root.replaceChildren(host);
 
@@ -686,16 +640,13 @@ export async function render(root, alive) {
     try { id = decodeURIComponent(id); } catch { /* 不是编码过的，照原样用 */ }
     return { day: at.get('day') || null, domain: at.get('d') || null, open: id || at.get('open') || null };
   };
-  const urlView = asked();
-  const stateView = history.state?.radar;
-  // URL 的 day / domain 始终以地址栏为准，open 以地址栏优先、否则沿用历史状态（刷新后接着开）
+  const urlView = asked(), stateView = history.state?.radar;
   let view = {
     day: urlView.day,
     domain: urlView.domain,
-    open: urlView.open || (stateView && stateView.day === urlView.day && stateView.domain === urlView.domain ? stateView.open : null),
+    open: urlView.open || (stateView?.day === urlView.day && stateView?.domain === urlView.domain ? stateView.open : null),
   };
-  const restoreY = history.state?.radarY ?? null;
-  const restoreDomain = history.state?.radarFromDomain ?? null;
+  const restoreY = history.state?.radarY ?? null, restoreDomain = history.state?.radarFromDomain ?? null;
   history.replaceState(keepState({ radar: view, radarY: null, radarFromDomain: null }), '');
 
   let data = null, days = null, failed = null, daysErr = null, refreshErr = null;
@@ -704,34 +655,28 @@ export async function render(root, alive) {
 
   const items = () => data?.domains.flatMap(d => d.items) || [];
   const find = id => items().find(o => o.id === id);
-  const domainOf = o => data?.domains.find(d => d.items.includes(o));
+  const domainOf = o => domainOfList(data?.domains, o);
   const shown = xs => xs.filter(o => !only || !o.is_read);
   const todayStr = () => days?.today || localWall(Date.now()).slice(0, 10);
   const calendarEnd = () => {
     const newest = days?.days[0]?.day;
     return newest && (!days.latest || newest > days.latest) ? newest : days?.latest || data?.date || todayStr();
   };
-  const isToday = () => !data?.date || data.date === todayStr();
-  const when = () => (isToday() ? '今天' : '那天');
-
+  const isToday = () => !data?.date || data.date === todayStr(), when = () => (isToday() ? '今天' : '那天');
   const same = (a, b) => ['day', 'domain', 'open'].every(k => a[k] === b[k]);
   const urlFor = v => {
     const base = radarHash({ day: v.day, d: v.domain });
     return v.open ? base.replace('#/radar', `#/radar/${encodeURIComponent(v.open)}`) : base;
   };
+  const errsList = () => [troubleBar(refreshErr, 'refresh-err'), troubleBar(daysErr, 'days-err')].filter(Boolean);
 
   const go = (level, change) => afterSheet(() => pageNav.soon(() => {
     const was = view, to = { ...view, ...change };
     if (same(to, was)) return;
-    if (level === 'domain') {
-      history.replaceState(keepState({ radar: was, radarY: Math.round(scrollY), radarFromDomain: to.domain }), '');
-    }
+    if (level === 'domain') history.replaceState(keepState({ radar: was, radarY: Math.round(scrollY), radarFromDomain: to.domain }), '');
     view = to;
-    if (level === 'open') {
-      pushSheet('radar', urlFor(view), { radar: view, pushed: 'open' });
-    } else {
-      history.pushState(keepState({ radar: view, pushed: level }), '', urlFor(view));
-    }
+    if (level === 'open') pushSheet('radar', urlFor(view), { radar: view, pushed: 'open' });
+    else history.pushState(keepState({ radar: view, pushed: level }), '', urlFor(view));
     enter(was);
   }));
 
@@ -747,10 +692,8 @@ export async function render(root, alive) {
   const leave = level => afterSheet(() => {
     const was = view, to = { ...view, [level]: null };
     if (pageNav.going || same(to, was)) return;
-    if (level === 'open') {
-      layer.hide();
-      if (closeSheet('radar')) return;
-    } else if (history.state?.pushed === level) return pageNav.back();
+    if (level === 'open') { layer.hide(); if (closeSheet('radar')) return; }
+    else if (history.state?.pushed === level) return pageNav.back();
     view = to;
     history.replaceState(keepState({ radar: view, pushed: null }), '', urlFor(view));
     enter(was);
@@ -779,8 +722,7 @@ export async function render(root, alive) {
   };
 
   const land = (id, old) => {
-    const cards = [...body.querySelectorAll('[data-id]')].filter(e => e.checkVisibility());
-    const at = old.indexOf(id);
+    const cards = [...body.querySelectorAll('[data-id]')].filter(e => e.checkVisibility()), at = old.indexOf(id);
     const far = e => { const i = old.indexOf(e.dataset.id); return i < 0 ? 1e6 : Math.abs(i - at); };
     const own = [...body.querySelectorAll('[data-id]')].find(e => e.dataset.id === id);
     bring(cards.find(e => e.dataset.id === id)
@@ -791,16 +733,10 @@ export async function render(root, alive) {
       || head.querySelector('button'));
   };
 
-  const hasPrevFor = o => {
-    const d = domainOf(o);
-    if (!d) return true;
-    return d.items.filter(x => x.source === o.source).some(x => x.rank_prev != null);
-  };
-
   const layer = readerLayer(host, {
     api: realApi, alive, find,
     where: o => { const d = domainOf(o); return d ? domainShort(d) : ''; },
-    hasPrev: hasPrevFor,
+    hasPrev: o => hasPrevIn(data?.domains, o),
     only: () => only,
     today: isToday,
     list: () => list,
@@ -820,8 +756,7 @@ export async function render(root, alive) {
     let last = null;
     if (domRes.status === 'fulfilled' && daysRes.status === 'fulfilled') {
       const d = domRes.value, ds = daysRes.value;
-      const none = !d.domains.some(x => x.items.length);
-      const prev = none && ds.days.find(x => x.total && x.day < (d.date || ds.today));
+      const prev = !d.domains.some(x => x.items.length) && ds.days.find(x => x.total && x.day < (d.date || ds.today));
       if (prev) {
         const p = await realApi.domains(prev.day).catch(() => null);
         last = { ...prev, top: p?.domains.flatMap(x => x.items).find(o => o.id === p.top?.id) };
@@ -830,55 +765,32 @@ export async function render(root, alive) {
     if (mine !== seq || !alive()) return false;
     if (domRes.status === 'fulfilled' && layer.saves !== saves) return load(quiet);
     loading = false;
-
     if (domRes.status === 'rejected') {
-      const raw = domRes.reason?.message;
-      const msg = hasZh(raw) ? raw : (quiet ? '刷新没读到：网络连接失败' : '前沿没读到：网络连接失败');
+      const raw = domRes.reason?.message, msg = hasZh(raw) ? raw : (quiet ? '刷新没读到：网络连接失败' : '前沿没读到：网络连接失败');
       if (quiet && data) {
         refreshErr = msg.startsWith('刷新没读到') ? msg : `刷新没读到：${msg}`;
         draw();
         return false;
       }
-      failed = msg;
-      data = null;
-      days = null;
-      daysErr = null;
-      refreshErr = null;
-      before = null;
+      failed = msg; data = days = daysErr = refreshErr = before = null;
       return true;
     }
-
     const first = !days;
-    failed = null;
-    refreshErr = null;
-    data = domRes.value;
-    if (daysRes.status === 'fulfilled') {
-      days = daysRes.value;
-      daysErr = null;
-    } else {
-      const raw = daysRes.reason?.message;
-      daysErr = hasZh(raw) ? raw : '日期没读到：网络连接失败';
-    }
-    before = last;
-
-    // 领域名写错时回总览并修正地址栏（保留 day）
+    failed = refreshErr = null; data = domRes.value; before = last;
+    if (daysRes.status === 'fulfilled') { days = daysRes.value; daysErr = null; }
+    else daysErr = hasZh(daysRes.reason?.message) ? daysRes.reason.message : '日期没读到：网络连接失败';
     if (view.domain && !data.domains.some(x => x.id === view.domain)) {
       view = { ...view, domain: null };
       history.replaceState(keepState({ radar: view }), '', urlFor(view));
     }
-    if (first) {
-      weekBack = weekOf();
-      savedWeekBack = weekBack;
-    }
+    if (first) savedWeekBack = weekBack = weekOf();
     return true;
   }
 
   const weekOf = () => (view.day && days ? Math.max(0, Math.floor(daysApart(calendarEnd(), view.day) / 7)) : 0);
-
   async function turnDay() {
     if (days) {
-      weekBack = weekOf();
-      savedWeekBack = weekBack;
+      savedWeekBack = weekBack = weekOf();
       const old = body.querySelector('.days'), had = old?.contains(document.activeElement);
       old?.replaceWith(daysCard());
       if (had) body.querySelector('.day[aria-current=page]')?.focus({ preventScroll: true });
@@ -886,14 +798,11 @@ export async function render(root, alive) {
     body.classList.add('busy');
     return load();
   }
-
-  // 「下次抓」那行跟着钟走：到点就撤，过了半夜「明天」改「今天」；数据没变也照改，别的不重画
   function tellNext() {
     if (!nextLine) return;
     const text = nextText(data?.next_at);
     if (!text) { nextLine.remove(); nextLine = null; } else if (nextLine.textContent !== text) nextLine.textContent = text;
   }
-
   async function refresh() {
     if (loading) return;
     if (failed) { if (await load()) { draw(); layer.refresh(); } return; }
@@ -905,27 +814,19 @@ export async function render(root, alive) {
   }
 
   function drawHead() {
-    const d = view.domain && data?.domains.find(x => x.id === view.domain);
-    const xs = shown(d ? d.items : items());
-    const today = todayStr();
-    const day = data?.as_of?.slice(0, 10);
+    const d = view.domain && data?.domains.find(x => x.id === view.domain), xs = shown(d ? d.items : items());
+    const today = todayStr(), day = data?.as_of?.slice(0, 10), old = day && daysApart(today, day);
     const clock = day && `${day === today ? '' : `${monthDay(day, today)} `}${clockOf(data.as_of)}`;
-    const old = day && daysApart(today, day);
     const count = data && `${dayText(data.date, today)}${only ? '没看' : ''} ${xs.length} 条`;
     const fold = foldButton();
     fold.dataset.key = 'fold';
-    const back = d && h('span', { class: 'flip' }, iconButton({ icon: 'go', label: '回总览', onClick: () => { hideTip(); leave('domain'); } }));
-    const seen = data && (items().length > 0 || only) && toggle({
-      label: '只看没看的', checked: only,
-      onChange: on => { only = on; savedOnly = on; draw(); },
-    });
+    const back = d && sp('flip', iconButton({ icon: 'go', label: '回总览', onClick: () => { hideTip(); leave('domain'); } }));
+    const seen = data && (items().length > 0 || only) && toggle({ label: '只看没看的', checked: only, onChange: on => { only = savedOnly = on; draw(); } });
     if (seen) seen.dataset.key = 'only';
     head.replaceChildren(topBar({
       lead: [fold, back].filter(Boolean),
       title: d ? domainShort(d) : '前沿',
-      note: data && (clock
-        ? h('span', null, h('span', { class: 'wide' }, `${count}，`), `更新于 ${clock}`)
-        : h('span', null, data.date ? count : '从没更新过')),
+      note: data && (clock ? h('span', null, sp('wide', `${count}，`), `更新于 ${clock}`) : h('span', null, data.date ? count : '从没更新过')),
       status: data?.stale && day && tag({ text: `${old > 0 ? `${old} 天没更新` : '这次没更新上'}，下面是旧的`, icon: 'alert', tone: 'accent' }),
       actions: seen,
     }));
@@ -933,65 +834,49 @@ export async function render(root, alive) {
 
   function troubleBar(msg, kind) {
     if (!msg) return null;
-    const retry = button({
-      label: '再试一次', icon: 'sync', small: true,
-      onClick: async () => { if (await load()) draw(); },
-    });
+    const retry = button({ label: '再试一次', icon: 'sync', small: true, onClick: async () => { if (await load()) draw(); } });
     retry.dataset.act = 'retry';
     return h('div', { class: `trouble ${kind}`, role: 'status' }, h('span', null, msg), retry);
   }
 
   function daysCard() {
     if (!days?.days?.length) return null;
-    const today = todayStr();
-    const chosen = view.day || data.date;
-    const visible = items();
-    const defaultDay = days.latest || (!view.day && data.date);
-    const defaultTotal = view.day ? days.default_total : visible.length;
-    const listed = new Map(days.days.map(d => [d.day, d]));
-    const end = calendarEnd();
+    const today = todayStr(), chosen = view.day || data.date, visible = items();
+    const defaultDay = days.latest || (!view.day && data.date), defaultTotal = view.day ? days.default_total : visible.length;
+    const listed = new Map(days.days.map(d => [d.day, d])), end = calendarEnd();
     const span = Math.ceil(Math.max(7, daysApart(end, days.days.at(-1).day) + 1) / 7) * 7;
     const count = day => (day === data.date && !(listed.get(day)?.total > visible.length)
       ? { day, total: visible.length, unread: visible.filter(o => !o.is_read).length }
       : listed.get(day) || { day, total: 0, unread: 0 });
-    const all = Array.from({ length: span }, (_, n) => count(dayBefore(end, n)));
-    const size = d => (only ? d.unread : d.total);
-    const top = Math.max(1, ...all.map(size));
-    const now = count(chosen);
-    const week = all.slice(weekBack * 7, weekBack * 7 + 7).reverse();
+    const all = Array.from({ length: span }, (_, n) => count(dayBefore(end, n))), size = d => (only ? d.unread : d.total);
+    const top = Math.max(1, ...all.map(size)), now = count(chosen), week = all.slice(weekBack * 7, weekBack * 7 + 7).reverse();
     const flip = (label, name, step, off) => {
       const b = iconButton({
         icon: 'go', label, plain: true,
         onClick: () => {
-          weekBack += step;
-          savedWeekBack = weekBack;
-          hideTip();
-          draw();
-          if (document.activeElement === document.body) body.querySelector('.days button:not(:disabled)')?.focus();
-        },
-      });
+        savedWeekBack = weekBack += step; hideTip(); draw();
+        if (document.activeElement === document.body) body.querySelector('.days button:not(:disabled)')?.focus();
+      } });
       b.disabled = off;
       b.dataset.key = label;
-      return h('span', { class: name }, b);
+      return sp(name, b);
     };
     return h('section', { class: 'k-card days' },
       h('header', { class: 'k-card-h' },
         h('h2', null, only ? '每天没看几条' : '每天几条'),
-        h('span', { class: 'turn' }, flip('更早', 'flip', 1, (weekBack + 1) * 7 >= span), flip('更近', 'near', -1, !weekBack))),
+        sp('turn', flip('更早', 'flip', 1, (weekBack + 1) * 7 >= span), flip('更近', 'near', -1, !weekBack))),
       h('p', { class: 'left' },
         h('b', { class: 'k-num' }, String(now.unread)),
         h('span', null, '条没看'),
-        !only && h('span', { class: 'all' }, `${dayText(chosen, today)} ${now.total} 条`)),
-      h('div', { class: 'cols' }, week.map(d => {
+        !only && sp('all', `${dayText(chosen, today)} ${now.total} 条`)),
+      div('cols', week.map(d => {
         const label = `${dayText(d.day, today)}，${!d.total ? '没有新的' : only ? `没看 ${d.unread} 条` : `${d.total} 条，没看 ${d.unread} 条`}`;
         const toDay = d.day === defaultDay && !(d.total > defaultTotal) ? null : d.day;
         return h('a', {
           class: 'day', href: radarHash({ day: toDay }), 'data-key': d.day,
           'aria-current': d.day === chosen ? 'page' : null,
           onclick: e => { if (!plainClick(e)) return; e.preventDefault(); hideTip(); go('day', { day: toDay }); },
-        },
-        h('span', { class: 'sr' }, label),
-        h('b', { 'aria-hidden': 'true' }, String(size(d))),
+        }, sp('sr', label), h('b', { 'aria-hidden': 'true' }, String(size(d))),
         h('span', { class: 'bar', 'aria-hidden': 'true', vars: { v: size(d) / top } },
           h('i', { class: 'todo', vars: { n: d.unread / top } }),
           !only && h('i', { class: 'seen', vars: { n: (d.total - d.unread) / top } })),
@@ -1004,65 +889,45 @@ export async function render(root, alive) {
   }
 
   const open = o => go('open', { open: o.id });
+  const deepFlag = o => (o.has_deep_dive || o.queued_for_deep_dive ? 'yes' : 'no');
 
   function leadCard(o) {
     const cov = coverOf(o), av = usableAvatar(o), headline = titleOf(o), desc = brief(o.desc, 90);
-    const dupDesc = desc && (desc === headline || desc.startsWith(headline) || headline.startsWith(desc));
     const quote = !cov && !av && o.source === 'x' && (hasZh(o.desc) || !o.pick_reason) && brief(o.desc, 140);
-    const why = o.pick_reason || (!dupDesc ? desc : '');
+    const why = o.pick_reason || (!dupDesc(desc, headline) ? desc : '');
     return h('button', { class: cls('lead', !cov && 'bare', o.is_read && 'seen'), type: 'button', 'data-id': o.id, onclick: () => open(o) },
-      quote ? h('span', { class: 'art quote' }, h('span', null, quote)) : art(o, isToday()),
-      h('span', { class: 'lead-t' },
-        h('span', { class: 'line1' }, h('span', { class: 'field' }, domainShort(domainOf(o))), from(o), noZh(o) && zhBadge()),
+      quote ? sp('art quote', h('span', null, quote)) : art(o, isToday()),
+      sp('lead-t', sp('line1', sp('field', domainShort(domainOf(o))), from(o), noZh(o) && zhBadge()),
         h('b', { class: 't' }, phrase(headline)),
-        why && h('span', { class: 'why' }, o.pick_reason && h('small', null, '和我有什么关系'), h('span', null, why)),
-        h('span', { class: 'pulse' }, heat(o, true, isToday()))));
+        why && sp('why', o.pick_reason && h('small', null, '和我有什么关系'), h('span', null, why)),
+        sp('pulse', heat(o, true, isToday()))));
   }
 
   function itemCard(o, full) {
     const cov = coverOf(o), said = o.source === 'x' && !cov, desc = brief(o.desc, 90), headline = titleOf(o);
-    const missingZh = noZh(o), descZh = hasZh(o.desc);
-    const dupDesc = desc && (desc === headline || desc.startsWith(headline) || headline.startsWith(desc));
+    const missingZh = noZh(o), descZh = hasZh(o.desc), dup = dupDesc(desc, headline);
     const quote = said && !missingZh && (descZh || !o.pick_reason)
       && (o.desc?.length < 140 ? o.desc : brief(o.desc?.split('\n')[0], 140));
-    const line = quote || o.pick_reason || ((o.source === 'github' || !missingZh) && !dupDesc ? desc : '');
-    const mine = !said && desc && descZh && desc !== line && !dupDesc ? desc : '';
-    const showNew = o.is_new && hasPrevFor(o);
-    return h('button', {
-      class: cls('item', said && 'said', o.is_read && 'seen'), type: 'button',
-      'data-id': o.id, 'data-deep': o.has_deep_dive || o.queued_for_deep_dive ? 'yes' : 'no',
-      onclick: () => open(o),
-    },
-    said
-      ? h('span', { class: 'who' }, face(o), h('span', null, h('b', null, o.author_name || nameOf(o)), h('small', null, nameOf(o))), h('i', { class: 'badge' }, icon('x')))
-      : art(o, isToday()),
-    h('span', { class: 'item-t' },
-      h('b', { class: 't' }, phrase(headline)),
-      missingZh && zhBadge(),
-      line && h('span', { class: 'line' }, line),
-      mine && h('span', { class: 'mine' }, mine),
-      full && h('span', { class: 'facts' }, [
-        o.score != null && `热度 ${o.score}`,
-        rankText(o),
-        showNew ? '新来的' : o.streak_days > 1 && `还在涨，第 ${o.streak_days} 天`,
-        postedAt(o),
-        ...extras(o),
-      ].filter(Boolean).map(t => h('span', null, t))),
-      full && marks(o).length > 0 && h('span', { class: 'marks' }, marks(o)),
-      h('span', { class: 'foot' }, !said && from(o), heat(o))));
+    const line = quote || o.pick_reason || ((o.source === 'github' || !missingZh) && !dup ? desc : '');
+    const mine = !said && desc && descZh && desc !== line && !dup ? desc : '';
+    return h('button', { class: cls('item', said && 'said', o.is_read && 'seen'), type: 'button', 'data-id': o.id, 'data-deep': deepFlag(o), onclick: () => open(o) },
+      said ? sp('who', face(o), h('span', null, h('b', null, o.author_name || nameOf(o)), h('small', null, nameOf(o))), h('i', { class: 'badge' }, icon('x'))) : art(o, isToday()),
+      sp('item-t', h('b', { class: 't' }, phrase(headline)), missingZh && zhBadge(),
+        line && sp('line', line), mine && sp('mine', mine),
+        full && sp('facts', [o.score != null && `热度 ${o.score}`, rankText(o),
+          o.is_new && hasPrevIn(data?.domains, o) ? '新来的' : o.streak_days > 1 && `还在涨，第 ${o.streak_days} 天`,
+          postedAt(o), ...extras(o)].filter(Boolean).map(t => h('span', null, t))),
+        full && marks(o).length > 0 && sp('marks', marks(o)),
+        sp('foot', !said && from(o), heat(o))));
   }
 
-  const rowOf = o => h('button', {
-    class: cls('row', o.is_read && 'seen'), type: 'button',
-    'data-id': o.id, 'data-deep': o.has_deep_dive || o.queued_for_deep_dive ? 'yes' : 'no',
-    onclick: () => open(o),
-  }, mini(o), h('b', { class: 't' }, phrase(titleOf(o))), noZh(o) && zhBadge(), heat(o));
+  const rowOf = o => h('button', { class: cls('row', o.is_read && 'seen'), type: 'button', 'data-id': o.id, 'data-deep': deepFlag(o), onclick: () => open(o) },
+    mini(o), h('b', { class: 't' }, phrase(titleOf(o))), noZh(o) && zhBadge(), heat(o));
 
   function domainCard(d, lead) {
     const mine = shown(d.items), [first, ...rest] = mine.filter(o => o !== lead).sort(byScore);
     if (!first) return null;
-    const short = domainShort(d);
-    const text = `${only ? '没看' : '全部'} ${mine.length} 条`;
+    const short = domainShort(d), text = `${only ? '没看' : '全部'} ${mine.length} 条`;
     return h('section', { class: 'k-card domain', 'data-domain': d.id },
       h('header', { class: 'k-card-h' },
         h('h2', null, short),
@@ -1070,29 +935,25 @@ export async function render(root, alive) {
         h('a', {
           class: 'k-link', href: radarHash({ day: view.day, d: d.id }), 'data-key': `in-${d.id}`,
           'aria-label': `${short}，看${text}`,
-          onclick: e => { if (!plainClick(e)) return; e.preventDefault(); go('domain', { domain: d.id }); },
-        }, h('span', null, text), icon('go'))),
+          onclick: e => { if (!plainClick(e)) return; e.preventDefault(); go('domain', { domain: d.id }); } }, h('span', null, text), icon('go'))),
       d.note && h('p', { class: 'note' }, d.note),
-      itemCard(first),
-      rest.length > 0 && h('div', { class: 'rows' }, rest.map(rowOf)));
+      itemCard(first), rest.length > 0 && div('rows', rest.map(rowOf)));
   }
 
+  const order = xs => { if (!view.open || list.day !== data.date) { list = xs.map(o => o.id); list.day = data.date; } };
+
   function home() {
-    const all = shown(items()), top = data.top && find(data.top.id), today = todayStr();
+    const all = shown(items()), top = data.top && find(data.top.id), today = todayStr(), errs = errsList();
     const nothing = (text, day, o, action) => {
       const cov = coverOf(o);
       return h('section', { class: cls('lead blank', !cov && 'bare') },
         cov && art(o),
-        h('div', { class: 'lead-t' },
-          h('h2', { class: 't' }, text),
-          o && h('div', { class: 'why' }, h('small', null, `${dayText(day, today)}最值得看的`), h('span', null, titleOf(o))),
-          action));
+        div('lead-t', h('h2', { class: 't' }, text), o && div('why', h('small', null, `${dayText(day, today)}最值得看的`), h('span', null, titleOf(o))), action));
     };
     const zero = ds => ds.length > 0 && h('p', { class: 'zero' }, ds.map(d => h('span', null, h('b', null, domainShort(d)), d.note || `${when()}没有够格的`)));
     const state = new Map(data.domains.map(d => [d, sourceState(d)])), everyD = f => state.size > 0 && [...state.values()].every(f);
     const trouble = data.domains.filter(d => state.get(d).failed || state.get(d).trouble);
-    const next = nextText(data.next_at), soon = nextLine = next && h('div', { class: 'why' }, next);
-    const errs = [troubleBar(refreshErr, 'refresh-err'), troubleBar(daysErr, 'days-err')].filter(Boolean);
+    const next = nextText(data.next_at), soon = nextLine = next && div('why', next);
     if (!items().length) {
       const n = before && (only ? before.unread : before.total), name = before && dayText(before.day, today);
       const headline = everyD(s => s.unset) ? radarUnset(data)
@@ -1102,19 +963,12 @@ export async function render(root, alive) {
       return [
         nothing(headline,
           before?.day, before?.top,
-          !data.date ? soon : before && button({ label: n ? `看${name}${only ? '没看的' : '的'} ${n} 条` : `看${name}`, icon: 'go', onClick: () => go('day', { day: before.day }) })),
-        daysCard(),
-        ...errs,
-        zero(trouble),
-      ];
+        !data.date ? soon : before && button({ label: n ? `看${name}${only ? '没看的' : '的'} ${n} 条` : `看${name}`, icon: 'go', onClick: () => go('day', { day: before.day }) })),
+      daysCard(), ...errs, zero(trouble)];
     }
     if (!all.length) {
-      return [
-        nothing(`${dayText(data.date, today)}的都看过了`, data.date, top, button({ label: '显示全部', onClick: () => { only = false; savedOnly = false; draw(); } })),
-        daysCard(),
-        ...errs,
-        zero(trouble),
-      ];
+      return [nothing(`${dayText(data.date, today)}的都看过了`, data.date, top, button({ label: '显示全部', onClick: () => { only = savedOnly = false; draw(); } })),
+        daysCard(), ...errs, zero(trouble)];
     }
     const lead = all.includes(top) ? top : [...all].sort(byScore)[0];
     const cards = data.domains.map(d => domainCard(d, lead));
@@ -1122,37 +976,24 @@ export async function render(root, alive) {
     return [leadCard(lead), daysCard(), ...cards, ...errs, zero(data.domains.filter((d, i) => !d.items.length || (d.note && !cards[i])))];
   }
 
-  const order = xs => { if (!view.open || list.day !== data.date) { list = xs.map(o => o.id); list.day = data.date; } };
-
   function domainView() {
-    const d = data.domains.find(x => x.id === view.domain) || data.domains[0];
-    const src = sourceState(d), mine = shown(d.items), of = s => mine.filter(o => o.source === s).sort(byScore);
-    const errs = [troubleBar(refreshErr, 'refresh-err'), troubleBar(daysErr, 'days-err')].filter(Boolean);
+    const d = data.domains.find(x => x.id === view.domain) || data.domains[0], src = sourceState(d), mine = shown(d.items);
+    const of = s => mine.filter(o => o.source === s).sort(byScore);
     const group = (source, name) => {
       const xs = of(source), read = only && d.items.some(o => o.source === source);
       return h('section', { class: `group ${source}` },
         h('header', null, h('h2', null, name), h('span', null, `${only ? '没看 ' : ''}${xs.length} 条`)),
-        xs.length ? xs.map(o => h('div', { class: 'k-card' }, itemCard(o, true)))
-          : h('div', { class: 'k-card' }, emptyState({
-            text: read ? '这里都看过了'
-              : src.why[source] ? src.why[source]
-                : src.never ? '还没抓过'
-                  : src.failed ? '这次没抓到'
-                    : `${name} ${when()}没有够格的`,
-          })));
+        xs.length ? xs.map(o => div('k-card', itemCard(o, true)))
+          : div('k-card', emptyState({ text: read ? '这里都看过了' : src.why[source] || (src.never ? '还没抓过' : src.failed ? '这次没抓到' : `${name} ${when()}没有够格的`) })));
     };
     order([...of('github'), ...of('x')]);
-    return [
-      ...errs,
+    return [...errsList(),
       h('div', { class: 'pills', role: 'group', 'aria-label': '换领域' }, data.domains.map(o => h('a', {
         class: 'pill', href: radarHash({ day: view.day, d: o.id }), 'data-key': `pill-${o.id}`, 'data-domain': o.id,
         'aria-current': o === d ? 'page' : null,
         onclick: e => { if (!plainClick(e)) return; e.preventDefault(); if (o !== d) swap({ domain: o.id }); },
       }, h('span', null, domainShort(o)), h('small', null, `${only ? '没看 ' : ''}${shown(o.items).length}`)))),
-      d.note && h('p', { class: 'note' }, d.note),
-      group('github', 'GitHub'),
-      group('x', 'X'),
-    ];
+      d.note && h('p', { class: 'note' }, d.note), group('github', 'GitHub'), group('x', 'X')];
   }
 
   function draw() {
@@ -1165,16 +1006,15 @@ export async function render(root, alive) {
       const box = errorState({
         text: failed,
         onRetry: async () => {
-          wait();
-          if (await load()) {
-            draw();
-            if (!failed) {
-              bring(body.querySelector('[data-id], button, a'));
-              if (view.open) layer.show(view.open);
-            }
+        wait();
+        if (await load()) {
+          draw();
+          if (!failed) {
+            bring(body.querySelector('[data-id], button, a'));
+            if (view.open) layer.show(view.open);
           }
-        },
-      });
+        }
+      } });
       box.querySelector('button')?.setAttribute('data-act', 'retry');
       return body.replaceChildren(h('section', { class: 'k-card' }, box));
     }
@@ -1237,7 +1077,6 @@ export async function render(root, alive) {
     view = state?.radar || asked();
     enter(was);
   });
-
   addEventListener('popstate', onPop);
   live(['radar'], refresh);
   every(tellNext, 1000);
@@ -1253,10 +1092,8 @@ export async function render(root, alive) {
     }
   });
 
-  drawHead();
-  wait();
-  const ok = await load();
-  if (!ok || !alive()) return;
+  drawHead(); wait();
+  if (!(await load()) || !alive()) return;
   draw();
   if (!view.domain && restoreY != null) {
     scrollTo(0, restoreY);

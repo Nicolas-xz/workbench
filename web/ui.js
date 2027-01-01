@@ -26,6 +26,72 @@ export const tidy = t => t.replace(/ · 番茄.*$/, '').replace(/（.*?）/g, ''
 // 一次提交一个请求号，后端同号只记一次。randomUUID 在局域网 http 下没有，用 getRandomValues
 export const newRid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
+export const DAY_ZH = '日一二三四五六';
+export const pad2 = n => String(n).padStart(2, '0');
+export const ymd = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+export const fmtHM = m => `${pad2(Math.floor(m / 60))}:${pad2(Math.round(m % 60))}`;
+export const shiftDay = (day, n) => new Date(Date.parse(day) + n * 864e5).toISOString().slice(0, 10);
+export const dayDiff = (a, b) => Math.round((Date.parse(b + 'T12:00') - Date.parse(a + 'T12:00')) / 864e5);
+export const wdZh = day => DAY_ZH[new Date(day + 'T12:00').getDay()];
+export const mondayOf = day => shiftDay(day, -(new Date(day + 'T12:00').getDay() + 6) % 7);
+export const mdZh = day => `${+day.slice(5, 7)} 月 ${+day.slice(8)} 日`;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+export function svgEl(tag, attrs, ...kids) {
+  const e = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null && v !== false) e.setAttribute(k, v);
+  e.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
+  return e;
+}
+
+function pickStore(store) {
+  if (typeof store === 'function') return store();
+  if (store === 'local') return globalThis.localStorage;
+  if (store === 'session') return globalThis.sessionStorage;
+  return store;
+}
+export function lsGet(key, fallback = null, store = 'local') {
+  try {
+    const raw = pickStore(store).getItem(key);
+    return raw == null ? fallback : JSON.parse(raw) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+export function lsSet(key, val, store = 'local') {
+  try {
+    const s = pickStore(store);
+    if (val === undefined) s.removeItem(key);
+    else s.setItem(key, JSON.stringify(val));
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function lsRawGet(key, fallback = null, store = 'local') {
+  try {
+    const raw = pickStore(store).getItem(key);
+    return raw == null ? fallback : raw;
+  } catch {
+    return fallback;
+  }
+}
+export function lsRawSet(key, val, store = 'local') {
+  try {
+    const s = pickStore(store);
+    if (val == null) s.removeItem(key);
+    else s.setItem(key, String(val));
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function lsDel(key, store = 'local') {
+  try {
+    pickStore(store).removeItem(key);
+  } catch { /* 存不了就算了 */ }
+}
+
 export const minutes = hm => { const [h, m] = hm.split(':'); return h * 60 + +m; };
 // 一行做到几点（分钟）：睡觉这种没写结束的算半小时；结束早于开始 = 过了午夜，算到 24 点
 export const endMin = r => (r[1] ? (r[1] > r[0] ? minutes(r[1]) : 1440) : minutes(r[0]) + 30);
@@ -36,7 +102,7 @@ const sync = document.getElementById('sync');
 let lastOk = null, live = null; // live：null = 还没连过，true/false = 事件流连着/断了
 const failing = new Set();
 let running = ''; // 正在跑的提交号
-const hm = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+const hm = d => fmtHM(d.getHours() * 60 + d.getMinutes());
 function paint() {
   const off = live === false, bad = failing.size > 0;
   sync.classList.toggle('bad', off || bad);
@@ -73,11 +139,20 @@ export function onLive(kinds, fn) {
   return () => removeEventListener('live', h);
 }
 
+export function fetchTo(url, { ms = 15000, body, headers, signal, ...opt } = {}) {
+  const init = { ...opt, signal: signal || AbortSignal.timeout(ms) };
+  if (body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json', ...headers };
+    init.body = typeof body === 'string' ? body : JSON.stringify(body);
+  } else if (headers) init.headers = headers;
+  return fetch(url, init);
+}
+
 export async function getJson(url, opt) {
   const path = url.split('?')[0], n = (asked.get(path) || 0) + 1;
   asked.set(path, n);
   try {
-    const r = await fetch(url, { ...opt, signal: opt?.signal || AbortSignal.timeout(30000) }); // 没回音按失败算，页面才走得到自己的重试；给 30 秒：课程笔记第一次从 U 盘读，正常也要十几秒。调用方传了 signal 就用它的
+    const r = await fetchTo(url, { ms: 30000, ...opt }); // 没回音按失败算，页面才走得到自己的重试；给 30 秒：课程笔记第一次从 U 盘读，正常也要十几秒。调用方传了 signal 就用它的
     if (!r.ok) throw new Error(url + ' ' + r.status);
     const j = await r.json();
     synced(path, true, n);
@@ -90,7 +165,7 @@ export async function getJson(url, opt) {
 
 export async function postJson(url, body, method = 'POST', ms = 15000) {
   // 15 秒没回音就放弃等待，免得页面一直锁着走不开；教练要想很久，自己给 ms
-  return fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
+  return fetchTo(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ms });
 }
 
 export const KIND = { class: '课', must: '习惯', proj: '项目', flex: '可选', life: '生活' };

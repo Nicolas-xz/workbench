@@ -1,9 +1,9 @@
 // 主页（今天）和本周计划共用：读完成记录、打勾、改日程、弹窗里的「去做」链接和健身动作单
-import { el, getJson, postJson } from './ui.js';
+import { el, getJson, postJson, ymd as _ymd, lsGet, lsSet, lsDel } from './ui.js';
 import { goLinks } from './golinks.js';
 import { norm } from './calendar.js';
 
-export const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+export const ymd = d => _ymd(d);
 export const load = (url, opt) => getJson(url, opt).catch(() => null);
 
 // 写接口：失败就抛出带原因的错，弹层里显示
@@ -18,13 +18,12 @@ export async function post(url, body) {
 // 上次的内容：存本机浏览器，一个接口一份，带时间和日期（day 用发请求那一刻的）。坏了、放不下都当没有。
 // 存的格式变了就把版本号加一：别的版本的存货一打开就清掉
 const KEPT = 'wb_last:', KEEP = KEPT + '3:';
-try { for (const k of Object.keys(localStorage)) if (k.startsWith(KEPT) && !k.startsWith(KEEP)) localStorage.removeItem(k); } catch { /* 存不了就算了 */ }
-export function drop(url) { try { localStorage.removeItem(KEEP + url); } catch { /* 存不了就算了 */ } }
-export function keep(url, data, day) {
-  try { localStorage.setItem(KEEP + url, JSON.stringify({ at: Date.now(), day, data })); } catch { drop(url); }
-}
+try { for (const k of Object.keys(localStorage)) if (k.startsWith(KEPT) && !k.startsWith(KEEP)) lsDel(k); } catch { /* 存不了就算了 */ }
+export const drop = url => lsDel(KEEP + url);
+export const keep = (url, data, day) => { if (!lsSet(KEEP + url, { at: Date.now(), day, data })) drop(url); };
 export function last(url) {
-  try { const x = JSON.parse(localStorage.getItem(KEEP + url)); return x?.day && x.data != null ? x : null; } catch { return null; }
+  const x = lsGet(KEEP + url);
+  return x?.day && x.data != null ? x : null;
 }
 
 export const doneSet = rows => new Set(rows.filter(r => r.kind === 'done').map(r => `${r.day}|${r.start}|${r.title}`));
@@ -59,7 +58,8 @@ export const WEEK = '/api/week?back=6&more=1';
 // 那里如今放着别的安排就不动，由后端看。清单不用改：旧位置都没有勾了，周计划下次读到自己会划掉
 function olds(day, row) {
   const here = k => k?.day === day.date && (k.start || '') === row[0] && norm(k.title || '') === norm(row[2]);
-  try { return JSON.parse(localStorage.getItem('wb_week_marks')).filter(o => o?.spots?.some?.(here)).flatMap(o => [o.from, ...o.spots]).filter(k => k?.day && k.title && !here(k)); } catch { return []; }
+  const list = lsGet('wb_week_marks', []);
+  return Array.isArray(list) ? list.filter(o => o?.spots?.some?.(here)).flatMap(o => [o.from, ...o.spots]).filter(k => k?.day && k.title && !here(k)) : [];
 }
 
 // after：写完之后重读（日程、完成记录）并重画。主页自己排写的先后，给 write 代替它；marking：点下去就叫一声，它回一个函数，写完再告诉它成没成

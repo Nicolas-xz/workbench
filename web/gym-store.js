@@ -1,34 +1,42 @@
-import { postJson } from './ui.js';
+import { fetchTo, postJson, ymd, lsGet, lsSet, lsDel } from './ui.js';
 import { allSets, sync, unsaved } from './gym-logic.js';
 
 // 训练记在本机的那几份，和往后端存的先后（健身页、训练页共用；从 pages/train.js 搬来，逻辑没改）
 // 记了一半的存在 localStorage，切页、刷新、关掉再开都还在；过了零点还没存上的挪到 OLD，存回它自己那天；保存成功才清
 const KEY = 'workbench-train', OLD = KEY + '-old'; // 今天的一份；前几天没存上的几份
-export const today = () => new Date().toLocaleDateString('sv');
-const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
-export const olds = () => read(OLD) || [];
-const is = (a, b) => !!a && a.day === b.day && a.kind === b.kind;
-export const load = () => { const s = read(KEY); return s?.day === today() ? s : null; };
-const shelve = (s, xs = olds().filter(o => !is(o, s))) => localStorage.setItem(OLD, JSON.stringify([...xs, s]));
-// 过了零点：KEY 里还是前几天的，没存上的先挪进 OLD 再空出来；挪不进去会抛错，KEY 就不动
-function aside(but) {
-  const k = read(KEY);
-  if (!k || k.day === today()) return;
-  if (k.kind && !(but && is(k, but)) && unsaved(k)) shelve(k);
-  localStorage.removeItem(KEY);
-}
-export const keep = s => {
-  try {
-    if (s.day !== today()) { shelve(s); aside(s); } else { aside(); localStorage.setItem(KEY, JSON.stringify(s)); }
-  } catch (e) { /* 存不了就只在这一页里记 */ }
+export const today = () => ymd();
+export const olds = () => {
+  const v = lsGet(OLD, []);
+  return Array.isArray(v) ? v : [];
 };
+const is = (a, b) => !!a && a.day === b.day && a.kind === b.kind;
+export const load = () => {
+  const s = lsGet(KEY);
+  return s?.day === today() ? s : null;
+};
+const shelve = (s, xs = olds().filter(o => !is(o, s))) => lsSet(OLD, [...xs, s]);
+// 过了零点：KEY 里还是前几天的，没存上的先挪进 OLD 再空出来；挪不进去返回 false，外层不动 KEY
+function aside(but) {
+  const k = lsGet(KEY);
+  if (!k || k.day === today()) return true;
+  if (k.kind && !(but && is(k, but)) && unsaved(k) && !shelve(k)) return false;
+  lsDel(KEY);
+  return true;
+}
+export function keep(s) {
+  if (s.day !== today()) {
+    if (shelve(s)) aside(s);
+  } else {
+    if (!aside()) return;
+    lsSet(KEY, s);
+  }
+}
 // 只在后端说存好了以后调
 export function drop(s) {
-  try {
-    if (is(read(KEY), s)) localStorage.removeItem(KEY);
-    const xs = olds().filter(o => !is(o, s));
-    if (xs.length) localStorage.setItem(OLD, JSON.stringify(xs)); else localStorage.removeItem(OLD);
-  } catch (e) { /* 没存过 */ }
+  if (is(lsGet(KEY), s)) lsDel(KEY);
+  const xs = olds().filter(o => !is(o, s));
+  if (xs.length) lsSet(OLD, xs);
+  else lsDel(OLD);
 }
 // 交给后端；成了返回 ''，没成返回要给他看的原因；heard：后端有回音就叫一声
 export async function put(url, body, heard) {
@@ -46,9 +54,13 @@ export async function put(url, body, heard) {
 }
 async function one(s, opt) {
   const why = await sync(s, {
-    get: async () => { const r = await fetch('/api/gym/day?day=' + s.day, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(r.status); return r.json(); },
+    get: async () => {
+      const r = await fetchTo('/api/gym/day?day=' + s.day);
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    },
     put,
-    save: () => { if ([read(KEY), ...olds()].some(o => is(o, s))) keep(s); }, // 等的时候换了一天、已经清掉了：不写回去
+    save: () => { if ([lsGet(KEY), ...olds()].some(o => is(o, s))) keep(s); }, // 等的时候换了一天、已经清掉了：不写回去
   }, opt);
   if (!why && s.day !== today() && !unsaved(s)) drop(s);
   return why;
@@ -88,7 +100,7 @@ export async function elsewhere() {
 const alone = fn => (navigator.locks ? navigator.locks.request(OLD, fn) : fn());
 // 前几天没存上的，一份一份存回它自己那天；返回第一份没存上的 { s, why }，都存上了返回 null
 async function olders() {
-  try { aside(); } catch (e) { /* 挪不动就留在 KEY 里 */ }
+  aside();
   let bad = null;
   for (const s of olds()) {
     const why = is(live, s) ? '' : await one(s);
@@ -106,7 +118,7 @@ export async function flush() {
       const s = load();
       if (!live && s?.kind && unsaved(s)) await one(s);
     }));
-  } catch (e) { /* 本机那份还在，下次再补 */ }
+  } catch { /* 本机那份还在，下次再补 */ }
 }
 // 健身页的列表跟着训练页选的那一天走
 export const pickedKind = () => load()?.pick || null;

@@ -100,9 +100,9 @@ function picker(root, items, value, onPick, attr) {
   set(value);
   return Object.assign(root, { set });
 }
-export function segmented({ label, options, value, onChange }) {
-  const items = options.map(o => [o.id, h('button', { type: 'button', 'aria-label': o.icon ? o.label : null }, o.icon ? icon(o.icon) : o.label)]);
-  return picker(h('div', { class: 'k-seg', role: 'group', 'aria-label': label, vars: { n: options.length } }, h('i', { class: 'k-seg-pill' }), items.map(x => x[1])), items, value, onChange, 'aria-pressed');
+export function segmented({ label, options, value, onChange, attr }) {
+  const items = options.map(o => [o.id, h('button', { type: 'button', ...(attr && { [attr]: o.id }), 'aria-label': o.icon ? o.label : null }, o.icon ? icon(o.icon) : o.label)]);
+  return picker(h('div', { class: 'k-seg', role: 'group', 'aria-label': label, vars: { n: options.length } }, h('i', { class: 'k-seg-pill', 'aria-hidden': 'true' }), items.map(x => x[1])), items, value, onChange, 'aria-pressed');
 }
 
 // ===== 导航 =====
