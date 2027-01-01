@@ -1,7 +1,6 @@
 /* 健身页 #/gym 和 #/gym/train（同一张页）。人体图 .bd 主页和知识球也在用 */
 :root{--gy-fig-min:64px}
-.bd .base{fill:var(--line-soft)}
-.bd .skin{fill:var(--line-soft)}
+.bd :is(.base, .skin) { fill: var(--line-soft); }
 .bd .m{fill:var(--line-soft);cursor:pointer;transition:fill .3s,filter .2s}
 .bd .edge{fill:none;stroke:#C9CBD3;stroke-width:1px;pointer-events:none}
 .bd :is(.edge,.zero,.next){vector-effect:non-scaling-stroke} /* 描边按屏幕像素算：手机上小人形也看得见黑线 */
@@ -10,12 +9,7 @@
 .bd .shine,.bd .base,.bd .skin{pointer-events:none}
 @media (hover:hover){.bd .m:hover{filter:brightness(.92)}}
 
-/* 本页自带页头，外壳那条不显示（和日程等页同一个做法） */
-body[data-m=gym] .top { display: none; }
 .pg-gym.k-app { display: grid; grid-template: 64px minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; }
-@media (max-width: 820px) {
-  .pg-gym.k-app button, .k-sheet:has(.pg-gym.gp-in) button { min-width: 44px; min-height: 44px; }
-}
 /* 名字用 gp- 的几个：gy- 的同名样式还在 style.css 里（旧健身页的），叫 gy- 会被它染上 */
 /* 健身页。电脑一屏：左上主卡（今天练什么 / 正在练），右上人体，下面是这周的小人和身体数据。训练时主卡占满左边整列 */
 .pg-gym .gp { min-height: 0; display: grid; gap: var(--gap); grid-template: minmax(min-content, 480fr) minmax(16.5vh, 156fr) minmax(16.5vh, 156fr) / minmax(0, 464fr) minmax(0, 220fr) minmax(0, 288fr) minmax(0, 192fr); }
@@ -29,13 +23,13 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .training .gy-hero { grid-area: 1 / 1 / 4 / 3; }
 .pg-gym .gy-log { grid-area: 2 / 3 / 4 / 5; }
 .pg-gym .gy-defs { position: absolute; width: 0; height: 0; }
-.pg-gym .gy-defs .a { fill: var(--tint); }
+.pg-gym .gy-defs .a, .pg-gym .gy-plan .band { fill: var(--tint); }
 .pg-gym .gy-defs .b { fill: color-mix(in srgb, var(--accent) 58%, transparent); }
 .pg-gym .gy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pg-gym .gy-plain { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; transition: transform .16s var(--out); }
-.pg-gym .gy-plain:active { transform: scale(.97); }
+.pg-gym .gy-plain:active, .pg-gym .gy-reel button:active { transform: scale(.97); }
 .pg-gym .gy-count { margin-left: auto; font-size: 20px; line-height: 24px; white-space: nowrap; }
-.pg-gym .gy-count small { font-size: 12px; color: var(--ink-3); }
+.pg-gym .gy-count small, .pg-gym .gy-steps small { font-size: 12px; color: var(--ink-3); }
 
 /* 主卡 */
 .pg-gym .gy-hero > .k-card-b { display: grid; column-gap: 16px; grid-template: "head pic" auto "now pic" minmax(min-content, 1fr) "acts pic" auto "reel reel" auto / minmax(0, 44fr) minmax(0, 56fr); }
@@ -43,8 +37,8 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gp-pic > img { position: absolute; inset: -6px 0 6px; width: 100%; height: calc(100% - 4px); object-fit: contain; }
 .pg-gym .gy-hero img { filter: brightness(0) invert(1); }
 .pg-gym .gp-pic > .gy-fig { position: absolute; inset: 0; width: 100%; height: 100%; }
-.pg-gym .gy-hero .gy-next .gy-fig { width: 36px; height: 36px; }
-.pg-gym .gy-reel .gy-fig { width: 52px; height: 52px; }
+.pg-gym .gy-hero .gy-next .gy-fig, .pg-gym .gy-next img { width: 36px; height: 36px; }
+.pg-gym .gy-reel :is(.gy-fig, img) { width: 52px; height: 52px; }
 .pg-gym .gy-opt .gy-fig { width: 48px; height: 56px; }
 .pg-gym .gy-hero .k-load { grid-column: 1; grid-row: 1 / 3; align-self: center; }
 .pg-gym .gy-hero .k-load p { font-size: 18px; line-height: 26px; }
@@ -53,9 +47,8 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-head > p { display: flex; align-items: center; gap: 8px; }
 .pg-gym .gy-hero .k-tag { color: var(--accent-ink); background: var(--on-accent); }
 .pg-gym .gy-head h2 { font-size: 26px; line-height: 34px; font-weight: 500; letter-spacing: .02em; }
-.pg-gym .gy-said span { display: inline-block; } /* 换行只断在逗号后 */
+.pg-gym .gy-said span, .pg-gym .gy-coach span span { display: inline-block; } /* 换行只断在逗号后 */
 .pg-gym .gy-coach { font-size: 12px; line-height: 20px; border-bottom: 1px solid color-mix(in srgb, var(--on-accent) 45%, transparent); white-space: normal; text-align: left; }
-.pg-gym .gy-coach span span { display: inline-block; } /* 一行放不下就在逗号后面换 */
 .pg-gym .gy-coach .k-icon { width: 14px; height: 14px; }
 .pg-gym .gy-now { grid-area: now; align-self: center; display: grid; gap: 2px; }
 .pg-gym .gy-now h3 { font-size: 16px; line-height: 24px; }
@@ -72,8 +65,6 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-reel { grid-area: reel; display: flex; gap: 4px; margin: 0 -8px; padding: 8px 0 0; border-top: 1px solid color-mix(in srgb, var(--on-accent) 28%, transparent); list-style: none; }
 .pg-gym .gy-reel li { flex: 1 1 0; min-width: 0; position: relative; }
 .pg-gym .gy-reel button { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 2px 6px; border-radius: var(--r-in); font-size: 11px; line-height: 14px; text-align: center; text-wrap: balance; transition: transform .16s var(--out); }
-.pg-gym .gy-reel button:active { transform: scale(.97); }
-.pg-gym .gy-reel img { width: 52px; height: 52px; }
 .pg-gym .gy-reel .warm .k-icon { width: 28px; height: 28px; margin: 12px; stroke-width: 1.500; }
 .pg-gym .gy-reel [aria-current] { background: color-mix(in srgb, var(--accent-deep) 72%, transparent); }
 .pg-gym .gy-reel .off { opacity: .55; text-decoration: line-through; }
@@ -122,7 +113,6 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gp-err:not(:empty) { justify-self: start; padding: 4px 12px; border-radius: 999px; color: var(--down); background: var(--on-accent); }
 .pg-gym .gy-next { grid-area: next; display: flex; align-items: center; gap: 8px; padding: 0 0 10px; white-space: nowrap; }
 .pg-gym .gy-next b { white-space: normal; }
-.pg-gym .gy-next img { width: 36px; height: 36px; }
 .pg-gym .gy-rest { grid-area: pic; min-height: 0; place-self: center; width: min(300px, 100%); }
 .pg-gym .gy-rest > p { display: flex; justify-content: center; gap: 8px; }
 .pg-gym .gy-rest .k-dial { max-width: 300px; margin: 0 auto; }
@@ -135,7 +125,7 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-fig :is(.base, .skin, .m) { fill: color-mix(in srgb, var(--ink) 8%, var(--surface)); }
 .pg-gym .gy-fig :is(.edge, .shine) { fill: none; stroke: none; }
 .pg-gym .gy-fig .m:not(.zero) { fill: url(#gy-hatch); }
-.pg-gym .gy-fig.done .m:not(.zero) { fill: var(--accent); }
+.pg-gym .gy-fig.done .m:not(.zero), .pg-gym .gy-bottles .on path { fill: var(--accent); }
 .pg-gym .gy-fig.stop .m:not(.zero) { fill: color-mix(in srgb, var(--ink) 8%, var(--surface)); stroke: var(--ink-2); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .pg-gym .gy-pause { fill: none; stroke: var(--ink-2); stroke-width: 52; }
 .pg-gym .gy-fig.done .m.help { fill: color-mix(in oklab, var(--accent) 34%, var(--surface)); }
@@ -149,7 +139,7 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gp-days .gy-fig { width: 100%; height: auto; }
 .pg-gym .gp-days b { text-align: center; }
 .pg-gym .gp-days .on b { font-size: 14px; color: var(--ink); }
-.pg-gym .gp-days .now span { color: var(--accent-ink); }
+.pg-gym .gp-days .now span, .pg-gym .gy-log [aria-current] > span, .pg-gym .gy-opt .k-icon { color: var(--accent-ink); }
 .pg-gym .gp-days .gy-mod { position: absolute; top: 5px; left: calc(50% + 15px); width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 
 /* 点图看明细：透明按钮盖住整块图，图上本来的按钮在它上面 */
@@ -174,7 +164,6 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-steps p { display: flex; align-items: center; gap: 6px; }
 .pg-gym .gy-steps b { font-size: 20px; line-height: 24px; }
 .pg-gym .gy-steps .gy-ends { justify-content: space-between; font-size: 11px; line-height: 14px; color: var(--ink-3); }
-.pg-gym .gy-steps small { font-size: 12px; color: var(--ink-3); }
 .pg-gym .gy-weight > .k-card-b { flex-direction: row; gap: 20px; }
 .pg-gym .gy-weight > .k-card-b > div:first-child { white-space: nowrap; align-self: center; }
 .pg-gym .gy-weight .k-num { font-size: 28px; }
@@ -185,7 +174,6 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-plan > div { flex: 1; min-height: 0; position: relative; }
 .pg-gym .gy-plan svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; }
 .pg-gym .gy-plan path { vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
-.pg-gym .gy-plan .band { fill: var(--tint); }
 .pg-gym .gy-plan .plan { stroke: var(--ink-3); stroke-width: 1.250; stroke-dasharray: 3 4; }
 .pg-gym .gy-plan .real { stroke: var(--accent); stroke-width: 2; }
 .pg-gym .gy-plan .dot { stroke: var(--accent); stroke-width: 6; }
@@ -222,7 +210,6 @@ body[data-m=gym] .top { display: none; }
   .pg-gym .gy-b-bar { display: flex; }
 }
 .pg-gym .gy-bottles path { fill: url(#gy-hatch-s); stroke: var(--accent); stroke-width: 1; }
-.pg-gym .gy-bottles .on path { fill: var(--accent); }
 .pg-gym .gy-bottles .on .cap { stroke: var(--surface); }
 .pg-gym .gy-water .k-card-b { gap: 6px; }
 .pg-gym .gy-water .gy-count { margin: 0; }
@@ -232,25 +219,23 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-water .minus path { d: path("M5 12h14"); }
 
 /* 做到哪了 */
-.pg-gym .gy-log ul { flex: 1; min-height: 0; overflow: auto; display: grid; grid-auto-rows: minmax(min-content, 64px); align-content: start; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; padding-right: 8px; }
+.pg-gym :is(.gy-log ul, .gy-fill, .gy-talk) { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.pg-gym .gy-log ul { flex: 1; min-height: 0; overflow: auto; display: grid; grid-auto-rows: minmax(min-content, 64px); align-content: start; padding-right: 8px; }
 .pg-gym .gy-log li { display: flex; border-top: 1px solid var(--line); }
-.pg-gym .gy-log li:first-child { border: 0; }
+.pg-gym .gy-log li:first-child, .pg-gym .gy-daily li:first-child, .pg-gym .gy-opts > :first-child { border: 0; }
 .pg-gym .gy-log li > * { width: 100%; min-height: 28px; display: grid; grid-template-columns: minmax(0, 1fr) 96px 104px; align-items: center; gap: 12px; text-align: left; }
 .pg-gym .gy-log b { text-align: right; white-space: nowrap; }
 .pg-gym .gy-log small { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
 .pg-gym .gy-log .off { color: var(--ink-3); }
-.pg-gym .gy-log [aria-current] > span { color: var(--accent-ink); }
 
 /* 弹层里 */
 .pg-gym.gp-in { display: grid; gap: 12px; }
 .pg-gym.gp-in :is(p, h3, ul, ol, dl, dd, figure) { margin: 0; padding: 0; list-style: none; font-weight: 400; }
 .pg-gym.gp-in h3 { font-size: 14px; font-weight: 500; }
-.pg-gym.gp-in small { font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.pg-gym.gp-in small, .pg-gym .gy-facts dt { font-size: 12px; line-height: 16px; color: var(--ink-3); }
 .pg-gym .gy-facts { display: flex; flex-wrap: wrap; gap: 8px 32px; }
-.pg-gym .gy-facts dt { font-size: 12px; line-height: 16px; color: var(--ink-3); }
 .pg-gym .gy-facts dd { font-size: 22px; line-height: 28px; font-variant-numeric: tabular-nums; }
 .pg-gym .gy-daily li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 34px; border-top: 1px solid var(--line); }
-.pg-gym .gy-daily li:first-child { border: 0; }
 .pg-gym .gy-daily small { text-align: right; }
 .pg-gym .gy-daily b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pg-gym .gy-why-list { display: grid; gap: 6px; }
@@ -258,13 +243,11 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gp-foot:has(.gy-quit) > :not(.gy-quit) { display: none; }
 .pg-gym .gy-opts { display: grid; }
 .pg-gym .gy-opt { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 0; border-top: 1px solid var(--line); text-align: left; }
-.pg-gym .gy-opts > :first-child { border: 0; }
 .pg-gym .gy-opt img { width: 48px; height: 48px; }
 .pg-gym .gy-opt > span { flex: 1; min-width: 0; display: grid; }
-.pg-gym .gy-opt .k-icon { color: var(--accent-ink); }
 .pg-gym .gy-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .pg-gym .gy-chips .gy-plain { height: 36px; padding: 0 14px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line-2); }
-.pg-gym .gy-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pg-gym .gy-line, .pg-gym .gy-memory li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .pg-gym .gy-shots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pg-gym .gy-shots img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: var(--r-in); }
 .pg-gym .gy-shots figcaption { padding-top: 4px; font-size: 12px; color: var(--ink-3); }
@@ -279,7 +262,7 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-bad:empty { display: none; }
 .k-sheet:has(.gy-fill)[open] { display: flex; flex-direction: column; overflow: hidden; }
 .k-sheet:has(.gy-fill) > .gp-in { min-height: 0; display: flex; flex-direction: column; }
-.pg-gym.gp-in .gy-fill { flex: 1; min-height: 0; overflow: auto; padding-right: 10px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; display: grid; gap: 14px; }
+.pg-gym.gp-in .gy-fill { flex: 1; min-height: 0; overflow: auto; padding-right: 10px; display: grid; gap: 14px; }
 .pg-gym .gp-foot { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .pg-gym .gy-fill li { display: flex; gap: 12px; }
 .pg-gym .gy-fill li > img { flex: none; width: 56px; height: 56px; }
@@ -294,12 +277,11 @@ body[data-m=gym] .top { display: none; }
 .pg-gym .gy-changes li { display: flex; align-items: center; gap: 12px; }
 .pg-gym .gy-changes img { width: 44px; height: 44px; }
 .pg-gym .gy-changes span { display: grid; }
-.pg-gym .gy-memory li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.pg-gym .gy-memory .gy-plain { color: var(--accent-ink); font-size: 12px; min-height: 28px; }
-.pg-gym .gy-talk { display: grid; gap: 8px; max-height: 200px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.pg-gym .gy-memory .gy-plain, .pg-gym .gy-talk .gy-plain { min-height: 28px; color: var(--accent-ink); }
+.pg-gym .gy-memory .gy-plain { font-size: 12px; }
+.pg-gym .gy-talk { display: grid; gap: 8px; max-height: 200px; overflow: auto; }
 .pg-gym .gy-talk li { max-width: 86%; padding: 8px 12px; border-radius: 14px; background: var(--well); }
 .pg-gym .gy-talk p { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; margin-top: 4px; font-size: 12px; line-height: 18px; }
-.pg-gym .gy-talk .gy-plain { min-height: 28px; color: var(--accent-ink); }
 .pg-gym .gy-talk .me { justify-self: end; background: var(--tint); }
 .pg-gym .gy-say { display: grid; gap: 8px; }
 .pg-gym .gy-say textarea { width: 100%; padding: 10px 12px; border: 0; border-radius: var(--r-in); box-shadow: inset 0 0 0 1px var(--line-2); background: none; font: inherit; font-size: 16px; color: var(--ink); resize: none; }
@@ -349,27 +331,38 @@ body[data-m=gym] .top { display: none; }
   .pg-gym .idle .gy-now .gy-big:not(.word) { font-size: 36px; line-height: 38px; }
 }
 
+/* 真站多出来的几样：读不到最新的、没记上的那一组、关卡里的输入框、教练弹层分段 */
+.pg-gym .gy-stale { font-size: 12px; color: var(--ink-2); }
+.pg-gym .gy-stale .brief { display: none; }
+.pg-gym .gy-part { display: contents; }
+.pg-gym .gy-hole { display: grid; gap: 4px; max-width: 220px; }
+.pg-gym .gy-talk .note { justify-self: center; background: none; color: var(--ink-3); font-size: 12px; }
+.pg-gym .gy-talk summary { cursor: pointer; }
+.pg-gym .gy-memory small { display: block; }
+
 /* 平板和手机：往下滑 */
 @media (max-width: 1000px) {
   .pg-gym .gp { grid-template: none / repeat(12, minmax(0, 1fr)); align-content: start; }
   .pg-gym .gp > :is(.gy-hero, .gp-body, .gy-week, .gy-act, .gy-weight, .gy-sleep, .gy-water, .gy-log) { grid-area: auto; }
   .pg-gym .gp > .gy-hero { grid-column: 1 / -1; min-height: 480px; }
-  .pg-gym .gp > .gy-week { grid-column: span 7; height: 300px; }
-  .pg-gym .gp > .gy-act { grid-column: span 5; height: 300px; }
-  .pg-gym .gp > .gp-body, .pg-gym .gp > .gy-log { grid-column: 1 / -1; }
+  .pg-gym .gp > .gy-week { grid-column: span 7; height: 300px; order: 1; }
+  .pg-gym .gp > .gy-act { grid-column: span 5; height: 300px; order: 2; }
+  .pg-gym .gp > .gp-body, .pg-gym .gp > .gy-log { grid-column: 1 / -1; order: 3; }
   .pg-gym .gy-log ul { grid-auto-rows: auto; }
   .pg-gym .gp > .gp-body { height: 420px; }
   .pg-gym .gp > .gy-weight { grid-column: 1 / -1; height: 190px; }
   .pg-gym .gp > .gy-sleep { grid-column: span 7; height: 170px; }
   .pg-gym .gp > .gy-water { grid-column: span 5; height: 170px; }
-  .pg-gym .gp > .gy-week { order: 1; } .pg-gym .gp > .gy-act { order: 2; } .pg-gym .gp > .gp-body, .pg-gym .gp > .gy-log { order: 3; } .pg-gym .gp > :is(.gy-weight, .gy-sleep, .gy-water) { order: 4; }
+  .pg-gym .gp > :is(.gy-weight, .gy-sleep, .gy-water) { order: 4; }
 }
 @media (max-width: 820px) {
+  .pg-gym.k-app button, .k-sheet:has(.pg-gym.gp-in) button { min-width: 44px; min-height: 44px; }
   /* 主按钮在屏幕下半截，提示条挪到顶上，不压着它 */
   body:has(#app > .pg-gym) .k-toast { top: calc(env(safe-area-inset-top) + 8px); bottom: auto; width: max-content; max-width: calc(100vw - 24px); white-space: normal; border-radius: 22px; }
   body:has(#app > .pg-gym) .k-toast.low { top: auto; bottom: 80px; }
   body:has(#app > .pg-gym) .k-toast .k-btn { flex: none; }
-  .pg-gym .k-top-t p, .pg-gym .k-top > .k-ib { display: none; } /* 手机靠底栏切页，收起导航的按钮用不上（主页同一个做法） */
+  .pg-gym .k-top-t p, .pg-gym .k-top > .k-ib, .pg-gym .gy-wide, .pg-gym .gy-reel span, .pg-gym .gy-stale .full { display: none; }
+  .pg-gym .gy-stale .brief { display: inline; }
   .pg-gym .gp > .gy-hero { min-height: calc(100dvh - 64px - 76px - 12px - env(safe-area-inset-top)); padding: 16px 16px 8px; }
   .pg-gym .gp > :is(.gy-week, .gy-act, .gy-sleep, .gy-water) { grid-column: 1 / -1; }
   .pg-gym .gp > .gy-week { height: 236px; }
@@ -378,7 +371,6 @@ body[data-m=gym] .top { display: none; }
   .pg-gym .gy-act .k-dial { max-width: 210px; }
   .pg-gym .gy-hero > .k-card-b { grid-template: "head" auto "pic" minmax(150px, 1fr) "now" auto "acts" auto "reel" auto / minmax(0, 1fr); }
   .pg-gym .lift > .k-card-b { grid-template: "head" auto "pic" minmax(110px, 1fr) "now" auto "acts" auto "next" auto "reel" auto / minmax(0, 1fr); }
-  .pg-gym .gy-wide { display: none; }
   .pg-gym .lift .gp-pic { margin-top: 0; }
   .pg-gym .gy-rest .k-dial { max-width: clamp(132px, 47.5dvh - 177px, 224px); } /* 矮屏收一圈，「做完这组」才不被底栏盖住 */
   .pg-gym .gy-rest .k-dial .k-num { font-size: min(44px, 5.2dvh); line-height: 1.1; }
@@ -392,21 +384,11 @@ body[data-m=gym] .top { display: none; }
   .pg-gym .gy-reel.back { mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); }
   .pg-gym .gy-reel.more.back { mask-image: linear-gradient(to right, transparent, #000 44px calc(100% - 44px), transparent); }
   .pg-gym .gy-reel button { min-height: 48px; }
-  .pg-gym .gy-reel img, .pg-gym .gy-reel .gy-fig { width: 40px; height: 40px; }
+  .pg-gym .gy-reel :is(img, .gy-fig) { width: 40px; height: 40px; }
   .pg-gym .gy-reel .warm .k-icon { width: 24px; height: 24px; margin: 8px; }
-  .pg-gym .gy-reel span { display: none; }
   .pg-gym .gy-reel .tied::before { left: -6px; top: 24px; width: 12px; }
   .pg-gym .gp-pic > img { inset: 4px 0 0; }
-  .pg-gym .gy-ghost, .pg-gym .gy-opt, .pg-gym .gy-chips .gy-plain, .pg-gym .gy-memory .gy-plain, .pg-gym .gy-talk .gy-plain, .pg-gym .gy-log button, .pg-gym .gy-coach, .pg-gym .gp-body .k-link { min-height: 44px; }
+  .pg-gym .gy-ghost, .pg-gym .gy-opt, .pg-gym .gy-chips .gy-plain, .pg-gym .gy-memory .gy-plain,
+  .pg-gym .gy-talk .gy-plain, .pg-gym .gy-log button, .pg-gym .gy-coach, .pg-gym .gp-body .k-link { min-height: 44px; }
   .pg-gym .gy-sets input { height: 44px; font-size: 16px; }
 }
-
-/* 真站多出来的几样：读不到最新的、没记上的那一组、关卡里的输入框、教练弹层分段 */
-.pg-gym .gy-stale { font-size: 12px; color: var(--ink-2); }
-.pg-gym .gy-stale .brief { display: none; }
-@media (max-width: 820px) { .pg-gym .gy-stale .full { display: none; } .pg-gym .gy-stale .brief { display: inline; } }
-.pg-gym .gy-part { display: contents; }
-.pg-gym .gy-hole { display: grid; gap: 4px; max-width: 220px; }
-.pg-gym .gy-talk .note { justify-self: center; background: none; color: var(--ink-3); font-size: 12px; }
-.pg-gym .gy-talk summary { cursor: pointer; }
-.pg-gym .gy-memory small { display: block; }
