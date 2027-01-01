@@ -139,6 +139,7 @@ Adjust dates as needed. Check your drive and paths before replacing missing file
 | `radar_active_domains` | Optional list of active domain ids in display order (defaults to the 7 built-in domains when `null` or empty; may include `trending`). |
 | `radar_x_accounts_file` | Path to a separate JSON file mapping the 8 fixed Chinese domain labels to X handles. |
 | `radar_fetch_at` | Local scheduled fetch time (`"HH:MM"`) used only for display on the Radar page. |
+| `usage_sources` | Optional local paths for read-only quota/token usage stats (`orca_readings_file`, fast-path pre-aggregated `orca_claude_usage_file` / `orca_codex_usage_file`, fallback raw JSONL dirs `claude_projects_dir` / `codex_sessions_dir`); disabled when `null` or empty. |
 
 Common Radar CLI commands (never called inside Web request handlers):
 

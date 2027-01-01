@@ -42,6 +42,7 @@ class Config:
     radar_x_accounts_file: str | None = None  # 各领域 X 账号文件的路径（账号只存那一份，不写进这里）
     radar_fetch_at: str | None = None  # 每天定时抓取的本地钟点（24 小时制 "HH:MM"，如 "08:30"），只用来显示下次几点抓
     manage_schedule: bool = False  # 仅显式 true 允许新建日程中的日期
+    usage_sources: dict | None = None  # 可选：本机 AI 额度与 Token 日志来源（仅本机 data/config.json 填，公开版默认关闭）
 
 
 def learning_dir(cfg) -> Path | None:

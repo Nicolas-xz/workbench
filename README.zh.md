@@ -69,6 +69,7 @@
 | radar_domains、radar_active_domains、radar_x_accounts_file、radar_fetch_at | 领域来源与自定义名、聚焦领域列表、账号文件、仅供显示的定时抓取时间（不会创建任务） |
 | radar_x_source、radar_rsshub_dir、radar_x_handles、radar_x_filter_handles | X 来源、RSSHub 目录、关注和过滤名单 |
 | radar_x_max_per_handle、radar_x_max_reads_per_run | 每个账号、每次运行的读取上限 |
+| usage_sources | 可选，本机额度与 Token 统计来源（`orca_readings_file`，优先预聚合快路径 `orca_claude_usage_file`、`orca_codex_usage_file`，原始日志回退目录 `claude_projects_dir`、`codex_sessions_dir`），默认 `null` 关闭 |
 
 ### 三种文件的最小样例
 

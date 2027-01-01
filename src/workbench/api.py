@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 import threading
 
-from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, kept, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, schedule, testmode, vault_log, version
+from workbench import backup, chat, events, extras, french, french_daily, freereps, health, i18n_content, judgment, kept, layout, log, map_sync, mcp_server, memory, notes, practice, progress, radar, radar_media, remind, schedule, testmode, usage, vault_log, version
 from workbench.config import load_config
 from workbench.gym import body, coach, plan, store
 from workbench.gym.rules import MUSCLES, REGIONS, load_exercises
@@ -127,6 +127,12 @@ async def api_events():
 async def api_health():
     """自启脚本和看门狗用：真去查一下库、日程和配置。卡死时这里根本回不来，脚本等 5 秒就重启。"""
     return await health.report()
+
+
+@app.get("/api/usage/local")
+def api_usage_local(days: int = usage.DEFAULT_DAYS):
+    """只读本机 AI 配额与按日 Token 用量汇总；未配置 usage_sources 时返回 {"enabled": false}。"""
+    return usage.summary(load_config(), days=days)
 
 
 @app.get("/api/version")

@@ -27,6 +27,7 @@
   "radar_x_max_reads_per_run": 100,
   "radar_x_accounts_file": "C:/path/to/x-accounts.json",
   "manage_schedule": false,
+  "usage_sources": null,
   "radar_fetch_at": null,
   "radar_active_domains": null,
   "radar_domains": {

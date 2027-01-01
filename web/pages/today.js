@@ -8,6 +8,7 @@ import { every, foldButton, live, onLeave } from '../app.js';
 import { ymd, load, post, keep, last, drop, doneSet, kit } from '../plan.js';
 import { BAD, PARTS, bare, slim, valid } from '../home-data.js';
 import { coverLayout, domainShort, findTop, itemCopy, usableAvatar } from '../radar.js';
+import { mountUsageCard } from '../usage-card.js';
 import * as k from '../kit.js';
 
 // 主页（12-25 用户定的第 4 版样页）：只把真数据交给 kit.js 的零件，自己不画东西；谁放哪、多大在 home.css。
@@ -129,7 +130,8 @@ export async function render(root, alive) {
     top.querySelector('h1').textContent = `${d.getMonth() + 1} 月 ${d.getDate()} 日 星期${'日一二三四五六'[d.getDay()]}`;
     if (!was) return;
     feeds.forEach(t => t.turnDay(was, dateKey));
-    setTimeout(() => { if (alive()) feeds.forEach(t => t.run()); }, 5000); // 手机的钟比电脑快几秒时，刚才那次拿到的还是昨天的
+    usage?.refresh();
+    setTimeout(() => { if (alive()) { feeds.forEach(t => t.run()); usage?.refresh(); } }, 5000); // 手机的钟比电脑快几秒时，刚才那次拿到的还是昨天的
   }
 
   // ===== 现在这件事、今天安排：同一份数据，两张卡 =====
@@ -271,7 +273,7 @@ export async function render(root, alive) {
     drawPlan();
     gymP.again?.(); // 几点练要从这一周里查
   });
-  dayP.blank = () => { blind = false; today = week = band = tick1 = null; done = new Set(); nowP.put(k.loadingState()); nowP.box.classList.add('sk'); document.querySelector('.k-sheet')?.close(); allBox = null; };
+  dayP.blank = () => { blind = false; today = week = band = tick1 = null; done = new Set(); nowP.put(k.loadingState()); nowP.box.classList.add('sk'); document.querySelector('.k-sheet:not(.hm-usg-sheet)')?.close(); allBox = null; };
 
   // ===== 活动 =====
   const actP = frame('hm-act', 'active', '活动', { action: go('健身', '#/gym') });
@@ -480,8 +482,11 @@ export async function render(root, alive) {
   const qGet = url => fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(WAIT) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
 
   // ===== 拼起来：DOM 顺序就是读的顺序 =====
+  let usage = null;
   grid.append(nowP.box, dayP.box, actP.box, gymP.box, loadP.box, study, radarP.box);
   drawClock();
+  usage = mountUsageCard({ grid, alive, every, onLeave });
+  usage.first.catch(err => console.error(err));
   const dayUrl = u => { const d = new Date(), mon = plus(d, -weekday(d)); return u === '/api/log' ? `${u}?start=${ymd(mon)}&end=${ymd(plus(mon, 6))}` : u === '/api/week' ? `${u}?back=${weekday(d)}` : u; };
   const firsts = [
     feed(dayP, ['schedule', 'log'], ['/api/today', '/api/log', '/api/week'], drawDay, (u, opt) => load(dayUrl(u), opt)),
