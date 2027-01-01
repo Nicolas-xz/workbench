@@ -14,7 +14,7 @@ import {
   probeWorkbench,
   sleep,
 } from "./browser_helper.mjs";
-import { titleOf } from "../web/radar.js";
+import { domainShort, titleOf } from "../web/radar.js";
 
 const ALLOWED_FONT_ORIGINS = getAllowedFontOrigins();
 const args = process.argv.slice(2);
@@ -348,7 +348,8 @@ async function runHomeChecks(cdp) {
         const unseen = listed.filter(x => !x.it.is_read).length;
         if (card.count !== `今天 ${listed.length} 条，没看 ${unseen} 条`) errs.push(`标题旁该写今天 ${listed.length} 条，没看 ${unseen} 条，实际「${card.count}」`);
         if (card.title !== radarTitle(want)) errs.push(`头条「${card.title}」，期望「${radarTitle(want)}」`);
-        if (card.dom !== RADAR_SHORT[dom.id]) errs.push(`头条的领域期望「${RADAR_SHORT[dom.id]}」，实际「${card.dom}」`);
+        const short = domainShort(dom);
+        if (card.dom !== short) errs.push(`头条的领域期望「${short}」，实际「${card.dom}」`);
         const unit = want.metric?.kind === "likes" ? "赞" : "星";
         if (!card.heat.includes(unit)) errs.push(`头条的热度该按「${unit}」算，实际「${card.heat}」`);
         if (!!want.metric?.estimated !== card.heat.includes("约")) errs.push(`估的数要带「约」、实数不带，实际「${card.heat}」`);
@@ -470,7 +471,6 @@ async function runHomeFaults(cdp) {
   }
 }
 
-const RADAR_SHORT = { ai_product: "AI", creator: "自媒体", learning: "学习", pkm: "知识", workbench: "工程", ui_design: "UI", quant: "量化" };
 const RADAR_LABEL = { stars_week: "本周涨星", stars_today: "今日涨星", likes: "X 点赞" };
 const radarTitle = it => (it.one_liner || "").trim() || it.title.trim();
 
@@ -590,7 +590,7 @@ async function runRadarChecks(cdp) {
       const wantIds = d.items.filter(it => it.id !== lead?.id).sort(byScore).map(it => it.id);
       const c = info.cards.find(x => x.id === d.id);
       if (!c) { errs.push(`缺少领域卡 ${d.id}`); continue; }
-      const short = RADAR_SHORT[d.id] || d.name;
+      const short = domainShort(d);
       if (c.name !== short) errs.push(`领域名期望「${short}」，实际「${c.name}」`);
       if (c.all !== `全部 ${d.items.length} 条`) errs.push(`${short} 条数期望「全部 ${d.items.length} 条」，实际「${c.all}」`);
       if (c.href !== `#/radar?d=${d.id}`) errs.push(`${short} 的「全部」指向 ${c.href}`);
@@ -601,7 +601,7 @@ async function runRadarChecks(cdp) {
     // 一条都没有的那天只写抓取出错的领域，那时的样子由 tests/radar_page.test.mjs 查
     const below = allItems.length ? domains.filter(x => !x.items.length || (x.note && !expectedCardDomains.includes(x))) : [];
     for (const z of below) {
-      const short = RADAR_SHORT[z.id] || z.name, got = info.zeros.filter(x => x.name === short).map(x => x.text), want = short + (z.note || `${when}没有够格的`);
+      const short = domainShort(z), got = info.zeros.filter(x => x.name === short).map(x => x.text), want = short + (z.note || `${when}没有够格的`);
       if (got.join("｜") !== want) errs.push(`底部说明期望一处「${want}」，实际「${got.join("｜")}」`);
     }
     if (allItems.length && info.zeros.length !== below.length) errs.push(`底部说明期望 ${below.length} 条，实际 ${info.zeros.length} 条`);
@@ -698,7 +698,7 @@ async function runRadarChecks(cdp) {
     const totalCount = allItems.length;
     // 翻的顺序：封面，然后照领域卡从上到下、卡里照热度
     const order = [lead, ...domains.flatMap(d => d.items.filter(it => it.id !== lead.id).sort(byScore))].map(it => it.id);
-    const leadShort = (d => RADAR_SHORT[d.id] || d.name)(domains.find(d => d.items.includes(lead)));
+    const leadShort = domainShort(domains.find(d => d.items.includes(lead)));
     try {
       await clickCenter(cdp, LEAD);
       const opened = await waitFor(cdp, "document.querySelector('#app .pg-radar dialog.reader')?.open === true", 2000);
