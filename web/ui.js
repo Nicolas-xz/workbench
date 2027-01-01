@@ -97,75 +97,8 @@ export const KIND = { class: '课', must: '习惯', proj: '项目', flex: '可�
 // 后端给了没见过的值时，不显示 undefined 或原始键名
 export const kindName = k => KIND[k] || '其他';
 
-const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-// 进度圆环；pathLength=100 让偏移量直接等于百分比，CSS 动画在挂上页面时才开始画
-export function ring(pct, color, size = 64) {
-  const NS = 'http://www.w3.org/2000/svg', c = size / 2, r = c - 5;
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('class', 'ring');
-  svg.setAttribute('width', size);
-  svg.setAttribute('height', size);
-  const circle = cls => {
-    const e = document.createElementNS(NS, 'circle');
-    for (const [k, v] of Object.entries({ cx: c, cy: c, r, fill: 'none', 'stroke-width': 4, pathLength: 100 })) e.setAttribute(k, v);
-    if (cls) e.setAttribute('class', cls);
-    return e;
-  };
-  const bg = circle(), p = circle('p');
-  bg.setAttribute('stroke', 'var(--line-soft)');
-  p.setAttribute('stroke', color);
-  p.setAttribute('stroke-linecap', 'round');
-  p.setAttribute('stroke-dasharray', 100);
-  p.setAttribute('stroke-dashoffset', 100 * (1 - Math.min(1, Math.max(pct, .012)))); // 0 也画一个小点
-  p.setAttribute('transform', `rotate(-90 ${c} ${c})`);
-  svg.append(bg, p);
-  return svg;
-}
-
 // 数字写法：小数用点，整数不带「.0」（100 → 80）
 export const fmtNum = (x, max = 1, min = 0) => Number(x).toLocaleString('zh-CN', { minimumFractionDigits: min, maximumFractionDigits: max });
-
-export function countUp(node, to, ms = 600) {
-  if (calm()) { node.textContent = to; return; }
-  const t0 = performance.now();
-  (function f(t) {
-    const k = Math.min(1, (t - t0) / ms);
-    node.textContent = Math.round(to * (1 - Math.pow(1 - k, 3)));
-    if (k < 1) requestAnimationFrame(f);
-  })(t0);
-}
-
-// 日/周这类切换：modes = [[值, 文字]]；点击或回车/空格时调 onPick(值)
-export function seg(modes, current, onPick) {
-  const box = el('div', null, { className: 'seg' });
-  box.append(el('span', null, { className: 'blob' }));
-  const btns = modes.map(([m, t]) => {
-    const b = el('button', t, { type: 'button', className: m === current ? 'on' : '' });
-    b.setAttribute('aria-pressed', m === current);
-    b.onclick = () => {
-      btns.forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
-      liquid(box);
-      onPick(m);
-    };
-    return b;
-  });
-  box.append(...btns);
-  return box;
-}
-
-// 液态指示块：把 .blob 移到 .on 下面
-export function liquid(box) {
-  const b = box.querySelector('.blob');
-  const place = () => {
-    const a = box.querySelector('.on');
-    if (!a) return;
-    b.style.left = a.offsetLeft + 'px';
-    b.style.width = a.offsetWidth + 'px';
-  };
-  place();
-  document.fonts.ready.then(place); // 字体换上后宽度会变
-}
 
 // scrim 是原生 <dialog>：showModal() 让后面的页面 inert（Tab 出不去、读屏只读弹层），close() 时浏览器自己把焦点还回去
 const scrim = document.getElementById('scrim'), modal = document.getElementById('modal');
@@ -184,22 +117,11 @@ export function openModal(nodes, drawer = true) {
 export function closeModal() {
   if (!scrim.classList.contains('on')) return; // 路由每次都会调，没开着就别动焦点
   scrim.classList.remove('on');
-  locked = false; // 保存卡住时切页，不能把锁带到下一个弹层
   guard = dirty = null;
   scrim.close();
   scrim.dispatchEvent(new Event('closed'));
 }
 
-// 弹层开着时返回 true，并在它关掉后调一次 fn；没开着返回 false（实时刷新别冲掉弹层里填了一半的东西）
-export function afterModal(fn) {
-  if (!scrim.classList.contains('on')) return false;
-  scrim.addEventListener('closed', fn, { once: true });
-  return true;
-}
-
-// 保存中不让用户关弹层（Esc / 点遮罩），否则结果提示会落到看不见的地方；closeModal 本身不受影响
-let locked = false;
-export const lockModal = on => { locked = on; };
 // guard 返回 true 时拦下 Esc / 点遮罩 / 切路由（例如表单填了没存，先问一句）；openModal 之后设，关掉时清掉
 // guard(go)：用户在弹层里点「放弃」后调 go，接着去原本要去的页；dirty() 只回答「有没有没存的」，给刷新/关页用
 let guard = null, dirty = null;
@@ -208,12 +130,12 @@ export const guardModal = (fn, isDirty) => {
   if (d?.open && d !== scrim) { d.holdClose = fn; d.isDirty = isDirty; }
   else { guard = fn; dirty = isDirty; }
 };
-const tryClose = () => { if (!locked && !(guard && guard())) closeModal(); };
-// 切路由前调：返回 true 表示弹层拦下了，先别切；正在保存时不问「放弃」，直接留在原页，等保存结果出来
+const tryClose = () => { if (!(guard && guard())) closeModal(); };
+// 切路由前调：返回 true 表示弹层拦下了，先别切
 export const holdModal = go => {
   const d = topSheet();
   if (d?.open && d !== scrim) return !!d.holdClose?.(go, go ? 'navigate' : 'back');
-  return scrim.classList.contains('on') && (locked || (!!guard && guard(go)));
+  return scrim.classList.contains('on') && !!guard && guard(go);
 };
 // 刷新、关标签页：有没存的就让浏览器问一句（这里只能用浏览器自己的对话框）
 addEventListener('beforeunload', e => { if (topSheet()?.isDirty?.() || (scrim.classList.contains('on') && dirty && dirty())) { e.preventDefault(); e.returnValue = ''; } });
@@ -225,7 +147,7 @@ scrim.addEventListener('cancel', e => { e.preventDefault(); tryClose(); });
 scrim.addEventListener('close', () => { if (!scrim.open) closeModal(); });
 
 // 手机底部弹层往下拖着关：按住顶上那一截（抓手、标题），或内容已滚到顶时往下拉，弹层跟手走；
-// 松手时拖过 1/4 高或甩得快就走 tryClose（没存的照样先拦下、保存中不让关），否则弹回。只在手机上（和 style.css 的手机断点一致），电脑抽屉不受影响
+// 松手时拖过 1/4 高或甩得快就走 tryClose（没存的照样先拦下），否则弹回。只在手机上（和 style.css 的手机断点一致），电脑抽屉不受影响
 const PHONE = matchMedia('(max-width:820px)');
 let drag = null, dragged = false;
 modal.addEventListener('pointerdown', e => {

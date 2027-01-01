@@ -1,6 +1,3 @@
-import { el } from './ui.js';
-
-// 按功能板块的卡片零件（主页、本周计划、课程页共用）：线条图标、卡头、进度环。样式在 style.css 的 .hc-*
 const SVG = 'http://www.w3.org/2000/svg';
 export const ICONS = {
   today: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -37,26 +34,3 @@ export const ico = name => {
   s.innerHTML = ICONS[name] || ICONS.life; // 只放上面这几段写死的路径，不放数据
   return s;
 };
-
-// 卡头 = 板块图标 + 板块名（颜色跟卡上的 --c）+ 右边一句说明和箭头；meta 可以是字符串或元素
-export const cardHead = (icon, title, meta) => {
-  const h = el('span', null, { className: 'hc-h' }), r = el('span', null, { className: 'hc-r' });
-  r.append(meta || '', ...(meta ? [ico('chev')] : []));
-  h.append(ico(icon), el('span', title), r);
-  return h;
-};
-
-// 进度环：set(n, of) 改弧长和中间的「n/of」，unit 是下面那行小字
-export function ringW(unit = '已完成') {
-  const C = 2 * Math.PI * 48, svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('viewBox', '0 0 112 112');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.innerHTML = `<circle cx="56" cy="56" r="48" class="track"/><circle cx="56" cy="56" r="48" class="arc" stroke-dasharray="${C}" stroke-dashoffset="${C}"/>`;
-  const num = el('b'), box = el('span', null, { className: 'hc-ring' });
-  box.append(svg, num);
-  const set = (n, of, text = `${n}/${of}`) => {
-    svg.lastChild.setAttribute('stroke-dashoffset', C * (1 - (of ? Math.min(1, n / of) : 0)));
-    num.replaceChildren(text, el('small', unit));
-  };
-  return { el: box, set };
-}

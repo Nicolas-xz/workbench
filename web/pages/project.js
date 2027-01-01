@@ -1,7 +1,35 @@
 import { el, getJson } from '../ui.js';
 import { routeNext } from './lesson.js';
 import { card } from '../practice-card.js';
-import { rail } from './code.js';
+
+export function rail(title, items) {
+  const bar = el('nav', null, { className: 'ls-loop', ariaLabel: title });
+  const side = el('aside', null, { className: 'ls-side ls-rail', ariaLabel: title });
+  const list = el('ol', null, { className: 'ls-steps' });
+  side.append(el('p', title, { className: 'ls-side-hd' }), list);
+  const pairs = items.map((x, i) => {
+    const mk = cls => {
+      const b = el(x.href ? 'a' : 'button', null, x.href ? { href: x.href } : { type: 'button' });
+      b.className = cls + (x.done ? ' done' : '');
+      if (x.go) b.onclick = x.go;
+      return b;
+    };
+    const a = mk('ls-loop-step'), b = mk('ls-step');
+    a.append(el('i', String(i + 1)), el('span', x.t));
+    b.append(el('i', String(i + 1)), el('b', x.t));
+    if (x.sub) b.append(el('small', x.sub));
+    const li = el('li');
+    li.append(b);
+    bar.append(a);
+    list.append(li);
+    return [a, b];
+  });
+  const mark = k => {
+    pairs.forEach((p, i) => p.forEach(x => (i === k ? x.setAttribute('aria-current', 'step') : x.removeAttribute('aria-current'))));
+    requestAnimationFrame(() => { if (pairs[k]) bar.scrollLeft = pairs[k][0].offsetLeft - pairs[0][0].offsetLeft - 24; }); // 手机上亮的那颗胶囊滚进来（量差值，不动整页）
+  };
+  return { bar, side, mark };
+}
 
 // #/project?id=pj01-2：学习路线里的项目步（用户 11-29：Wayfinder 先停，项目以本机工作台为主，也练本机模型）。
 // 一步 = 练习场里「pj01-2-名字」那个实验：任务、打开文件、检查、AI 老师，和编码课的实验卡同一套；检查绿了路线自动打勾
